@@ -49,6 +49,19 @@ static MissingDispatchWarning
     g_missing_dispatch_warning[kMissingDispatchCapacity];
 static unsigned g_missing_dispatch_warning_count;
 
+/* Guard the entire generated sequence before its first observable effect.
+ * A register or WRAM observer can change the remaining inputs. */
+int sr_unobserved_wram(unsigned math) {
+    return (!math || g_snes) &&
+           !sr_runner_event_enabled(SR_EVENT_MASK_MEMORY_WRITE | SR_EVENT_MASK_REGISTER_ACCESS);
+}
+
+void sr_commit_multiply(uint8 multiplicand, uint16 product, unsigned accesses) {
+    g_snes->multiplyA = multiplicand;
+    g_snes->multiplyResult = product;
+    g_main_cpu_cycles_estimate += accesses * RTL_HARDWARE_ACCESS_CYCLE_ESTIMATE;
+}
+
 static int ram_offset(uint8 bank, uint16 address) {
     if (bank == 0x7eu) return address;
     if (bank == 0x7fu) return 0x10000 + address;
@@ -154,6 +167,11 @@ uint8 cpu_read8(CpuState *cpu, uint8 bank, uint16 address) {
     }
     if (hardware_register(bank, address)) {
         pace_hardware(address);
+#if SNESRECOMP_FAST_BUS > 1 && SNESRECOMP_COMPACT_SHIPPING
+        if ((address & 0xfffeu) == 0x4216u && g_snes &&
+            !sr_runner_event_enabled(SR_EVENT_MASK_REGISTER_ACCESS))
+            return (uint8)(g_snes->multiplyResult >> (8u * (address & 1u)));
+#endif
         return ReadReg(address);
     }
     if (chip_window(bank, address)) return cart_read(g_snes->cart, bank, address);
@@ -175,6 +193,10 @@ uint16 cpu_read16(CpuState *cpu, uint8 bank, uint16 address) {
     }
     if (hardware_register(bank, address) && address != 0xffffu) {
         pace_hardware(address);
+#if SNESRECOMP_FAST_BUS > 1 && SNESRECOMP_COMPACT_SHIPPING
+        if (address == 0x4216u && g_snes && !sr_runner_event_enabled(SR_EVENT_MASK_REGISTER_ACCESS))
+            return g_snes->multiplyResult;
+#endif
         return ReadRegWord(address);
     }
     if (address != 0xffffu) {
@@ -183,9 +205,13 @@ uint16 cpu_read16(CpuState *cpu, uint8 bank, uint16 address) {
         if (rom >= 0 && ((uint32)rom & 0xffffu) != 0xffffu) {
 #if SNESRECOMP_ROM_PAGING
             if (!g_rom) {
+#if SNESRECOMP_ROM_WORD_ACCESS
+                return sr_platform_rom_read16((uint32)rom);
+#else
                 uint8 word[2];
                 sr_platform_rom_copy((uint32)rom, word, sizeof word);
                 return (uint16)word[0] | ((uint16)word[1] << 8);
+#endif
             }
 #endif
             return (uint16)g_rom[rom] | ((uint16)g_rom[rom + 1] << 8);
@@ -326,6 +352,14 @@ void cpu_write8(CpuState *cpu, uint8 bank, uint16 address, uint8 value) {
     }
     if (hardware_register(bank, address)) {
         pace_hardware(address);
+#if SNESRECOMP_FAST_BUS > 1 && SNESRECOMP_COMPACT_SHIPPING
+        if ((address & 0xfffeu) == 0x4202u && g_snes &&
+            !sr_runner_event_enabled(SR_EVENT_MASK_REGISTER_ACCESS)) {
+            if (address == 0x4202u) g_snes->multiplyA = value;
+            else g_snes->multiplyResult = (uint16)(g_snes->multiplyA * value);
+            return;
+        }
+#endif
         WriteReg(address, value);
         return;
     }
@@ -367,6 +401,13 @@ void cpu_write16(CpuState *cpu, uint8 bank, uint16 address, uint16 value) {
     }
     if (hardware_register(bank, address) && address != 0xffffu) {
         pace_hardware(address);
+#if SNESRECOMP_FAST_BUS > 1 && SNESRECOMP_COMPACT_SHIPPING
+        if (address == 0x4202u && g_snes && !sr_runner_event_enabled(SR_EVENT_MASK_REGISTER_ACCESS)) {
+            g_snes->multiplyA = (uint8)value;
+            g_snes->multiplyResult = (uint16)((uint8)value * (value >> 8));
+            return;
+        }
+#endif
         WriteRegWord(address, value);
         return;
     }

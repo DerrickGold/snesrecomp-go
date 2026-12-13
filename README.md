@@ -292,8 +292,12 @@ options only help if the output contains eligible packed runs.
 
 The semantic pass names are `fusion`, `summaries`, `calls`, `library`,
 `forward`, `scalars`, `graphs`, `partial`, `live`, `boundaries`, `profit`,
-`nested`, `loops`, `chains`, `entries`, `proofs`, `shared-calls` and
-`callbacks`. Enable `--experimental-direct-routes` for call-related passes
+`nested`, `loops`, `chains`, `entries`, `proofs`, `shared-calls`, `callbacks` and
+`gathers`. The opt-in `gathers` pass groups indirect reads, direct-page
+operations and self-contained hardware multiplies. It needs a compact
+shipping runtime with `SNESRECOMP_FAST_BUS=2` and tracing disabled for the
+fast path. The regular instructions remain available if the live bank,
+indices, flags, direct page or observers make a group unsafe. Enable `--experimental-direct-routes` for call-related passes
 (`calls`, `nested`, `proofs`, `shared-calls` and `callbacks`). `entries`
 requires latest-block tracking with watchdogs off. Read the
 [pass-specific prerequisites](docs/ANALYSIS_USAGE.md#experimental-direct-call-graphs)

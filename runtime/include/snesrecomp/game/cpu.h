@@ -492,6 +492,12 @@ static inline void sr_bus_write16(CpuState *cpu, uint8 bank, uint16 address, uin
 #endif
 #endif
 
+/* For guarded straight-line WRAM operations. A nonzero math count also
+ * requires a live register file. Commit the final latches and the same
+ * number of hardware accesses as the slow bus path. */
+int sr_unobserved_wram(unsigned math);
+void sr_commit_multiply(uint8 multiplicand, uint16 product, unsigned accesses);
+
 // Generated code may use these only for fully proven WRAM transfers.
 // Byte loads/stores preserve the bus's little-endian and alignment behavior.
 static inline uint8 sr_read_wram8(CpuState *cpu, uint32 offset) {

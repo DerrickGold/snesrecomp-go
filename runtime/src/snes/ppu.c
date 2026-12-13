@@ -7707,6 +7707,33 @@ void ppu_dmaSingleFast(Ppu *ppu, uint8_t reg, const uint8_t *src, uint32_t bytes
         const unsigned inc = high == ppu->vramIncrementOnHigh ? ppu->vramIncrement : 0u;
         uint16_t pos = ppu->vramPointer;
         if (ppu->m7Packet && ppu->m7Packet->rows) ppu->m7PacketVramChanged = true;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        /* A dirty bit covers eight consecutive words. On a linear stream
+         * update just the addressed byte lane and test the group once.
+         * First align the guest address, including wrap at $7fff. */
+        if (inc == 1 && step == 1 && bytes >= 8) {
+            while (pos & 7u) {
+                const unsigned index = pos++ & 0x7fffu;
+                uint8_t *lane = (uint8_t *)&ppu->vram[index] + high;
+                const uint8_t data = *src++;
+                if (*lane != data) { *lane = data; SR_PPU_VRAM_DIRTY(index); }
+                --bytes;
+            }
+            while (bytes >= 8) {
+                const unsigned index = pos & 0x7fffu;
+                uint8_t *dst = (uint8_t *)ppu->vram + 2u * index + high;
+                unsigned changed = 0;
+                for (unsigned i = 0; i < 8; ++i) {
+                    changed |= dst[2*i] ^ src[i];
+                    dst[2*i] = src[i];
+                }
+                if (changed) SR_PPU_VRAM_DIRTY(index);
+                bytes -= 8;
+                pos += 8;
+                src += 8;
+            }
+        }
+#endif
         for (uint32_t i = 0; i < bytes; ++i, src += step, pos += inc) {
             const uint16_t index = pos & 0x7fffu;
             const uint16_t old = ppu->vram[index];

@@ -839,7 +839,7 @@ func regenerate(args []string) error {
 	provenAnalysis := flags.Bool("experimental-proven-analysis", false, "apply closed static dispatch facts and exact continuation regions in memory, retaining live direct-call M/X (requires an isolated --out-dir)")
 	compactCode := flags.Bool("compact-code", false, "opt in to size-oriented native code generation")
 	packedLineBytes := flags.Int("experimental-packed-line-bytes", 0, "fit PC-ordered record groups to a target cache line without padding")
-	semanticIR := flags.String("experimental-semantic-ir", "", "experimental compact shipping IR passes, comma separated (fusion,summaries,calls,library,forward,scalars,graphs,partial,live,boundaries,profit,nested,loops,chains,entries,proofs,shared-calls,callbacks). entries requires latest block tracking without watchdogs. calls, nested, proofs, shared-calls and callbacks require --experimental-direct-routes")
+	semanticIR := flags.String("experimental-semantic-ir", "", "experimental compact shipping IR passes, comma separated (fusion,summaries,calls,library,forward,scalars,graphs,partial,live,boundaries,profit,nested,loops,chains,entries,proofs,shared-calls,callbacks,gathers). entries requires latest block tracking without watchdogs. calls, nested, proofs, shared-calls and callbacks require --experimental-direct-routes")
 	packedTickets := flags.Bool("experimental-packed-tickets", false, "combine constant block PCs and resident record offsets into one argument")
 	packedNarrow := flags.Bool("experimental-packed-narrow", false, "shorten proven packed branches, handler IDs and shared address operands")
 	packedFamilies := flags.Bool("experimental-packed-families", false, "parameterize related packed memory operations")

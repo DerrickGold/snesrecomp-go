@@ -90,6 +90,7 @@ type CompactCatalog struct {
 }
 
 type compactDefinition struct {
+	attribute   string
 	declaration string
 	body        string
 }
@@ -129,14 +130,14 @@ func compactSymbol(prefix, body string) string {
 
 func (catalog *CompactCatalog) helper(prefix, result, params, body string) string {
 	name := compactSymbol(prefix, result+"("+params+")\n"+body)
-	return catalog.defineHelper(name, result, params, body)
+	return catalog.defineHelper(name, result, params, body, "")
 }
 
-func (catalog *CompactCatalog) defineHelper(name, result, params, body string) string {
+func (catalog *CompactCatalog) defineHelper(name, result, params, body, attribute string) string {
 	declaration := fmt.Sprintf("%s %s(%s)", result, name, params)
 	catalog.mu.Lock()
 	defer catalog.mu.Unlock()
-	catalog.helpers[name] = compactDefinition{declaration, body}
+	catalog.helpers[name] = compactDefinition{declaration: declaration, body: body, attribute: attribute}
 	return name
 }
 
@@ -163,7 +164,14 @@ func (context *Context) CompactInstruction(ops []ir.Op) (string, bool) {
 			body = shared
 		}
 	}
-	helper := context.Compact.defineHelper(name, "void", signature, body)
+	attribute := ""
+	if context.Compact.Semantic.Gathers && len(ops) == 1 {
+		switch ops[0].(type) {
+		case ir.RepFlags, ir.SepFlags:
+			attribute = "SNESRECOMP_STATUS_ATTRIBUTES"
+		}
+	}
+	helper := context.Compact.defineHelper(name, "void", signature, body, attribute)
 	return fmt.Sprintf("%s(%s);", helper, strings.Join(args, ", ")), true
 }
 
@@ -463,6 +471,9 @@ func (catalog *CompactCatalog) SourcesWithRunSites(used map[string]bool, registr
 			strings.HasPrefix(definition.declaration, "void sr_compact_macro_")
 		if speedBody {
 			c.WriteString("\n#if defined(SNESRECOMP_COMPACT_OPERATIONS_O2) && SNESRECOMP_COMPACT_OPERATIONS_O2 && defined(__GNUC__) && !defined(__clang__)\n#pragma GCC push_options\n#pragma GCC optimize (\"O2\")\n#endif\n")
+		}
+		if attr := definition.attribute; attr != "" {
+			fmt.Fprintf(&c, "\n#ifdef %s\n%s\n#endif\n", attr, attr)
 		}
 		fmt.Fprintf(&c, "\nNOINLINE %s {\n%s\n}\n", definition.declaration, definition.body)
 		if speedBody {

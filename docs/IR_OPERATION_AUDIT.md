@@ -19,6 +19,23 @@ SNESRECOMP_UPDATE_IR_COVERAGE=1 go test -count=1 ./internal/ir -run '^TestOperat
 git diff -- internal/ir/testdata/operation_coverage.txt
 ```
 
+## Guarded WRAM groups
+
+The `gathers` pass accepts whole instructions in one block. It checks the
+live direct page and bank, preserves the order of dependent pointer reads
+and stores, and requires 8-bit indices. Only multiplies with known input
+writes can bypass the bus. The runtime checks register and memory observers
+before the first store. Unsupported instructions end the group.
+
+```sh
+go test ./internal/ir ./internal/codegen ./internal/regen -run WRAMGather
+```
+
+These tests cover both packed and native callers, unknown operations,
+bank carry, status changes and the multiplier latches. The runtime CTest
+targets `cpu_paged_bus_paged_words` and `hdma_storage_paged_spans` also
+check hardware access accounting and transient ROM pages.
+
 ## Register and flag state tests
 
 The inventory also tracks the consumers introduced by the

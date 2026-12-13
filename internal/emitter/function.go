@@ -535,6 +535,13 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 		pack := context.Compact != nil && wordShuttle == nil && context.Compact.PackBlock(key.PC)
 		for instructionIndex := 0; instructionIndex < len(instructions); instructionIndex++ {
 			pair := instructions[instructionIndex]
+			if wordShuttle == nil && context.Compact != nil && context.Compact.Semantic.Gathers && context.StripEntryNames {
+				if burst, n := compactGather(context, instructions[instructionIndex:]); n > 0 {
+					lines = append(lines, burst...)
+					instructionIndex += n - 1
+					continue
+				}
+			}
 			if wordShuttle == nil && context.Compact != nil && context.Compact.NativeRegions > 0 {
 				if call, n := nativeRegion(context, instructions[instructionIndex:]); n > 0 {
 					lines = append(lines, call)

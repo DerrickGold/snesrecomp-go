@@ -10,6 +10,7 @@ import (
 
 // SemanticOptions is immutable once the parallel bank workers start.
 type SemanticOptions struct {
+	Gathers                                             bool
 	Callbacks                                           bool
 	Nested, Loops, Chains, Entries, Proofs, SharedCalls bool
 	Live, Boundaries, Profit                            bool
@@ -24,6 +25,8 @@ func ParseSemanticOptions(value string) (SemanticOptions, error) {
 	}
 	for _, s := range strings.Split(value, ",") {
 		switch s {
+		case "gathers":
+			o.Gathers = true
 		case "entries":
 			o.Entries = true
 		case "callbacks":

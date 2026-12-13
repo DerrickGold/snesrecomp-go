@@ -109,7 +109,7 @@ func (context *Context) emitTemplate(template ir.Template, length int) (string, 
 		}
 		declaration := fmt.Sprintf("void %s(%s)", name, strings.Join(params, ", "))
 		catalog.mu.Lock()
-		catalog.helpers[name] = compactDefinition{declaration, strings.Join(body, "\n")}
+		catalog.helpers[name] = compactDefinition{declaration: declaration, body: strings.Join(body, "\n")}
 		catalog.mu.Unlock()
 	}
 	return fmt.Sprintf("%s(%s);", name, strings.Join(args, ", ")), true

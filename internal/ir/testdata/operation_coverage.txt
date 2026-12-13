@@ -1,4 +1,4 @@
-# 3132 forms, 37 operation types, 95 functions with explicit IR type checks
+# 3132 forms, 37 operation types, 98 functions with explicit IR type checks
 # See docs/IR_OPERATION_AUDIT.md for the probes, operands and limitations.
 # All (+), some (~), or no (-) sampled instruction forms containing the operation.
 Operation                 Forms  EPHTDWCLSQABFXMNGR
@@ -386,6 +386,7 @@ FF SBC long,x              EP-T--CL------M---  Read+ReadReg+Alu+WriteReg  [/7E00
 
 # Explicit type switches and assertions. Includes rejection branches. Excludes delegated checks.
 codegen/call_proofs.go writeLeafStatus = RepFlags SepFlags
+codegen/compact.go CompactInstruction = RepFlags SepFlags
 codegen/compact.go compactOperation = Alu BitClearMem BitSetMem BitTest BlockMove ConstI DSP1Projection DSP1ProjectionRead ExchangeAccumulatorBytes ExchangeCarryEmulation IncMem IncReg Nop Pull PullReg Push PushEffectiveAddress PushReg Read ReadReg RepFlags SepFlags SetFlag SetNZ Shift ShiftRun Transfer Write WriteReg
 codegen/compact.go instructionTemplate = Alu DSP1Projection
 codegen/compact_macro.go emitTemplate = ShiftRun
@@ -398,6 +399,7 @@ codegen/native_span.go spanOperation = IncMem Read ReadParameter ShiftRun Write 
 codegen/packed_families.go addressOperation = Read Write
 codegen/packed_flow.go PackedGraphEntries = CondBranch
 codegen/whole_locals.go wholeLocalBody = Alu IncMem Read Write
+codegen/wram_gather.go WRAMGatherHelper = IncMem Read Write
 emitter/call_widths.go markCalls = Call
 emitter/call_widths.go step = Alu BitTest ConstI ExchangeAccumulatorBytes Nop ReadReg RepFlags SepFlags SetFlag SetNZ Shift WriteReg
 emitter/compact_break_runs.go compactBreakRuns = Break
@@ -477,6 +479,7 @@ ir/waits.go waitBackedge = Goto
 ir/whole_locals.go planWholeLocals = IncMem Read
 ir/whole_run.go runShape = Call CondBranch Goto IndirectGoto PullReg PushReg Return
 ir/wram.go ResolveLongWRAM = Read Write
+ir/wram_gather.go instruction = Alu BitTest ConstI ExchangeAccumulatorBytes IncMem IncReg Read ReadReg RepFlags SepFlags SetFlag SetNZ Shift ShiftRun Transfer Write WriteReg
 ir/wram_region.go append = Alu IncMem IncReg Read Transfer Write WriteReg
 ir/wram_region.go wramBlock = CondBranch Goto
 regen/rom_hints.go indexedRead = Read Write

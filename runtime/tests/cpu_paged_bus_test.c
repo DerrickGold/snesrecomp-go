@@ -60,6 +60,34 @@ int main(void) {
     cart.type=SR_CART_MAPPING_HIROM; cart.romSize=SNESRECOMP_FAST_BUS_HIROM_SIZE;
     for(unsigned i=0;i<sizeof rom;++i) rom[i]=(uint8_t)(i*29u+(i>>7)+(i>>15));
     for(unsigned i=0;i<sizeof g_ram;++i) g_ram[i]=(uint8_t)(i*11u+(i>>9));
+#if SNESRECOMP_COMPACT_SHIPPING
+    g_sr_runner_event_mask = 0;
+    check(sr_unobserved_wram(3), "unwatched math rejected");
+    cpu_write8(&cpu, 0x80, 0x4202, 0x87);
+    cpu_write8(&cpu, 0, 0x4203, 0x91);
+    check(cpu_read8(&cpu, 0, 0x4216) == (uint8)(0x87 * 0x91) &&
+          cpu_read8(&cpu, 0xbf, 0x4217) == (0x87 * 0x91 >> 8), "byte multiplier");
+    uint64_t start = g_main_cpu_cycles_estimate;
+    cpu_write16(&cpu, 0, 0x4202, 0xffff);
+    check(cpu_read16(&cpu, 0, 0x4216) == 0xfe01, "word multiplier");
+    uint64_t cost = g_main_cpu_cycles_estimate - start;
+    start = g_main_cpu_cycles_estimate;
+    sr_commit_multiply(3, 6, 2);
+    check(snes.multiplyA == 3 && snes.multiplyResult == 6 && cost != 0 &&
+          g_main_cpu_cycles_estimate - start == cost, "multiplier access accounting");
+    g_sr_runner_event_mask = SR_EVENT_MASK_MEMORY_WRITE;
+    check(!sr_unobserved_wram(0), "memory watch was bypassed");
+    g_sr_runner_event_mask = SR_EVENT_MASK_REGISTER_ACCESS;
+    check(!sr_unobserved_wram(2), "register watch was bypassed");
+    cpu_write16(&cpu, 0, 0x4202, 0xabcd);
+    check(last_register == 0x4202 && last_register_value == 0xabcd &&
+          cpu_read16(&cpu, 0, 0x4216) == 0xa55a && last_register == 0x4216 &&
+          snes.multiplyResult == 6, "watched multiply bypassed bus");
+    g_sr_runner_event_mask = 0;
+    g_snes = NULL;
+    check(!sr_unobserved_wram(1), "missing register file accepted");
+    g_snes = &snes;
+#endif
     for(unsigned paged=0;paged<2;++paged) {
 #if !SNESRECOMP_ROM_PAGING
         if(paged) continue;
