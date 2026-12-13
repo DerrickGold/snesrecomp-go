@@ -85,6 +85,10 @@ void cpu_trace_resolved_dispatch(CpuState *cpu, uint32 target, uint32 source) {
     check(cpu == active, "semantic CPU"); observe(17, target, source, 0);
 }
 #if SNESRECOMP_TRACE
+void cpu_trace_pb_change(CpuState *cpu, uint32 pc, uint8 old_pb, uint8 new_pb, uint8 event) {
+    check(cpu == active && event == CPU_TR_RTL, "RTL bank change");
+    observe(22, pc, old_pb, new_pb);
+}
 void dbg_rts_trace(CpuState *cpu, uint32 source, uint16 entry, uint16 stack, uint32 target, uint8 hrv) {
     check(cpu == active, "trace CPU"); observe(18, source, entry, stack); observe(19, target, hrv, 0);
 }
@@ -199,7 +203,45 @@ static Snapshot without_frame_reads(Snapshot snapshot) {
     return kept;
 }
 
+/* This case changes the old balanced-return contract. An RTL in a
+ * JSR scope has to inspect the frame even with trace disabled. */
+static void check_short_owner(void) {
+    for (unsigned test = 0; test < 7; ++test) {
+        CpuState cpu = {0};
+        CpuReturnScope owner = {0};
+        memset(&current, 0, sizeof(current));
+        active = &cpu;
+        cpu.S = 0x1fc;
+        cpu.PB = 0x80;
+        memory[0x1fd] = 0x23;
+        memory[0x1fe] = 0x81;
+        memory[0x1ff] = 0x9d;
+        g_recomp_stack_top = 3;
+        owner.entry_stack = cpu.S;
+        owner.frame_bytes = 2;
+        owner.continuation = 0x9d8124;
+        owner.caller_stack_limit = 0x1ff;
+        owner.cpu = &cpu;
+        g_cpu_return_scope = &owner;
+        switch (test) {
+        case 1: owner.continuation ^= 0x10000; break;
+        case 2: owner.continuation ^= 1; break;
+        case 3: owner.caller_stack_limit--; break;
+        case 4: cpu.emulation = 1; break;
+        case 5: owner.cpu = NULL; break;
+        case 6: owner.frame_bytes = 3; break;
+        }
+        check(sr_return_plain_long(&cpu, 0x101fc, 0x808765, "Returner") == RECOMP_RETURN_NORMAL,
+              "short owner return");
+        check(owner.adjusted_return == (test == 0) && cpu.PB == (test == 0 ? 0x9d : 0x80) &&
+              cpu.S == 0x1ff && current.pops == 1, "only consume a matching bank byte");
+        g_cpu_return_scope = NULL;
+        active = NULL;
+    }
+}
+
 int main(void) {
+    check_short_owner();
     const uint16 stacks[] = {0x1ff0, 0, 0xfffe, 0x1ffd, 0x1ffe};
     const int shifts[] = {-4, 0, 1, 4};
     const int skips[] = {-1, 0, 1, 3};

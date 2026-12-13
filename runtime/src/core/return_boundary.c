@@ -41,6 +41,22 @@ NOINLINE RecompReturn sr_return_native(CpuState *cpu, uint16 entry_stack,
         RecompStackPop();
         return RECOMP_RETURN_OWNED_UNWIND;
     }
+    /* PHK followed by JSR can return via RTL, possibly after a long
+     * tail jump. The short call saved S after the bank was pushed. Keep
+     * the physical third pop only for this immediate native WRAM frame
+     * when all three bytes name the exact caller continuation. An RTS
+     * at the same call site must still leave the bank byte on the stack. */
+    if (hrv && ret_stack == entry_stack && frame_bytes == 3u) {
+        CpuReturnScope *scope = g_cpu_return_scope;
+        if (scope && scope->cpu == cpu && !cpu->emulation &&
+            scope->entry_stack == ret_stack && scope->frame_bytes == 2u &&
+            scope->continuation == target && (uint32)ret_stack + 3u == cpu->S &&
+            cpu->S <= scope->caller_stack_limit && scope->caller_stack_limit <= 0x1fffu) {
+            scope->adjusted_return = 1;
+            cpu_trace_pb_change(cpu, 0, cpu->PB, bank, CPU_TR_RTL);
+            cpu->PB = bank;
+        }
+    }
     if ((hrv && ret_stack == entry_stack) ||
         (hrv && cpu_accept_adjusted_return(cpu, entry_stack, ret_stack,
                                            target, frame_bytes)) ||
@@ -105,6 +121,9 @@ static inline int return_is_balanced(const CpuState *cpu, uint32 entry_context,
 #else
     const uint16 return_stack = cpu->S;
     const CpuReturnScope *scope = g_cpu_return_scope;
+    /* RTL over a short call needs the actual stacked bank and PC. */
+    if (frame_bytes == 3u && scope && scope->frame_bytes == 2u &&
+        return_stack == scope->entry_stack) return 0;
     return (entry_context & 0xff0000u) != 0u &&
            return_stack == (uint16)entry_context &&
            return_stack < 0x2000u - frame_bytes &&

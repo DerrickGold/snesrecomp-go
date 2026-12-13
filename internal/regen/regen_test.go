@@ -1515,3 +1515,36 @@ func assertGeneratedDirectoriesEqual(t *testing.T, left, right string) {
 		}
 	}
 }
+
+func TestLongCallContinuationDemand(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code []byte
+		want bool
+	}{
+		{"caller bank", []byte{0x4b, 0x62, 3, 0, 0x5c, 0, 0x81, 0}, true},
+		{"other displacement", []byte{0x4b, 0x62, 2, 0, 0x5c, 0, 0x81, 0}, false},
+		{"different bank source", []byte{0x8b, 0x62, 3, 0, 0x5c, 0, 0x81, 0}, false},
+		{"short jump", []byte{0x4b, 0x62, 3, 0, 0x4c, 0, 0x81}, false},
+		{"jump over bytes", []byte{0x80, 8, 0x4b, 0x62, 3, 0, 0x5c, 0, 0x81, 0, 0x60}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			image := make(rom.Image, 0x10000)
+			copy(image[0x8000:], tc.code)
+			image[0x8100] = 0x60
+			graph, err := decoder.DecodeFunction(image, 1, 0x8000, 1, 0, decoder.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			demands := discoverGraphDemands(graph, nil, true, nil)
+			for m := uint8(0); m < 2; m++ {
+				for x := uint8(0); x < 2; x++ {
+					v := codegen.Variant{Address: 0x018008, M: m, X: x}
+					if _, ok := demands[v]; ok != tc.want {
+						t.Fatalf("continuation %v: got %v want %v", v, ok, tc.want)
+					}
+				}
+			}
+		})
+	}
+}

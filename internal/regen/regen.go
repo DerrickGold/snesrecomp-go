@@ -1228,6 +1228,9 @@ func discoverGraphDemandEvidence(graph *decoder.Graph, siblingStarts map[uint16]
 	}
 	for _, decoded := range graph.Instructions {
 		ins := decoded.Instruction
+		if target, ok := graph.LongCallContinuation(decoded); ok {
+			all(target) // RTL resumes with the callee's live M/X, not the caller's.
+		}
 		if ins.NativeReturnTable != nil {
 			for _, target := range ins.NativeReturnTable.Targets {
 				all(target) // computed-address evidence, not gameplay reachability

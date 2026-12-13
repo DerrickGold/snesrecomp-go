@@ -6,6 +6,40 @@ import (
 	"github.com/DerrickGold/snesrecomp-go/internal/cpu65816"
 )
 
+// LongCallContinuation recognizes PHK / PER +3 / JML. The RTL at the end
+// of the target pops the caller bank and the address of the last JML byte.
+// Follow decoded fallthrough edges with their full status history. This is
+// evidence for a possible entry, never a reason to replace the instructions.
+func (g *Graph) LongCallContinuation(push *DecodedInstruction) (uint32, bool) {
+	if push == nil || push.Instruction == nil || push.Instruction.Opcode != 0x4b {
+		return 0, false
+	}
+	next := func(d *DecodedInstruction, opcode byte) *DecodedInstruction {
+		if len(d.Successors) != 1 {
+			return nil
+		}
+		key := d.Successors[0]
+		i := d.Instruction
+		if key.PC != i.Address&0xff0000|uint32(uint16(i.Address+uint32(i.Length))) {
+			return nil
+		}
+		n := g.Instructions[key]
+		if n == nil || n.Instruction == nil || n.Instruction.Opcode != opcode {
+			return nil
+		}
+		return n
+	}
+	per := next(push, 0x62)
+	if per == nil {
+		return 0, false
+	}
+	jml := next(per, 0x5c)
+	if jml == nil || uint16(per.Instruction.Operand) != uint16(jml.Instruction.Address+3) {
+		return 0, false
+	}
+	return push.Instruction.Address&0xff0000 | uint32(uint16(per.Instruction.Operand+1)), true
+}
+
 // PushedReturnTargets inventories constant address words still on the stack
 // at an RTS. These are open address-taken roots, NOT a closed edge proof: an
 // older word may be a later continuation, or ordinary data. Runtime RTS keeps
