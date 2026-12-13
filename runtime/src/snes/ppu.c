@@ -7627,10 +7627,6 @@ void ppu_dmaVramLowReadFast(Ppu *ppu, uint8_t *dst, uint32_t bytes) {
     for (uint32_t i = 0; i < bytes; ++i) dst[i] = ppu_read_vram_data(ppu, false);
 }
 
-/* DMA fast path (g_sr_dma_fast): a general DMA into $2118/$2119 as one loop. Same VRAM pointer, remap and
- * increment rules as ppu_write 0x18/0x19, minus the per-byte call chain. The caller
- * (dma.c) only uses this with runner memory-write events off. `step` is 0 for a
- * fixed-source DMA, 1 otherwise; byte i goes to $2118 when i is even. */
 /* DMA fast path: a general DMA into $2104 as one loop. Exactly `bytes` ppu_write(ppu, 0x04, ...)
  * calls with memory-write events off (the caller checks), with the OAM address/latch
  * state held in locals. */
@@ -7674,6 +7670,62 @@ void ppu_dmaOamFast(Ppu *ppu, const uint8_t *src, uint32_t bytes, uint32_t step)
     if (wrote) ppu->objScanlineMasksValid = false;
 }
 
+/* Mode 0 writes to a single port throughout. The caller has already
+ * excluded register/memory observers and resolved a stable source. */
+void ppu_dmaSingleFast(Ppu *ppu, uint8_t reg, const uint8_t *src, uint32_t bytes, uint32_t step) {
+    if (!ppu || !bytes) return;
+    if (reg == 0x04u) {
+        ppu_dmaOamFast(ppu, src, bytes, step);
+        return;
+    }
+    if (reg == 0x22u) {
+        /* Either end can split a color. Even a complete final pair must
+         * leave its low byte latched for the next CPU-visible access. */
+        uint8_t pos = ppu->cgramPointer;
+        uint8_t low = ppu->cgramBuffer;
+        bool second = ppu->cgramSecondWrite;
+        g_sr_ppu_cgram_gen += bytes;
+        for (uint32_t i = 0; i < bytes; ++i, src += step) {
+            if (second) {
+                ppu->cgram[pos] = (uint16_t)(low | ((*src & 0x7fu) << 8));
+                if (ppu->cgramRgbValid) update_cgram_color(ppu, pos);
+                ++pos;
+            } else {
+                low = *src;
+            }
+            second = !second;
+        }
+        ppu->cgramPointer = pos;
+        ppu->cgramBuffer = low;
+        ppu->cgramSecondWrite = second;
+        return;
+    }
+    if ((reg == 0x18u || reg == 0x19u) && ppu->vramRemapMode == 0u) {
+        const bool high = reg == 0x19u;
+        const unsigned shift = high ? 8u : 0u;
+        const uint16_t keep = high ? 0x00ffu : 0xff00u;
+        const unsigned inc = high == ppu->vramIncrementOnHigh ? ppu->vramIncrement : 0u;
+        uint16_t pos = ppu->vramPointer;
+        if (ppu->m7Packet && ppu->m7Packet->rows) ppu->m7PacketVramChanged = true;
+        for (uint32_t i = 0; i < bytes; ++i, src += step, pos += inc) {
+            const uint16_t index = pos & 0x7fffu;
+            const uint16_t old = ppu->vram[index];
+            const uint16_t value = (uint16_t)((old & keep) | (*src << shift));
+            if (value != old) {
+                ppu->vram[index] = value;
+                SR_PPU_VRAM_DIRTY(index);
+            }
+        }
+        ppu->vramPointer = pos;
+        return;
+    }
+    for (uint32_t i = 0; i < bytes; ++i, src += step) ppu_write(ppu, reg, *src);
+}
+
+/* DMA fast path (g_sr_dma_fast): a general DMA into $2118/$2119 as one loop. Same VRAM pointer, remap and
+ * increment rules as ppu_write 0x18/0x19, minus the per-byte call chain. The caller
+ * (dma.c) only uses this with runner memory-write events off. `step` is 0 for a
+ * fixed-source DMA, 1 otherwise; byte i goes to $2118 when i is even. */
 SNESRECOMP_HOT_VIDEO_DISPATCH(ppu_dmaVramFast)
 void ppu_dmaVramFast(Ppu *ppu, const uint8_t *src, uint32_t bytes, uint32_t step) {
     /* Games often re-send VRAM that hasn't changed, so a chunk is marked dirty

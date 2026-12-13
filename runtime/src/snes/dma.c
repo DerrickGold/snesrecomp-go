@@ -372,13 +372,7 @@ static bool dma_fast_write(Dma *dma, const DmaChannel *channel, uint32_t bytes) 
     { extern uint32_t g_sr_ppuw_dma[64]; if (ppu_single) g_sr_ppuw_dma[channel->bAdr & 63u] += bytes; }
 #endif
     if (src != NULL && ppu_single) {
-        Ppu *ppu = dma->snes->ppu;
-        const uint8_t reg = channel->bAdr;
-        if (reg == 0x04u) ppu_dmaOamFast(ppu, src, bytes, channel->fixed ? 0u : 1u);
-        else if (channel->fixed)
-            for (uint32_t i = 0; i < bytes; ++i) ppu_write(ppu, reg, src[0]);
-        else
-            for (uint32_t i = 0; i < bytes; ++i) ppu_write(ppu, reg, src[i]);
+        ppu_dmaSingleFast(dma->snes->ppu, channel->bAdr, src, bytes, channel->fixed ? 0u : 1u);
     } else if (src != NULL) {
         ppu_dmaVramFast(dma->snes->ppu, src, bytes, channel->fixed ? 0u : 1u);
     }

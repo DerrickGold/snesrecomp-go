@@ -565,6 +565,7 @@ void ppu_runLine(Ppu *, int);
 void ppu_renderPlatformLine(Ppu *, int line, uint32_t row[256]);
 void ppu_dmaVramLowReadFast(Ppu *ppu, uint8_t *dst, uint32_t bytes);
 void ppu_dmaVramFast(Ppu *ppu, const uint8_t *src, uint32_t bytes, uint32_t step);
+void ppu_dmaSingleFast(Ppu *ppu, uint8_t reg, const uint8_t *src, uint32_t bytes, uint32_t step);
 void ppu_dmaOamFast(Ppu *ppu, const uint8_t *src, uint32_t bytes, uint32_t step);
 #endif
 void ppu_runMarginLine(Ppu *, int);

@@ -1,6 +1,7 @@
 /* Compare the actual scanline transfer with individual ppu_write calls.
  * The same fixture is compiled with paging on and off. No ROM is needed. */
 #include "runner_hdma_internal.h"
+#include "snesrecomp/runner/mode7_packet.h"
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -195,6 +196,49 @@ static void test_matrix_plan(Snes *snes, Ppu *actual, Ppu *expected) {
 }
 #endif
 
+/* Compare continuous DMA into one port with actual register writes,
+ * including the state an overlapping CPU access would see afterwards. */
+static void check_single_port_dma(Ppu *actual, Ppu *expected) {
+    static const uint8_t ports[] = {0x18, 0x19, 0x22};
+    static const unsigned lengths[] = {0, 1, 2, 5, 512, 513};
+    static SrPpuMode7Packet packet;
+    uint8_t src[513];
+    uint32_t dirty[128];
+    for (unsigned i = 0; i < sizeof src; ++i) src[i] = (uint8_t)(i * 67u + 0xb9u);
+    packet.rows = 1;
+    g_sr_runner_event_mask = 0;
+    for (unsigned r = 0; r < sizeof ports; ++r)
+    for (unsigned step = 0; step < 2; ++step)
+    for (unsigned vmain = 0; vmain < 16; ++vmain)
+    for (unsigned l = 0; l < sizeof lengths / sizeof lengths[0]; ++l) {
+        const unsigned n = lengths[l];
+        ppu_reset(expected);
+        ppu_write(expected, 0x15, (uint8_t)((vmain & 7) | ((vmain & 8) << 4)));
+        expected->vramPointer = 0xfffe;
+        expected->vram[0x7ffe] = 0xb9b9;
+        expected->m7Packet = &packet;
+        expected->cgramPointer = 0xff;
+        expected->cgramSecondWrite = (vmain & 1) != 0;
+        expected->cgramRgbValid = (vmain & 2) != 0;
+        expected->cgramBuffer = 0xab;
+        *actual = *expected;
+        memset(g_sr_ppu_vram_dirty, 0, sizeof dirty);
+        g_sr_ppu_cgram_gen = 0;
+        for (unsigned i = 0; i < n; ++i) ppu_write(expected, ports[r], src[i * step]);
+        const uint32_t gen = g_sr_ppu_cgram_gen;
+        memcpy(dirty, g_sr_ppu_vram_dirty, sizeof dirty);
+        g_sr_ppu_cgram_gen = 0;
+        memset(g_sr_ppu_vram_dirty, 0, sizeof dirty);
+        ppu_dmaSingleFast(actual, ports[r], src, n, step);
+        if (memcmp(actual, expected, sizeof *actual) ||
+            memcmp(dirty, g_sr_ppu_vram_dirty, sizeof dirty) || gen != g_sr_ppu_cgram_gen) {
+            fprintf(stderr, "DMA %02x step %u VMAIN %u bytes %u\n", ports[r], step, vmain, n);
+            abort();
+        }
+        actual->m7Packet = expected->m7Packet = NULL;
+    }
+}
+
 static int exercise(void) {
     static const uint8_t lengths[8] = {1,2,2,4,4,4,2,4};
     static const uint8_t offsets[8][4] = {{0},{0,1},{0,0},{0,0,1,1},
@@ -204,6 +248,7 @@ static int exercise(void) {
     Cart cart = {.type=SR_CART_MAPPING_HIROM, .rom=image, .romSize=sizeof image};
     Snes snes = {.ram=ram, .cart=&cart, .ppu=actual};
     if (!actual || !expected) abort();
+    check_single_port_dma(actual, expected);
     unsigned cases=0;
     for (unsigned storage=0; storage<3; ++storage) {
 #if !SNESRECOMP_ROM_PAGING
