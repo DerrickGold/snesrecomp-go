@@ -1,14 +1,50 @@
 # snesrecomp-go
 
-**snesrecomp-go translates configured 65816 code from SNES LoROM and HiROM
-cartridges into C.** It ships two Go commands and a portable runner with a
-C11 API. A game project supplies its own ROM, bank configuration, frontend,
-frame schedule and any native replacements.
+**snesrecomp-go is a static recompiler for SNES LoROM and HiROM games.**
+It translates configured 65816 code into C and provides a portable runner
+with a C11 API. Your project supplies the ROM, bank configuration, frame
+loop and frontend.
 
+[Project goals](#project-goals) · [Choosing a toolchain](#choosing-a-toolchain) ·
 [Quick start](#quick-start) · [Cartridge support](#cartridge-support) ·
 [Build and optimization flags](#build-and-optimization-flags) ·
 [Runtime and toolchain settings](docs/BUILD_FLAGS.md) ·
 [Command examples](docs/WORKFLOWS.md) · [Runner SDK](runtime/docs/README.md)
+
+## Project goals
+
+- **Tune performance for the target hardware.** Compile the generated C
+  to native code for a PC port. On systems with tighter memory budgets, use
+  [compact code generation](#build-and-optimization-flags) to share repeated
+  code and measure the trade-off between size and speed. Experimental
+  Nintendo DS ports use [platform hooks](runtime/include/snesrecomp/platform_hooks.h)
+  to run audio on a second CPU and feed scanlines to a hardware renderer.
+- **Keep the design of the port in your hands.** The toolchain focuses on
+  recompilation, SNES hardware, builds and testing. You decide how to design
+  a launcher, add multiplayer or [enhance graphics and audio](runtime/docs/GAME_ENHANCEMENT_INTEGRATION.md).
+  You can replace individual routines with hand-written C as the port evolves.
+- **Keep execution costs explicit.** The runner has no general 65816
+  interpreter fallback, so it never silently switches to interpreting a
+  routine the recompiler missed. A missing jump target can break a scene
+  or stop the game.
+  Check [dispatch reports](docs/WORKFLOWS.md#diagnose-dispatch-and-control-flow)
+  and test paths such as loading a save, opening an optional menu or
+  reaching an ending.
+
+The optional packed executor runs only sequences selected at build time.
+Packing can save memory at the cost of extra dispatch work. Use
+[replay benchmarks](docs/BUILD_FLAGS.md#replay-benchmarks) and test on your
+target hardware to check frame times.
+
+## Choosing a toolchain
+
+| What you want to build | Where to start |
+| --- | --- |
+| A custom port with control over generated code, memory use and the frontend | **snesrecomp-go** gives you the C generator, runner and tools to [measure your changes](docs/OPTIMIZATION_HANDOVER.md). |
+| A port with more of the application set up for you | [RetroPortingToolKit/SNESRecomp](https://github.com/RetroPortingToolKit/snesrecomp) offers [project scaffolding](https://github.com/RetroPortingToolKit/snesrecomp/blob/main/docs/GETTING_STARTED.md), [shared launcher support](https://github.com/RetroPortingToolKit/snesrecomp/blob/main/docs/LAUNCHER_DESIGN.md) and an [interpreter fallback](https://github.com/RetroPortingToolKit/snesrecomp/blob/main/docs/MULTI_TIER.md) while you expand coverage. Features such as rollback multiplayer still need game-specific integration. |
+| A hardware backend for game code you already write or generate | [sp00nznet/snesrecomp](https://github.com/sp00nznet/snesrecomp) provides a linkable C library with SNES hardware emulation and 65816 helpers. |
+
+## What's included
 
 | Component | What it does |
 | --- | --- |
