@@ -1,0 +1,2 @@
+# Unified diff context lines preserve the indentation of the source.
+*.patch whitespace=-space-before-tab

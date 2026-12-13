@@ -1,0 +1,51 @@
+--- a/internal/ir/decision.go
++++ b/internal/ir/decision.go
+@@ -96,9 +96,11 @@
+ 		case Transfer:
+ 			valid = decisionReg(op.Source) && decisionReg(op.Destination)
+ 		case IncReg:
+-			// Accept composed increments in the preflighted backend. Their
++			// Accept composed increments with both scalar backends. Their
+ 			// final NZ update is significant even for a net delta of zero.
+-			valid = validIncrement(op) && (memory || op.Delta == 1 || op.Delta == -1)
++			valid = validIncrement(op)
++		case ShiftRun:
++			valid = len(ops) == 1 && validShiftRun(op)
+ 		case SetFlag:
+ 			valid = decisionFlag(op.Flag) && (op.Value == 0 || op.Value == 1)
+ 		}
+--- a/internal/codegen/decision.go
++++ b/internal/codegen/decision.go
+@@ -120,6 +120,12 @@
+ 				}
+ 			}
+ 			lines = append(lines, fmt.Sprintf("%s = (uint16)(%s);", regName(op.Reg), val))
++		case ir.ShiftRun:
++			if _, ok := ir.LocalRegisterEffect(op); !ok || len(ops) != 1 {
++				return nil, fmt.Errorf("invalid scalar shift run")
++			}
++			lines = append(lines, emitShiftRunValue(op)...)
++			lines = append(lines, scalarWrite(ir.A, op.WriteWidth, "_shift_value"))
+ 		case ir.ConstI, ir.Alu, ir.Shift, ir.SetFlag, ir.SetNZ, ir.Transfer, ir.IncReg, ir.BitTest:
+ 			body, err := EmitOperation(nil, raw)
+ 			if err != nil {
+--- a/internal/codegen/register_fusion_test.go
++++ b/internal/codegen/register_fusion_test.go
+@@ -54,6 +54,17 @@
+ 		emit(testCase, 0, instructions)
+ 		emit(testCase, 1, [][]ir.Op{{fused}})
+ 		cases = append(cases, fmt.Sprintf("{step_%d_0,step_%d_1}", testCase, testCase))
++		for route, emit := range []func() ([]string, error){
++			func() ([]string, error) { return DecisionInstruction([]ir.Op{fused}, 0, 0, "reject") },
++			func() ([]string, error) { return WRAMInstruction([]ir.Op{fused}, 0, 0) },
++		} {
++			lines, err := emit()
++			if err != nil {
++				t.Fatal(err)
++			}
++			fmt.Fprintf(&source, "static void step_%d_scalar%d(CpuState *cpu) { %s }\n", testCase, route, strings.Join(lines, "\n"))
++			cases = append(cases, fmt.Sprintf("{step_%d_0,step_%d_scalar%d}", testCase, testCase, route))
++		}
+ 		packed, ok := BuildCompactRunOp([]ir.Op{fused})
+ 		if !ok {
+ 			t.Fatal("fused IR cannot be represented by a packed handler")

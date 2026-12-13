@@ -1,0 +1,482 @@
+# 3132 forms, 37 operation types, 95 functions with explicit IR type checks
+# See docs/IR_OPERATION_AUDIT.md for the probes, operands and limitations.
+# All (+), some (~), or no (-) sampled instruction forms containing the operation.
+Operation                 Forms  EPHTDWCLSQABFXMNGR
+Alu                        1160  +~~~~~++~~~~~~~~~~
+BitClearMem                  24  +++---------------
+BitSetMem                    24  +++---------------
+BitTest                      60  +++-~~++~~~-~~~-~~
+BlockMove                    24  +++---------------
+Break                        24  +-----------------
+Call                         36  +-----------------
+CondBranch                   96  +-----------------
+ConstI                      200  ++~~~~++~~~~~~~~~~
+DSP1Projection                4  +++---------------
+DSP1ProjectionRead            4  ++----------------
+ExchangeAccumulatorBytes     12  +++---------------
+ExchangeCarryEmulation       12  +++---------------
+Goto                         48  +-----------------
+IncMem                       96  +++--~+-~---------
+IncReg                       84  ++++++++++-++~++++
+IndirectGoto                 36  +-----------------
+Nop                          24  ++-+---------+++--
+Pull                          4  +++---------------
+PullReg                      72  +++---------------
+Push                          4  +++---------------
+PushEffectiveAddress         36  ++~---------------
+PushReg                      84  +++---------------
+Read                       1568  +~~~~~+~~~~~~~~-~~
+ReadParameter                 4  +-----+--------+--
+ReadReg                    1452  +~~~~~~~~~~~~~~~~~
+RepFlags                     12  +++----------++---
+Return                       36  +-----------------
+SepFlags                     12  +++----------++---
+SetFlag                      84  ++-+~~~~~~--~++-~~
+SetNZ                       312  +~~~~~+~~~~~~~~~~~
+Shift                       240  ++++~~++~~-~~~~~~~
+ShiftRun                      8  ++++++++++----++++
+Stop                         24  +-----------------
+Transfer                    144  ++++~~~~~~-~~-~~~~
+Write                       484  +~~~-~++~~~~~~--~-
+WriteReg                   1272  +~~~~~~~~~~~~~~~~~
+
+# Adjacent opcode sweep. Loss counts are separate for each consumer.
+LOAD_LOGIC already unpackable 32
+LOAD_LOGIC produced 120
+LOGIC_CHAIN produced 6
+ir.IncReg produced 48
+ir.ShiftRun produced 8
+pair produced 21202
+pair require a fresh address proof between instructions 224
+
+# EPHTDWCLSQABFXMNGR   Each signature lists the M/X and operand combinations it covers.
++WRAM read                 EP-TDWCLSQ-BF-M-GR  Read+WriteReg  [all]
++WRAM write                EP-T-WCLSQ-B----G-  ReadReg+Write  [all]
++composed 0A ASL acc       EPHTDWCLSQ----MNGR  ShiftRun  [all]
++composed 1A INC acc       EPHTDWCLSQ-BFXMNGR  IncReg  [all]
++composed 4A LSR acc       EPHTDWCLSQ----MNGR  ShiftRun  [all]
++composed C8 INY imp       EPHTDWCLSQ-BF-MNGR  IncReg  [all]
++composed E8 INX imp       EPHTDWCLSQ-BF-MNGR  IncReg  [all]
++load and logic            EPHTDWCLSQ-BFXMNGR  ConstI+SetNZ+ConstI+Alu+WriteReg  [all]
++observed load             E-HT--C-----------  Read+SetNZ  [all]
++parameter                 E-----C--------N--  ReadParameter+WriteReg  [all]
++projection                EPH---------------  DSP1Projection  [all]
++projection read           EP----------------  DSP1ProjectionRead+WriteReg  [all]
++pull                      EPH---------------  Pull+WriteReg  [all]
++push                      EPH---------------  ReadReg+Push  [all]
++semantic pair             EPHTDWCLSQ-B-XMNGR  ConstI+WriteReg+SetNZ+ConstI+ReadReg+Alu+WriteReg  [all]
+00 BRK imm                 E-----------------  Break  [all]
+01 ORA (dp,x)              EP----CL----------  Read+ReadReg+Alu+WriteReg  [all]
+02 COP imm                 E-----------------  Break  [all]
+03 ORA stk                 EPHT--CL----------  Read+ReadReg+Alu+WriteReg  [all]
+04 TSB dp                  EPH---------------  BitSetMem  [all]
+05 ORA dp                  EPHTDWCLSQABFX--GR  Read+ReadReg+Alu+WriteReg  [all]
+06 ASL dp                  EPHT-WCLSQ--FX--G-  Read+Shift+Write  [all]
+07 ORA [dp]                E-----CL----------  Read+ReadReg+Alu+WriteReg  [all]
+08 PHP imp                 EPH---------------  PushReg  [all]
+09 ORA imm                 EPHTDWCLSQ-BFXMNGR  ConstI+ReadReg+Alu+WriteReg  [all]
+0A ASL acc                 EPHTDWCLSQ-BFXMNGR  ReadReg+Shift+WriteReg  [all]
+0B PHD imp                 EPH---------------  PushReg  [all]
+0C TSB abs                 EPH---------------  BitSetMem  [all]
+0D ORA abs                 EPHT--CL--A-------  Read+ReadReg+Alu+WriteReg  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+0D ORA abs                 EPHTDWCLSQABF---GR  Read+ReadReg+Alu+WriteReg  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+0E ASL abs                 EPHT--CL----------  Read+Shift+Write  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+0E ASL abs                 EPHT-WCLSQ------G-  Read+Shift+Write  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+0F ORA long                EPHT--CL----------  Read+ReadReg+Alu+WriteReg  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+0F ORA long                EPHT--CL------M---  Read+ReadReg+Alu+WriteReg  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+10 BPL rel                 E-----------------  CondBranch  [all]
+11 ORA (dp),y              E-----CL----------  Read+ReadReg+Alu+WriteReg  [all]
+12 ORA (dp)                EP----CL----------  Read+ReadReg+Alu+WriteReg  [all]
+13 ORA (stk,S),Y           E-----CL----------  Read+ReadReg+Alu+WriteReg  [all]
+14 TRB dp                  EPH---------------  BitClearMem  [all]
+15 ORA dp,x                EPHTDWCLSQABFX--GR  Read+ReadReg+Alu+WriteReg  [all]
+16 ASL dp,x                EPHT-WCLSQ---X--G-  Read+Shift+Write  [all]
+17 ORA [dp],y              E-----CL----------  Read+ReadReg+Alu+WriteReg  [all]
+18 CLC imp                 EP-TDWCLSQ--FXM-GR  SetFlag  [all]
+19 ORA abs,y               EPHT--CL--A-------  Read+ReadReg+Alu+WriteReg  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+19 ORA abs,y               EPHTDWCLSQABF---GR  Read+ReadReg+Alu+WriteReg  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+1A INC acc                 EPHTDWCLSQ-BFXMNGR  IncReg  [all]
+1B TCS imp                 EPHT--------------  Transfer  [all]
+1C TRB abs                 EPH---------------  BitClearMem  [all]
+1D ORA abs,x               EPHT--CL--A-------  Read+ReadReg+Alu+WriteReg  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+1D ORA abs,x               EPHTDWCLSQABF---GR  Read+ReadReg+Alu+WriteReg  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+1E ASL abs,x               EPHT--CL----------  Read+Shift+Write  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+1E ASL abs,x               EPHT-WCLSQ------G-  Read+Shift+Write  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+1F ORA long,x              EPHT--CL----------  Read+ReadReg+Alu+WriteReg  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+1F ORA long,x              EPHT--CL------M---  Read+ReadReg+Alu+WriteReg  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+20 JSR abs                 E-----------------  Call  [all]
+21 AND (dp,x)              EP----CL----------  Read+ReadReg+Alu+WriteReg  [all]
+22 JSL long                E-----------------  Call  [all]
+23 AND stk                 EPHT--CL----------  Read+ReadReg+Alu+WriteReg  [all]
+24 BIT dp                  EPH-DWCLSQA-FX--GR  Read+BitTest  [all]
+25 AND dp                  EPHTDWCLSQABFX--GR  Read+ReadReg+Alu+WriteReg  [all]
+26 ROL dp                  EPHT-WCLSQ--FX--G-  Read+Shift+Write  [all]
+27 AND [dp]                E-----CL----------  Read+ReadReg+Alu+WriteReg  [all]
+28 PLP imp                 EPH---------------  PullReg  [all]
+29 AND imm                 EPHTDWCLSQ-BFXMNGR  ConstI+ReadReg+Alu+WriteReg  [all]
+2A ROL acc                 EPHTDWCLSQ-BFXMNGR  ReadReg+Shift+WriteReg  [all]
+2B PLD imp                 EPH---------------  PullReg  [all]
+2C BIT abs                 EPH---CL--A-------  Read+BitTest  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+2C BIT abs                 EPH-DWCLSQA-F---GR  Read+BitTest  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+2D AND abs                 EPHT--CL--A-------  Read+ReadReg+Alu+WriteReg  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+2D AND abs                 EPHTDWCLSQABF---GR  Read+ReadReg+Alu+WriteReg  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+2E ROL abs                 EPHT--CL----------  Read+Shift+Write  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+2E ROL abs                 EPHT-WCLSQ------G-  Read+Shift+Write  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+2F AND long                EPHT--CL----------  Read+ReadReg+Alu+WriteReg  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+2F AND long                EPHT--CL------M---  Read+ReadReg+Alu+WriteReg  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+30 BMI rel                 E-----------------  CondBranch  [all]
+31 AND (dp),y              E-----CL----------  Read+ReadReg+Alu+WriteReg  [all]
+32 AND (dp)                EP----CL----------  Read+ReadReg+Alu+WriteReg  [all]
+33 AND (stk,S),Y           E-----CL----------  Read+ReadReg+Alu+WriteReg  [all]
+34 BIT dp,x                EPH-DWCLSQA-FX--GR  Read+BitTest  [all]
+35 AND dp,x                EPHTDWCLSQABFX--GR  Read+ReadReg+Alu+WriteReg  [all]
+36 ROL dp,x                EPHT-WCLSQ---X--G-  Read+Shift+Write  [all]
+37 AND [dp],y              E-----CL----------  Read+ReadReg+Alu+WriteReg  [all]
+38 SEC imp                 EP-TDWCLSQ--FXM-GR  SetFlag  [all]
+39 AND abs,y               EPHT--CL--A-------  Read+ReadReg+Alu+WriteReg  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+39 AND abs,y               EPHTDWCLSQABF---GR  Read+ReadReg+Alu+WriteReg  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+3A DEC acc                 EPHTDWCLSQ-BFXMNGR  IncReg  [all]
+3B TSC imp                 EPHT--C-------M---  Transfer  [all]
+3C BIT abs,x               EPH---CL--A-------  Read+BitTest  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+3C BIT abs,x               EPH-DWCLSQA-F---GR  Read+BitTest  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+3D AND abs,x               EPHT--CL--A-------  Read+ReadReg+Alu+WriteReg  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+3D AND abs,x               EPHTDWCLSQABF---GR  Read+ReadReg+Alu+WriteReg  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+3E ROL abs,x               EPHT--CL----------  Read+Shift+Write  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+3E ROL abs,x               EPHT-WCLSQ------G-  Read+Shift+Write  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+3F AND long,x              EPHT--CL----------  Read+ReadReg+Alu+WriteReg  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+3F AND long,x              EPHT--CL------M---  Read+ReadReg+Alu+WriteReg  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+40 RTI imp                 E-----------------  Return  [all]
+41 EOR (dp,x)              EP----CL----------  Read+ReadReg+Alu+WriteReg  [all]
+42 WDM imm                 EP-T---------XMN--  Nop  [all]
+43 EOR stk                 EPHT--CL----------  Read+ReadReg+Alu+WriteReg  [all]
+44 MVP imm                 EPH---------------  BlockMove  [all]
+45 EOR dp                  EPHTDWCLSQABFX--GR  Read+ReadReg+Alu+WriteReg  [all]
+46 LSR dp                  EPHT-WCLSQ--FX--G-  Read+Shift+Write  [all]
+47 EOR [dp]                E-----CL----------  Read+ReadReg+Alu+WriteReg  [all]
+48 PHA imp                 EPH---------------  PushReg  [all]
+49 EOR imm                 EPHTDWCLSQ-BFXMNGR  ConstI+ReadReg+Alu+WriteReg  [all]
+4A LSR acc                 EPHTDWCLSQ-BFXMNGR  ReadReg+Shift+WriteReg  [all]
+4B PHK imp                 EPH---------------  PushReg  [all]
+4C JMP abs                 E-----------------  Goto  [all]
+4D EOR abs                 EPHT--CL--A-------  Read+ReadReg+Alu+WriteReg  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+4D EOR abs                 EPHTDWCLSQABF---GR  Read+ReadReg+Alu+WriteReg  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+4E LSR abs                 EPHT--CL----------  Read+Shift+Write  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+4E LSR abs                 EPHT-WCLSQ------G-  Read+Shift+Write  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+4F EOR long                EPHT--CL----------  Read+ReadReg+Alu+WriteReg  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+4F EOR long                EPHT--CL------M---  Read+ReadReg+Alu+WriteReg  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+50 BVC rel                 E-----------------  CondBranch  [all]
+51 EOR (dp),y              E-----CL----------  Read+ReadReg+Alu+WriteReg  [all]
+52 EOR (dp)                EP----CL----------  Read+ReadReg+Alu+WriteReg  [all]
+53 EOR (stk,S),Y           E-----CL----------  Read+ReadReg+Alu+WriteReg  [all]
+54 MVN imm                 EPH---------------  BlockMove  [all]
+55 EOR dp,x                EPHTDWCLSQABFX--GR  Read+ReadReg+Alu+WriteReg  [all]
+56 LSR dp,x                EPHT-WCLSQ---X--G-  Read+Shift+Write  [all]
+57 EOR [dp],y              E-----CL----------  Read+ReadReg+Alu+WriteReg  [all]
+58 CLI imp                 EP-T---------XM---  SetFlag  [all]
+59 EOR abs,y               EPHT--CL--A-------  Read+ReadReg+Alu+WriteReg  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+59 EOR abs,y               EPHTDWCLSQABF---GR  Read+ReadReg+Alu+WriteReg  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+5A PHY imp                 EPH---------------  PushReg  [all]
+5B TCD imp                 EPHT----------M---  Transfer  [all]
+5C JMP long                E-----------------  Goto  [all]
+5D EOR abs,x               EPHT--CL--A-------  Read+ReadReg+Alu+WriteReg  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+5D EOR abs,x               EPHTDWCLSQABF---GR  Read+ReadReg+Alu+WriteReg  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+5E LSR abs,x               EPHT--CL----------  Read+Shift+Write  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+5E LSR abs,x               EPHT-WCLSQ------G-  Read+Shift+Write  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+5F EOR long,x              EPHT--CL----------  Read+ReadReg+Alu+WriteReg  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+5F EOR long,x              EPHT--CL------M---  Read+ReadReg+Alu+WriteReg  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+60 RTS imp                 E-----------------  Return  [all]
+61 ADC (dp,x)              EP----CL----------  Read+ReadReg+Alu+WriteReg  [all]
+62 PER rel16               EPH---------------  PushEffectiveAddress  [all]
+63 ADC stk                 EP-T--CL----------  Read+ReadReg+Alu+WriteReg  [all]
+64 STZ dp                  EP-T-WCLSQA-FX--G-  ConstI+Write  [all]
+65 ADC dp                  EP-T-WCLSQABFX--GR  Read+ReadReg+Alu+WriteReg  [all]
+66 ROR dp                  EPHT-WCLSQ--FX--G-  Read+Shift+Write  [all]
+67 ADC [dp]                E-----CL----------  Read+ReadReg+Alu+WriteReg  [all]
+68 PLA imp                 EPH---------------  PullReg  [all]
+69 ADC imm                 EP-T-WCLSQ-BFXMNGR  ConstI+ReadReg+Alu+WriteReg  [all]
+6A ROR acc                 EPHTDWCLSQ-BFXMNGR  ReadReg+Shift+WriteReg  [all]
+6B RTL imp                 E-----------------  Return  [all]
+6C JMP (abs)               E-----------------  IndirectGoto  [all]
+6D ADC abs                 EP-T--CL--A-------  Read+ReadReg+Alu+WriteReg  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+6D ADC abs                 EP-T-WCLSQABF---GR  Read+ReadReg+Alu+WriteReg  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+6E ROR abs                 EPHT--CL----------  Read+Shift+Write  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+6E ROR abs                 EPHT-WCLSQ------G-  Read+Shift+Write  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+6F ADC long                EP-T--CL----------  Read+ReadReg+Alu+WriteReg  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+6F ADC long                EP-T--CL------M---  Read+ReadReg+Alu+WriteReg  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+70 BVS rel                 E-----------------  CondBranch  [all]
+71 ADC (dp),y              E-----CL----------  Read+ReadReg+Alu+WriteReg  [all]
+72 ADC (dp)                EP----CL----------  Read+ReadReg+Alu+WriteReg  [all]
+73 ADC (stk,S),Y           E-----CL----------  Read+ReadReg+Alu+WriteReg  [all]
+74 STZ dp,x                EP-T-WCLSQA--X--G-  ConstI+Write  [all]
+75 ADC dp,x                EP-T-WCLSQABFX--GR  Read+ReadReg+Alu+WriteReg  [all]
+76 ROR dp,x                EPHT-WCLSQ---X--G-  Read+Shift+Write  [all]
+77 ADC [dp],y              E-----CL----------  Read+ReadReg+Alu+WriteReg  [all]
+78 SEI imp                 EP-T---------XM---  SetFlag  [all]
+79 ADC abs,y               EP-T--CL--A-------  Read+ReadReg+Alu+WriteReg  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+79 ADC abs,y               EP-T-WCLSQABF---GR  Read+ReadReg+Alu+WriteReg  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+7A PLY imp                 EPH---------------  PullReg  [all]
+7B TDC imp                 EPHT--C-------M---  Transfer  [all]
+7C JMP (abs,x)             E-----------------  IndirectGoto  [all]
+7D ADC abs,x               EP-T--CL--A-------  Read+ReadReg+Alu+WriteReg  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+7D ADC abs,x               EP-T-WCLSQABF---GR  Read+ReadReg+Alu+WriteReg  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+7E ROR abs,x               EPHT--CL----------  Read+Shift+Write  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+7E ROR abs,x               EPHT-WCLSQ------G-  Read+Shift+Write  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+7F ADC long,x              EP-T--CL----------  Read+ReadReg+Alu+WriteReg  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+7F ADC long,x              EP-T--CL------M---  Read+ReadReg+Alu+WriteReg  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+80 BRA rel                 E-----------------  Goto  [all]
+81 STA (dp,x)              EP----CL----------  ReadReg+Write  [all]
+82 BRL rel16               E-----------------  Goto  [all]
+83 STA stk                 EP-T--CL----------  ReadReg+Write  [all]
+84 STY dp                  EP-T-WCLSQABFX--G-  ReadReg+Write  [all]
+85 STA dp                  EP-T-WCLSQABFX--G-  ReadReg+Write  [all]
+86 STX dp                  EP-T-WCLSQABFX--G-  ReadReg+Write  [all]
+87 STA [dp]                E-----CL----------  ReadReg+Write  [all]
+88 DEY imp                 EPHTDWCLSQ-BF-MNGR  IncReg  [all]
+89 BIT imm                 EPH-DWCLSQ--FXM-GR  ConstI+BitTest  [all]
+8A TXA imp                 EPHTDWCLSQ-BF-MNGR  Transfer  [all]
+8B PHB imp                 EPH---------------  PushReg  [all]
+8C STY abs                 EP-T--CL--A-------  ReadReg+Write  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+8C STY abs                 EP-T-WCLSQAB----G-  ReadReg+Write  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+8D STA abs                 EP-T--CL--A-------  ReadReg+Write  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+8D STA abs                 EP-T-WCLSQAB----G-  ReadReg+Write  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+8E STX abs                 EP-T--CL--A-------  ReadReg+Write  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+8E STX abs                 EP-T-WCLSQAB----G-  ReadReg+Write  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+8F STA long                EP-T--CL----------  ReadReg+Write  [all]
+90 BCC rel                 E-----------------  CondBranch  [all]
+91 STA (dp),y              E-----CL----------  ReadReg+Write  [all]
+92 STA (dp)                EP----CL----------  ReadReg+Write  [all]
+93 STA (stk,S),Y           E-----CL----------  ReadReg+Write  [all]
+94 STY dp,x                EP-T-WCLSQAB-X--G-  ReadReg+Write  [all]
+95 STA dp,x                EP-T-WCLSQAB-X--G-  ReadReg+Write  [all]
+96 STX dp,y                EP-T-WCLSQAB----G-  ReadReg+Write  [all]
+97 STA [dp],y              E-----CL----------  ReadReg+Write  [all]
+98 TYA imp                 EPHTDWCLSQ-BF-MNGR  Transfer  [all]
+99 STA abs,y               EP-T--CL--A-------  ReadReg+Write  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+99 STA abs,y               EP-T-WCLSQAB----G-  ReadReg+Write  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+9A TXS imp                 EPHT--------------  Transfer  [all]
+9B TXY imp                 EPHTDWCLSQ-BF-MNGR  Transfer  [all]
+9C STZ abs                 EP-T--CL--A-------  ConstI+Write  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+9C STZ abs                 EP-T-WCLSQA-----G-  ConstI+Write  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+9D STA abs,x               EP-T--CL--A-------  ReadReg+Write  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+9D STA abs,x               EP-T-WCLSQAB----G-  ReadReg+Write  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+9E STZ abs,x               EP-T--CL--A-------  ConstI+Write  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+9E STZ abs,x               EP-T-WCLSQA-----G-  ConstI+Write  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+9F STA long,x              EP-T--CL----------  ReadReg+Write  [all]
+A0 LDY imm                 EPHTDWCLSQ-BF-MNGR  ConstI+WriteReg+SetNZ  [all]
+A1 LDA (dp,x)              EP----CL----------  Read+WriteReg+SetNZ  [all]
+A2 LDX imm                 EPHTDWCLSQ-BF-MNGR  ConstI+WriteReg+SetNZ  [all]
+A3 LDA stk                 EPHT--CL----------  Read+WriteReg+SetNZ  [all]
+A4 LDY dp                  EPHTDWCLSQABF---GR  Read+WriteReg+SetNZ  [all]
+A5 LDA dp                  EPHTDWCLSQABFX--GR  Read+WriteReg+SetNZ  [all]
+A6 LDX dp                  EPHTDWCLSQABF---GR  Read+WriteReg+SetNZ  [all]
+A7 LDA [dp]                E-----CL----------  Read+WriteReg+SetNZ  [all]
+A8 TAY imp                 EPHTDWCLSQ-BF-MNGR  Transfer  [all]
+A9 LDA imm                 EPHTDWCLSQ-BFXMNGR  ConstI+WriteReg+SetNZ  [all]
+AA TAX imp                 EPHTDWCLSQ-BF-MNGR  Transfer  [all]
+AB PLB imp                 EPH---------------  PullReg  [all]
+AC LDY abs                 EPHT--CL--A-------  Read+WriteReg+SetNZ  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+AC LDY abs                 EPHTDWCLSQABF---GR  Read+WriteReg+SetNZ  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+AD LDA abs                 EPHT--CL--A-------  Read+WriteReg+SetNZ  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+AD LDA abs                 EPHTDWCLSQABF---GR  Read+WriteReg+SetNZ  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+AE LDX abs                 EPHT--CL--A-------  Read+WriteReg+SetNZ  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+AE LDX abs                 EPHTDWCLSQABF---GR  Read+WriteReg+SetNZ  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+AF LDA long                EPHT--CL----------  Read+WriteReg+SetNZ  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+AF LDA long                EPHT--CL------M---  Read+WriteReg+SetNZ  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+B0 BCS rel                 E-----------------  CondBranch  [all]
+B1 LDA (dp),y              E-----CL----------  Read+WriteReg+SetNZ  [all]
+B2 LDA (dp)                EP----CL----------  Read+WriteReg+SetNZ  [all]
+B3 LDA (stk,S),Y           E-----CL----------  Read+WriteReg+SetNZ  [all]
+B4 LDY dp,x                EPHTDWCLSQABF---GR  Read+WriteReg+SetNZ  [all]
+B5 LDA dp,x                EPHTDWCLSQABFX--GR  Read+WriteReg+SetNZ  [all]
+B6 LDX dp,y                EPHTDWCLSQABF---GR  Read+WriteReg+SetNZ  [all]
+B7 LDA [dp],y              E-----CL----------  Read+WriteReg+SetNZ  [all]
+B8 CLV imp                 EP-TDWCLSQ--FXM-GR  SetFlag  [all]
+B9 LDA abs,y               EPHT--CL--A-------  Read+WriteReg+SetNZ  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+B9 LDA abs,y               EPHTDWCLSQABF---GR  Read+WriteReg+SetNZ  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+BA TSX imp                 EPHT--C-------M---  Transfer  [all]
+BB TYX imp                 EPHTDWCLSQ-BF-MNGR  Transfer  [all]
+BC LDY abs,x               EPHT--CL--A-------  Read+WriteReg+SetNZ  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+BC LDY abs,x               EPHTDWCLSQABF---GR  Read+WriteReg+SetNZ  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+BD LDA abs,x               EPHT--CL--A-------  Read+WriteReg+SetNZ  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+BD LDA abs,x               EPHTDWCLSQABF---GR  Read+WriteReg+SetNZ  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+BE LDX abs,y               EPHT--CL--A-------  Read+WriteReg+SetNZ  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+BE LDX abs,y               EPHTDWCLSQABF---GR  Read+WriteReg+SetNZ  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+BF LDA long,x              EPHT--CL----------  Read+WriteReg+SetNZ  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+BF LDA long,x              EPHT--CL------M---  Read+WriteReg+SetNZ  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+C0 CPY imm                 EPHTDWCLSQ-BFXMNGR  ConstI+ReadReg+Alu  [all]
+C1 CMP (dp,x)              EP----CL----------  Read+ReadReg+Alu  [all]
+C2 REP imm                 EPH----------XM---  RepFlags  [all]
+C3 CMP stk                 EPHT--CL----------  Read+ReadReg+Alu  [all]
+C4 CPY dp                  EPHTDWCLSQABFX--GR  Read+ReadReg+Alu  [all]
+C5 CMP dp                  EPHTDWCLSQABFX--GR  Read+ReadReg+Alu  [all]
+C6 DEC dp                  EPH--WC-S---------  IncMem  [all]
+C7 CMP [dp]                E-----CL----------  Read+ReadReg+Alu  [all]
+C8 INY imp                 EPHTDWCLSQ-BF-MNGR  IncReg  [all]
+C9 CMP imm                 EPHTDWCLSQ-BFXMNGR  ConstI+ReadReg+Alu  [all]
+CA DEX imp                 EPHTDWCLSQ-BF-MNGR  IncReg  [all]
+CB WAI imp                 E-----------------  Stop  [all]
+CC CPY abs                 EPHT--CL--A-------  Read+ReadReg+Alu  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+CC CPY abs                 EPHTDWCLSQABF---GR  Read+ReadReg+Alu  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+CD CMP abs                 EPHT--CL--A-------  Read+ReadReg+Alu  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+CD CMP abs                 EPHTDWCLSQABF---GR  Read+ReadReg+Alu  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+CE DEC abs                 EPH---C-----------  IncMem  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+CE DEC abs                 EPH--WC-S---------  IncMem  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+CF CMP long                EPHT--CL----------  Read+ReadReg+Alu  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+CF CMP long                EPHT--CL------M---  Read+ReadReg+Alu  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+D0 BNE rel                 E-----------------  CondBranch  [all]
+D1 CMP (dp),y              E-----CL----------  Read+ReadReg+Alu  [all]
+D2 CMP (dp)                EP----CL----------  Read+ReadReg+Alu  [all]
+D3 CMP (stk,S),Y           E-----CL----------  Read+ReadReg+Alu  [all]
+D4 PEI dp                  EP----------------  PushEffectiveAddress  [all]
+D5 CMP dp,x                EPHTDWCLSQABFX--GR  Read+ReadReg+Alu  [all]
+D6 DEC dp,x                EPH--WC-S---------  IncMem  [all]
+D7 CMP [dp],y              E-----CL----------  Read+ReadReg+Alu  [all]
+D8 CLD imp                 EP-T---------XM---  SetFlag  [all]
+D9 CMP abs,y               EPHT--CL--A-------  Read+ReadReg+Alu  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+D9 CMP abs,y               EPHTDWCLSQABF---GR  Read+ReadReg+Alu  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+DA PHX imp                 EPH---------------  PushReg  [all]
+DB STP imp                 E-----------------  Stop  [all]
+DC JMP (abs)               E-----------------  IndirectGoto  [all]
+DD CMP abs,x               EPHT--CL--A-------  Read+ReadReg+Alu  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+DD CMP abs,x               EPHTDWCLSQABF---GR  Read+ReadReg+Alu  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+DE DEC abs,x               EPH---C-----------  IncMem  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+DE DEC abs,x               EPH--WC-S---------  IncMem  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+DF CMP long,x              EPHT--CL----------  Read+ReadReg+Alu  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+DF CMP long,x              EPHT--CL------M---  Read+ReadReg+Alu  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+E0 CPX imm                 EPHTDWCLSQ-BFXMNGR  ConstI+ReadReg+Alu  [all]
+E1 SBC (dp,x)              EP----CL----------  Read+ReadReg+Alu+WriteReg  [all]
+E2 SEP imm                 EPH----------XM---  SepFlags  [all]
+E3 SBC stk                 EP-T--CL----------  Read+ReadReg+Alu+WriteReg  [all]
+E4 CPX dp                  EPHTDWCLSQABFX--GR  Read+ReadReg+Alu  [all]
+E5 SBC dp                  EP-T-WCLSQABFX--GR  Read+ReadReg+Alu+WriteReg  [all]
+E6 INC dp                  EPH--WC-S---------  IncMem  [all]
+E7 SBC [dp]                E-----CL----------  Read+ReadReg+Alu+WriteReg  [all]
+E8 INX imp                 EPHTDWCLSQ-BF-MNGR  IncReg  [all]
+E9 SBC imm                 EP-T-WCLSQ-BFXMNGR  ConstI+ReadReg+Alu+WriteReg  [all]
+EA NOP imp                 EP-T---------XMN--  Nop  [all]
+EB XBA imp                 EPH---------------  ExchangeAccumulatorBytes  [all]
+EC CPX abs                 EPHT--CL--A-------  Read+ReadReg+Alu  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+EC CPX abs                 EPHTDWCLSQABF---GR  Read+ReadReg+Alu  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+ED SBC abs                 EP-T--CL--A-------  Read+ReadReg+Alu+WriteReg  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+ED SBC abs                 EP-T-WCLSQABF---GR  Read+ReadReg+Alu+WriteReg  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+EE INC abs                 EPH---C-----------  IncMem  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+EE INC abs                 EPH--WC-S---------  IncMem  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+EF SBC long                EP-T--CL----------  Read+ReadReg+Alu+WriteReg  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+EF SBC long                EP-T--CL------M---  Read+ReadReg+Alu+WriteReg  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+F0 BEQ rel                 E-----------------  CondBranch  [all]
+F1 SBC (dp),y              E-----CL----------  Read+ReadReg+Alu+WriteReg  [all]
+F2 SBC (dp)                EP----CL----------  Read+ReadReg+Alu+WriteReg  [all]
+F3 SBC (stk,S),Y           E-----CL----------  Read+ReadReg+Alu+WriteReg  [all]
+F4 PEA abs                 EPH---------------  PushEffectiveAddress  [all]
+F5 SBC dp,x                EP-T-WCLSQABFX--GR  Read+ReadReg+Alu+WriteReg  [all]
+F6 INC dp,x                EPH--WC-S---------  IncMem  [all]
+F7 SBC [dp],y              E-----CL----------  Read+ReadReg+Alu+WriteReg  [all]
+F8 SED imp                 EP-T---------XM---  SetFlag  [all]
+F9 SBC abs,y               EP-T--CL--A-------  Read+ReadReg+Alu+WriteReg  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+F9 SBC abs,y               EP-T-WCLSQABF---GR  Read+ReadReg+Alu+WriteReg  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+FA PLX imp                 EPH---------------  PullReg  [all]
+FB XCE imp                 EPH---------------  ExchangeCarryEmulation  [all]
+FC JSR (abs,x)             E-----------------  Call  [all]
+FD SBC abs,x               EP-T--CL--A-------  Read+ReadReg+Alu+WriteReg  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+FD SBC abs,x               EP-T-WCLSQABF---GR  Read+ReadReg+Alu+WriteReg  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+FE INC abs,x               EPH---C-----------  IncMem  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+FE INC abs,x               EPH--WC-S---------  IncMem  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+FF SBC long,x              EP-T--CL----------  Read+ReadReg+Alu+WriteReg  [/802100 M0X0, /81FFFF M0X0, /802100 M0X1, /81FFFF M0X1, /802100 M1X0, /81FFFF M1X0, /802100 M1X1, /81FFFF M1X1]
+FF SBC long,x              EP-T--CL------M---  Read+ReadReg+Alu+WriteReg  [/7E0024 M0X0, /7E0024 M0X1, /7E0024 M1X0, /7E0024 M1X1]
+
+# Explicit type switches and assertions. Includes rejection branches. Excludes delegated checks.
+codegen/call_proofs.go writeLeafStatus = RepFlags SepFlags
+codegen/compact.go compactOperation = Alu BitClearMem BitSetMem BitTest BlockMove ConstI DSP1Projection DSP1ProjectionRead ExchangeAccumulatorBytes ExchangeCarryEmulation IncMem IncReg Nop Pull PullReg Push PushEffectiveAddress PushReg Read ReadReg RepFlags SepFlags SetFlag SetNZ Shift ShiftRun Transfer Write WriteReg
+codegen/compact.go instructionTemplate = Alu DSP1Projection
+codegen/compact_macro.go emitTemplate = ShiftRun
+codegen/compact_nz.go compactNZ = SetNZ WriteReg
+codegen/decision.go decisionInstruction = Alu BitTest ConstI IncMem IncReg Read ReadParameter ReadReg SetFlag SetNZ Shift ShiftRun Transfer Write WriteReg
+codegen/dsp1_projection.go emitGuardedProjection = ReadReg Write
+codegen/dsp1_projection.go emitProjection = Write
+codegen/emitter.go EmitOperation = Alu BitClearMem BitSetMem BitTest BlockMove Break Call CondBranch ConstI DSP1Projection DSP1ProjectionRead ExchangeAccumulatorBytes ExchangeCarryEmulation Goto IncMem IncReg IndirectGoto Nop Pull PullReg Push PushEffectiveAddress PushReg Read ReadParameter ReadReg RepFlags Return SepFlags SetFlag SetNZ Shift ShiftRun Stop Transfer Write WriteReg
+codegen/native_span.go spanOperation = IncMem Read ReadParameter ShiftRun Write WriteReg
+codegen/packed_families.go addressOperation = Read Write
+codegen/packed_flow.go PackedGraphEntries = CondBranch
+codegen/whole_locals.go wholeLocalBody = Alu IncMem Read Write
+emitter/call_widths.go markCalls = Call
+emitter/call_widths.go step = Alu BitTest ConstI ExchangeAccumulatorBytes Nop ReadReg RepFlags SepFlags SetFlag SetNZ Shift WriteReg
+emitter/compact_break_runs.go compactBreakRuns = Break
+emitter/compact_macros.go compactMacro = Alu Read SetNZ Shift Write
+emitter/decision.go decisionPrefixAt = CondBranch
+emitter/decision.go planDecisions = CondBranch
+emitter/decision.go statePlan = CondBranch
+emitter/dsp1_projection.go lowerDSP1Projection = Read
+emitter/dsp1_projection.go projectionTransaction = Write
+emitter/flow.go lowerFlow = Break Call CondBranch Goto IndirectGoto Return Stop
+emitter/function.go EmitFunction = Break Call CondBranch Goto IndirectGoto PushReg Return Stop
+emitter/native_region.go regionTemplate = Alu BitTest ConstI IncReg Read ReadReg SetFlag SetNZ Shift ShiftRun Transfer Write WriteReg
+emitter/packed_flow.go exactTransferLines = CondBranch
+emitter/region_inventory.go inventoryRegions = BlockMove
+emitter/wram_region.go planCheckedRegions = CondBranch
+ir/block_entries.go entryTransparent = ExchangeAccumulatorBytes Nop Read RepFlags SepFlags Write
+ir/call_loops.go terminatedCopy = Alu CondBranch ConstI IncReg Read ReadReg Return SetNZ Write WriteReg
+ir/call_proofs.go CallProofFlow = ExchangeCarryEmulation PullReg PushReg RepFlags SepFlags WriteReg
+ir/call_proofs.go UsesRMW = IncMem
+ir/call_proofs.go advanceWidths = RepFlags SepFlags
+ir/call_proofs.go indexLiteral = ConstI SetNZ WriteReg
+ir/call_proofs.go isWidthChange = RepFlags SepFlags
+ir/call_proofs.go proveAccess = IncMem IncReg Read Transfer Write WriteReg
+ir/call_stack.go CallStackOp = PullReg PushReg
+ir/callback_loop.go callbackBounds = Read Transfer Write
+ir/callback_loop.go callbackComponent = Alu Call CondBranch IncMem Write
+ir/compact_state.go specialize = Alu BitTest BlockMove ConstI Nop Read ReadReg RepFlags SepFlags SetFlag SetNZ Shift ShiftRun Transfer Write WriteReg
+ir/copy_loops.go ClassifyCopyLoop = Alu CondBranch ConstI IncReg Nop Read ReadReg SetNZ Write WriteReg
+ir/counted_loop.go CountedLoopAt = CondBranch IncReg
+ir/counted_loop.go fill = ConstI IncReg ReadReg Write
+ir/counted_loop.go induction = Alu ConstI IncReg ReadReg
+ir/decision.go checkScalarInstruction = Alu BitTest ConstI IncMem IncReg Read ReadReg SetFlag SetNZ Shift ShiftRun Transfer Write WriteReg
+ir/decision.go decisionBlock = CondBranch
+ir/decision.go scalarInstruction = IncReg ShiftRun
+ir/dsp1_projection.go GuardedProjection = Read Write
+ir/dsp1_projection.go ProjectionPayloadSafe = Alu BitTest ConstI IncReg Nop Read ReadReg RepFlags SepFlags SetFlag SetNZ Shift Write WriteReg
+ir/effects.go LocalRegisterEffect = Alu IncReg Shift ShiftRun Transfer
+ir/effects.go OperationEffects = BitClearMem BitSetMem BlockMove ConstI IncMem Nop Pull PullReg Push PushEffectiveAddress PushReg Read ReadParameter ReadReg SetNZ Write WriteReg
+ir/leaf_graph.go summarizeGraph = CondBranch Goto Return
+ir/leaf_summary.go SummarizeLeaf = Return
+ir/native_region.go collapseRegionState = Alu BitTest ConstI IncReg Nop Read ReadParameter ReadReg SetFlag SetNZ Shift ShiftRun Transfer Write WriteReg
+ir/native_span.go addInstruction = ConstI IncMem Read Write
+ir/nested.go AnalyzeNested = Call
+ir/nested_audit.go SummaryObstacle = BitClearMem BitSetMem Call CondBranch ExchangeCarryEmulation Goto IncMem Pull PullReg Push PushEffectiveAddress PushReg Read RepFlags Return SepFlags Write
+ir/packed_address.go PackedAddress = Alu BitTest ConstI Read ReadReg SetFlag SetNZ Shift Write WriteReg
+ir/packed_flow.go PackedBody = CondBranch Goto
+ir/priority_select.go branchAt = CondBranch
+ir/priority_select.go selectCompare = Alu ReadReg
+ir/priority_select.go selectHead = ConstI
+ir/priority_select.go selectLoad = SetNZ WriteReg
+ir/priority_select.go selectRead = Read
+ir/read_sites.go AnnotateRdnmiReads = Read
+ir/regions.go regionFingerprint = Return
+ir/register_fusion.go accumulatorShift = ReadReg Shift WriteReg
+ir/register_fusion.go asShiftRun = ShiftRun
+ir/register_fusion.go composeRegisters = IncReg
+ir/scalar_effects.go scalarEffects = Alu BitTest ConstI IncMem IncReg Read ReadParameter ReadReg SetFlag SetNZ Shift ShiftRun Transfer Write WriteReg
+ir/semantic.go FuseSemantic = ConstI Read SetNZ WriteReg
+ir/semantic.go immediateLogic = Alu ConstI ReadReg WriteReg
+ir/semantic_library.go SemanticPair = Alu Read Write
+ir/semantic_library.go StatePair = ReadReg SetNZ WriteReg
+ir/semantic_memory.go forwardWRAM = Alu ConstI Read ReadReg Shift Write
+ir/semantic_memory.go replaceRead = Alu BitTest ConstI ReadReg SetNZ Shift Write WriteReg
+ir/shared_calls.go BindInstruction = ConstI IncMem Read Write
+ir/shared_continuation.go SharedContinuations = CondBranch IncReg Transfer WriteReg
+ir/state_liveness.go PruneState = CondBranch
+ir/state_liveness.go liveEffects = SetFlag SetNZ Transfer Write
+ir/state_liveness.go pruneScalar = Alu BitTest IncMem Read SetFlag SetNZ Write WriteReg
+ir/state_liveness.go stateTransfer = CondBranch
+ir/state_region.go DeferredStack = IncMem Read Write
+ir/template.go bindTemplate = Alu BitTest ConstI IncReg Nop Read ReadReg SetFlag SetNZ Shift ShiftRun Transfer Write WriteReg
+ir/template.go canonicalFrom = Alu BitTest ConstI DSP1Projection DSP1ProjectionRead Pull Push Read ReadParameter ReadReg SetNZ Shift Write WriteReg
+ir/waits.go ClassifyWait = CondBranch Goto Nop Stop
+ir/waits.go countdownBody = IncReg Nop
+ir/waits.go pollBody = Alu BitTest ConstI Nop Read ReadReg SetNZ WriteReg
+ir/waits.go waitBackedge = Goto
+ir/whole_locals.go planWholeLocals = IncMem Read
+ir/whole_run.go runShape = Call CondBranch Goto IndirectGoto PullReg PushReg Return
+ir/wram.go ResolveLongWRAM = Read Write
+ir/wram_region.go append = Alu IncMem IncReg Read Transfer Write WriteReg
+ir/wram_region.go wramBlock = CondBranch Goto
+regen/rom_hints.go indexedRead = Read Write

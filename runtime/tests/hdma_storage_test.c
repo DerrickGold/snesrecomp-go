@@ -1,0 +1,322 @@
+/* Compare the actual scanline transfer with individual ppu_write calls.
+ * The same fixture is compiled with paging on and off. No ROM is needed. */
+#include "runner_hdma_internal.h"
+#include <stdio.h>
+#include <stdlib.h>
+
+SrEventMask g_sr_runner_event_mask;
+static uint8_t image[0x20000], ram[0x20000];
+static unsigned event_count, memory_count;
+static uint32_t event_address[4], event_value[4];
+static bool enable_observer_on_palette_write;
+
+void sr_runner_emit_event(Snes *s, SrEventMask mask, SrRunnerEvent *event) {
+    (void)s; (void)mask; (void)event;
+}
+void sr_runner_emit_memory_write(Snes *s, SrMemoryRegion region, uint32_t address,
+                                 uint32_t old, uint32_t value, uint32_t width) {
+    (void)s; (void)region; (void)address; (void)old; (void)value; (void)width;
+}
+void sr_runner_emit_ppu_memory_write(Ppu *p, SrMemoryRegion region, uint32_t address,
+                                     uint32_t old, uint32_t value, uint32_t width) {
+    (void)p; (void)region; (void)address; (void)old; (void)value; (void)width;
+    ++memory_count;
+    if (enable_observer_on_palette_write)
+        g_sr_runner_event_mask |= SR_EVENT_MASK_REGISTER_ACCESS;
+}
+void sr_runner_emit_register_access(Snes *s, bool write, uint32_t address,
+                                    uint32_t value, uint32_t width) {
+    (void)s; (void)write; (void)width;
+    if (event_count >= 4u) abort();
+    event_address[event_count] = address;
+    event_value[event_count++] = value;
+}
+#if SNESRECOMP_ROM_PAGING
+/* A one-page test pager whose bytes are overwritten on every page change. */
+static uint8_t cache[4];
+static uint32_t page = UINT32_MAX;
+uint8_t sr_platform_rom_read8(uint32_t offset) {
+    if (offset >= sizeof image) abort();
+    if (page != offset / sizeof cache) {
+        page = offset / sizeof cache;
+        memcpy(cache, image + page * sizeof cache, sizeof cache);
+    }
+    return cache[offset % sizeof cache];
+}
+void sr_platform_rom_copy(uint32_t offset, void *dest, size_t size) {
+    for (size_t i = 0; i < size; ++i) ((uint8_t *)dest)[i] = sr_platform_rom_read8(offset + i);
+}
+#endif
+
+#if SR_HDMA_HAS_MATRIX_PLAN
+#if SNESRECOMP_HDMA_MATRIX_SPANS
+static int16_t captured[127][4];
+static bool decline;
+static unsigned captured_rows;
+
+static bool capture_span(const Ppu *ppu, int line, unsigned count,
+                         const uint8_t *const stream[4]) {
+    if (decline) return false;
+    if (line != 21 || count > 127) abort();
+    captured_rows = count;
+    for (unsigned row = 0; row < count; ++row) {
+        for (unsigned m = 0; m < 4; ++m) {
+            const uint8_t *p = stream[m];
+            captured[row][m] = row && p
+                ? (int16_t)(p[2 * row - 2] | (uint16_t)p[2 * row - 1] << 8)
+                : ppu->m7matrix[m];
+        }
+    }
+    return true;
+}
+
+static void test_matrix_span(Snes *snes, Ppu *actual, Ppu *expected) {
+    g_sr_ppu_scanout_span = capture_span;
+    for (unsigned n = 2; n <= 127; ++n) {
+        for (unsigned kind = 0; kind < 4; ++kind) {
+            PpuScanoutHdma state[5] = {0}, ref[5];
+            ppu_reset(actual);
+            ppu_reset(expected);
+            for (unsigned i = 0; i < 5; ++i) {
+                const unsigned addr = 0x3001 + 256 * i;
+                DmaChannel dma = {.hdmaActive = true, .aBank = 0x7e, .indBank = 0x7e,
+                    .mode = i & 1u ? 6 : 2, .indirect = i & 1u, .bAdr = 0x1b + (i & 3u)};
+                scanout_hdma_init(snes, &state[i], &dma);
+                state[i].repeat_count = (uint8_t)(n | (kind == 0 || (kind == 1 && i != 2) ? 0 : 128));
+                state[i].table.offset = addr;
+                state[i].indirect = scanout_hdma_cursor(snes, 0x7e0000 + addr);
+                if (i < 4) state[i].next = &state[i+1];
+                ref[i] = state[i];
+                for (unsigned b = 0; b < n * 2; ++b)
+                    ram[addr + b] = (uint8_t)(b * 47 + i * 29 + n);
+            }
+            snes->ppu = actual;
+            HdmaMatrixPlan plan = {0};
+            captured_rows = 0;
+            decline = true;
+            if (scanout_matrix_span(snes, state, &plan, 21, n) || plan.remaining) abort();
+            decline = false;
+            g_sr_runner_event_mask = SR_EVENT_MASK_MEMORY_WRITE;
+            if (scanout_matrix_span(snes, state, &plan, 21, n)) abort();
+            g_sr_runner_event_mask = SR_EVENT_MASK_REGISTER_ACCESS;
+            if (scanout_matrix_span(snes, state, &plan, 21, n)) abort();
+            g_sr_runner_event_mask = 0;
+            if (scanout_matrix_span(snes, state, &plan, 21, 1) || captured_rows) abort();
+            // Limit the span just before an interrupt or exhaust the descriptors.
+            unsigned limit = kind == 3 && n > 3 ? n / 2 : n;
+            if (scanout_matrix_span(snes, state, &plan, 21, limit) != limit ||
+                captured_rows != limit || plan.remaining) abort();
+            snes->ppu = expected;
+            for (unsigned row = 0; row < limit; ++row) {
+                if (memcmp(captured[row], expected->m7matrix, sizeof captured[row])) abort();
+                for (unsigned i = 0; i < 5; ++i) scanout_hdma_line(snes, &ref[i]);
+            }
+            for (unsigned i = 0; i < 5; ++i)
+                if (state[i].table.offset != ref[i].table.offset ||
+                    state[i].indirect.offset != ref[i].indirect.offset ||
+                    state[i].repeat_count != ref[i].repeat_count) abort();
+            if (actual->m7prev != expected->m7prev ||
+                memcmp(actual->m7matrix, expected->m7matrix, sizeof actual->m7matrix)) abort();
+        }
+    }
+    g_sr_ppu_scanout_span = NULL;
+}
+#endif
+
+static void test_matrix_plan(Snes *snes, Ppu *actual, Ppu *expected) {
+    /* Mix direct, indirect and idle channels. Two channels touch the same
+     * register. Their order and the final shared latch must be preserved. */
+    for (unsigned length = 2; length <= 127; ++length) {
+        PpuScanoutHdma state[4] = {0}, ref[4];
+        for (unsigned i = 0; i < 4; ++i) {
+            DmaChannel dma = {.hdmaActive = true, .aBank = 0x7e, .indBank = 0x7e,
+                .mode = i == 2 ? 6 : 2, .indirect = i & 1u,
+                .bAdr = (uint8_t)(i == 3 ? 0x1b : 0x1b + i)};
+            scanout_hdma_init(snes, &state[i], &dma);
+            state[i].repeat_count = (uint8_t)(length | (i == 1 ? 0 : 128));
+            state[i].table.offset = 0x3001 + i * 256;
+            state[i].indirect = scanout_hdma_cursor(snes, 0x7e5000 + i * 256);
+            if (i != 3) state[i].next = &state[i + 1];
+            ref[i] = state[i];
+        }
+        ppu_reset(actual);
+        ppu_reset(expected);
+        HdmaMatrixPlan plan = {0};
+        for (unsigned row = 0; row < length; ++row) {
+            /* WRAM can change between captures. Observe the next row,
+             * expire the plan at a simulated IRQ and resume normally. */
+            ram[0x3001 + 2 * row] = (uint8_t)(row + length);
+            ram[0x3202 + 2 * row] = (uint8_t)(0xffu - row);
+            ram[0x5300 + 2 * row] = (uint8_t)(row ^ 0xa5u);
+            ram[0x5301 + 2 * row] = (uint8_t)(row ^ length);
+            g_sr_runner_event_mask = row == 5 ? SR_EVENT_MASK_MEMORY_WRITE : 0;
+            snes->ppu = actual;
+            PpuScanoutHdma *head = state;
+            const bool planned = scanout_matrix_line(snes, head, &plan);
+            if ((row == 0 && !planned) || (row == 5 && planned)) abort();
+            if (!planned) scanout_active_hdma_line(snes, &head);
+            if (plan.remaining && (row == 2 || row + 1 == length))
+                scanout_matrix_finish(head, &plan);
+            snes->ppu = expected;
+            for (unsigned i = 0; i < 4; ++i) scanout_hdma_line(snes, &ref[i]);
+            if (actual->m7prev != expected->m7prev ||
+                memcmp(actual->m7matrix, expected->m7matrix, sizeof actual->m7matrix))
+                abort();
+            if (!plan.remaining) {
+                for (unsigned i = 0; i < 4; ++i) {
+                    if (state[i].table.offset != ref[i].table.offset ||
+                        state[i].indirect.offset != ref[i].indirect.offset ||
+                        state[i].repeat_count != ref[i].repeat_count) abort();
+                }
+            }
+        }
+    }
+    PpuScanoutHdma p = {.mode = kHdmaMode7Pairs | 2u, .b_address = 0x1b,
+        .repeat_count = 0x82, .table = {.space = HDMA_WRAM}};
+    HdmaMatrixPlan plan = {0};
+    snes->ppu = actual;
+    g_sr_runner_event_mask = SR_EVENT_MASK_REGISTER_ACCESS;
+    if (scanout_matrix_line(snes, &p, &plan)) abort();
+    g_sr_runner_event_mask = 0;
+    p.table.offset = sizeof ram - 3;
+    if (scanout_matrix_plan(&p, &plan)) abort();
+    p.table.offset = 0;
+    p.table.space = HDMA_ROM;
+    if (scanout_matrix_plan(&p, &plan)) abort();
+    p.table.space = HDMA_WRAM;
+    p.repeat_count = 0x80;
+    if (scanout_matrix_plan(&p, &plan)) abort();
+    p.repeat_count = 0x82;
+    p.b_address = 0x1f;
+    if (scanout_matrix_plan(&p, &plan)) abort();
+    p.b_address = 0x1b;
+    p.mode |= 1;
+    if (scanout_matrix_plan(&p, &plan)) abort();
+}
+#endif
+
+static int exercise(void) {
+    static const uint8_t lengths[8] = {1,2,2,4,4,4,2,4};
+    static const uint8_t offsets[8][4] = {{0},{0,1},{0,0},{0,0,1,1},
+                                        {0,1,2,3},{0,1,0,1},{0,0},{0,0,1,1}};
+    static const uint8_t regs[] = {0x0f,0x1b,0x1c,0x1d,0x1e,0x1f,0x20,0x21};
+    Ppu *actual = ppu_init(), *expected = ppu_init();
+    Cart cart = {.type=SR_CART_MAPPING_HIROM, .rom=image, .romSize=sizeof image};
+    Snes snes = {.ram=ram, .cart=&cart, .ppu=actual};
+    if (!actual || !expected) abort();
+    unsigned cases=0;
+    for (unsigned storage=0; storage<3; ++storage) {
+#if !SNESRECOMP_ROM_PAGING
+        if (storage==2) continue;
+#else
+        cart.rom = storage==2 ? NULL : image;
+#endif
+        for (unsigned indirect=0; indirect<2; ++indirect)
+        for (unsigned mode=0; mode<8; ++mode)
+        for (unsigned ri=0; ri<sizeof regs; ++ri)
+        for (unsigned observe=0; observe<4; ++observe)
+        for (unsigned sample=0; sample<32; ++sample) {
+            uint8_t *data = storage ? image : ram;
+            const uint16_t table = (sample & 1u) ? 0x8ffeu : 0x8ffdu;
+            const uint16_t payload = indirect ? 0x9fffu : table+1u;
+            uint8_t bytes[4];
+            for (unsigned i=0; i<4; ++i) bytes[i]=(uint8_t)(sample*53u+i*79u);
+            data[table]=0x81u;
+            if (indirect) {data[table+1]=payload & 255u; data[table+2]=payload >> 8;}
+            memcpy(data+payload,bytes,lengths[mode]);
+            data[table+(indirect?3u:1u+lengths[mode])]=0;
+#if SNESRECOMP_ROM_PAGING
+            page=UINT32_MAX;
+#endif
+            g_sr_runner_event_mask=0;
+            ppu_reset(actual); ppu_reset(expected);
+            /* Non-default latches, palette pointer wrap, and matrix signs. */
+            const uint8_t setup[][2]={{0x1b,0x97},{0x1f,0xea},{0x10,0x49},{0x21,0xff},{0x22,0xad}};
+            for (unsigned i=0;i<sizeof setup/sizeof setup[0];++i) {
+                ppu_write(actual,setup[i][0],setup[i][1]);
+                ppu_write(expected,setup[i][0],setup[i][1]);
+            }
+            for (unsigned i=0;i<lengths[mode];++i) ppu_write(expected,regs[ri]+offsets[mode][i],bytes[i]);
+            DmaChannel channel={0};
+            channel.hdmaActive=true; channel.aBank=storage?0xc0:0x7e;
+            channel.aAdr=table; channel.indBank=channel.aBank;
+            channel.indirect=indirect!=0; channel.mode=mode; channel.bAdr=regs[ri];
+            PpuScanoutHdma state;
+            scanout_hdma_init(&snes,&state,&channel);
+            g_sr_runner_event_mask=observe==1 ? SR_EVENT_MASK_REGISTER_ACCESS :
+                observe>=2 ? SR_EVENT_MASK_MEMORY_WRITE : 0;
+            enable_observer_on_palette_write=observe==3;
+            memory_count=event_count=0;
+            scanout_hdma_line(&snes,&state);
+            if (memcmp(actual->m7matrix,expected->m7matrix,sizeof actual->m7matrix) ||
+                actual->m7prev!=expected->m7prev ||
+                memcmp(actual->hScroll,expected->hScroll,sizeof actual->hScroll) ||
+                memcmp(actual->vScroll,expected->vScroll,sizeof actual->vScroll) ||
+                actual->scrollPrev!=expected->scrollPrev || actual->scrollPrev2!=expected->scrollPrev2 ||
+                memcmp(actual->cgram,expected->cgram,sizeof actual->cgram) ||
+                actual->cgramPointer!=expected->cgramPointer ||
+                actual->cgramSecondWrite!=expected->cgramSecondWrite ||
+                actual->cgramBuffer!=expected->cgramBuffer) {
+                fprintf(stderr,"HDMA mismatch storage=%u indirect=%u mode=%u reg=%02x observer=%u sample=%u\n",
+                        storage,indirect,mode,regs[ri],observe,sample); return 1;
+            }
+            if (observe==1) {
+                if(event_count!=lengths[mode]) abort();
+                for (unsigned i=0;i<event_count;++i)
+                    if(event_address[i]!=0x2100u+regs[ri]+offsets[mode][i] || event_value[i]!=bytes[i]) abort();
+            }
+            if (observe==0 && event_count) abort();
+            if (observe==3 && memory_count && !event_count) abort();
+            if (state.repeat_count!=0x80u) abort();
+            ++cases;
+        }
+    }
+    /* Compare the active-list fast path with a full descriptor walk, including
+     * no-transfer rows, the 0x80 boundary, and live observer changes. */
+    for (unsigned mode = 2; mode < 8; ++mode) {
+        if (!(mode & 2u)) continue;
+        for (unsigned indirect = 0; indirect < 2; ++indirect) {
+            DmaChannel dma = {.hdmaActive=true, .aBank=0x7e, .aAdr=0x2000,
+                .indBank=0x7e, .indirect=indirect, .mode=mode, .bAdr=0x1b};
+            memset(ram, 0, sizeof ram);
+            ram[0x2000] = 0x84;
+            const unsigned base = indirect ? 0x2100 : 0x2001;
+            if (indirect) ram[0x2002] = 0x21;
+            for (unsigned i = 0; i < 4u * lengths[mode]; ++i) ram[base + i] = 19u * i + 3u;
+            ram[indirect ? 0x2003 : base + 4u * lengths[mode]] = 3;
+            PpuScanoutHdma state, ref;
+            scanout_hdma_init(&snes, &state, &dma);
+            scanout_hdma_init(&snes, &ref, &dma);
+            PpuScanoutHdma *head = &state;
+            ppu_reset(actual);
+            ppu_reset(expected);
+            for (unsigned line = 0; line < 8; ++line) {
+                g_sr_runner_event_mask = line == 2 ? SR_EVENT_MASK_REGISTER_ACCESS : 0;
+                event_count = 0;
+                snes.ppu = actual;
+                scanout_active_hdma_line(&snes, &head);
+                if (event_count != (line == 2 ? lengths[mode] : 0)) abort();
+                event_count = 0;
+                snes.ppu = expected;
+                scanout_hdma_line(&snes, &ref);
+                if (actual->m7prev != expected->m7prev ||
+                    memcmp(actual->m7matrix, expected->m7matrix, sizeof actual->m7matrix) ||
+                    state.repeat_count != ref.repeat_count || state.table.offset != ref.table.offset ||
+                    state.indirect.offset != ref.indirect.offset ||
+                    (head == NULL) != (ref.table.space == HDMA_NONE)) abort();
+                ++cases;
+            }
+            if (head) abort();
+        }
+    }
+#if SR_HDMA_HAS_MATRIX_PLAN
+    test_matrix_plan(&snes, actual, expected);
+#if SNESRECOMP_HDMA_MATRIX_SPANS
+    test_matrix_span(&snes, actual, expected);
+#endif
+#endif
+    ppu_free(actual);ppu_free(expected);
+    printf("HDMA storage equivalence: %u cases, paging=%d\n",cases,SNESRECOMP_ROM_PAGING);
+    return 0;
+}
+int main(void) { return exercise(); }

@@ -1,0 +1,297 @@
+# snesrecomp-go
+
+**snesrecomp-go translates configured 65816 code from SNES LoROM and HiROM
+cartridges into C.** It ships two Go commands and a portable runner with a
+C11 API. A game project supplies its own ROM, bank configuration, frontend,
+frame schedule and any native replacements.
+
+[Quick start](#quick-start) · [Cartridge support](#cartridge-support) ·
+[Build and optimization flags](#build-and-optimization-flags) ·
+[Runtime and toolchain settings](docs/BUILD_FLAGS.md) ·
+[Command examples](docs/WORKFLOWS.md) · [Runner SDK](runtime/docs/README.md)
+
+| Component | What it does |
+| --- | --- |
+| `snesbuild` | Drives regeneration, analysis, CMake and hermetic builds, toolchain staging, installation and replay benchmarks from a project root. |
+| `v2regen` | Exposes individual decoder, analysis, generation, optimization and verification steps. Use this for custom pipelines and experiments. |
+| [`runtime/`](runtime/README.md) | Provides the generated-code ABI, CPU state and dispatch, cartridge and memory bus, DMA/HDMA, PPU, SPC700 and S-DSP, input, save states, diagnostics and host APIs. |
+
+## Quick start
+
+Build from this repository's root with Go 1.27.4 or newer. The tools use the
+Go standard library and this module. A built CLI does not require Go or Python.
+
+```sh
+mkdir -p build
+go build -o build/v2regen ./cmd/v2regen
+go build -o build/snesbuild ./cmd/snesbuild
+export PATH="$PWD/build:$PATH"
+v2regen help
+snesbuild help
+```
+
+The full test suite compiles native fixtures. Use CMake 3.20 or newer, C11
+and C++20 compilers, and a native build tool. The standalone runner requires
+CMake 3.16 or newer. These checks use synthetic inputs and need no game ROM,
+SDL installation or DSP firmware. Tests for optional tools and local
+firmware run when those inputs are available.
+
+```sh
+go test ./...
+cmake -S runtime -B build/runtime -DCMAKE_BUILD_TYPE=Release
+cmake --build build/runtime --config Release
+(cd build/runtime && ctest -C Release --output-on-failure)
+```
+
+### Generate a game project
+
+Keep game files in a separate directory. Pin this toolchain and its runner
+together in the consuming project. A checkout at `snesrecomp-go/` is the
+driver default. Use `--toolchain-dir` for another location.
+
+```text
+MyGame/
+├── game.sfc                 local ROM
+├── recomp/bank00.cfg        authored entry points, widths and dispatch rules
+├── src/main.c               frontend, input and presentation
+├── src/game_runtime.c       RtlGameModule, interrupts, hooks and frame loop
+├── CMakeLists.txt           for CMake builds
+└── snesbuild.ini            for manifest-driven builds
+```
+
+From the game directory, inspect the cartridge and decode a known address.
+Here `00:8000` and the initial M/X flags are examples. Use the program bank,
+address and live register widths that match your input.
+
+```sh
+v2regen rom-info --rom game.sfc
+v2regen disasm 00:8000 --rom game.sfc --mx 1,1 --until-flow --raw
+```
+
+For a routine at that address, a minimal `recomp/bank00.cfg` is
+
+```text
+bank = 00
+func Example 8000 entry_mx:1,1
+```
+
+`M` controls accumulator width and `X` controls index width. A set bit selects
+8 bits. Add roots for other routines, `auto_vectors` for interrupt and reset
+entries, and explicit dispatch, data or high-level emulation (HLE) rules as
+needed. See the [bank format](docs/CFG_FORMAT.md) and
+[project integration guide](docs/PROJECT_INTEGRATION.md).
+
+```sh
+snesbuild analyze --root . --rom game.sfc
+snesbuild regen --root . --rom game.sfc
+```
+
+The driver writes `src/gen/*.c`, `recomp/funcs.h`, metadata and census
+reports. Resolve unexpected control-flow traps before using the output.
+`--allow-stubs` is useful during investigation. It leaves traps in place.
+A clean census alone cannot prove every indirect target is covered.
+
+Compile the generated units with your adapter and the matching runner.
+For a configured CMake project use `snesbuild build --root . --config Release`.
+`snesbuild all` combines regeneration and compilation. A manifest-driven
+`snesbuild build --hermetic` uses Zig and the frontend libraries you supply
+or stage. The [minimal runner example](runtime/examples/minimal_game/README.md)
+shows how to consume the library without a ROM.
+
+## Cartridge support
+
+| Input | Scope |
+| --- | --- |
+| LoROM | The decoder maps the upper 32 KiB of each ROM bank. |
+| HiROM | The decoder supports ROM windows in system banks and full cartridge banks, including addresses below `$8000` such as `C0:0100`. Keep the original CPU bank in the configuration. |
+| Copier headers | The loader removes a 512-byte copier header when the file size matches that layout. `rom-info` reports the raw size, normalized identity, header and vectors. |
+| ExHiROM | Header recognition is available. Recompilation rejects this mapper. |
+| DSP-1 | Supported on HiROM DSP-1 boards. Use the firmware interpreter or translate a separately supplied 8,192-byte image. LoROM DSP-1 and DSP-2/3/4 boards are outside the current mapping. |
+
+Mapper support varies by analysis tool. The RTS-web heuristics assume LoROM
+windows, and the serialized analysis database validator currently accepts
+LoROM only. Treat those paths separately from normal HiROM regeneration.
+
+## Build and optimization flags
+
+`--compact-code` is **opt-in**. Start with normal generation, then compare
+the same inputs in an isolated output directory. From the game directory run
+
+```sh
+mkdir -p build
+v2regen regen --rom game.sfc --cfg-dir recomp --out-dir build/compact \
+  --funcs-out build/funcs.h --compact-code --region-report build/regions.json \
+  --region-root start=00:8000 --rom-read-hints build/reads.json
+```
+
+Include every generated C unit, including `compact_v2.c`. Use the matching
+generated header and runtime. Measure the linked code, read-only data, RAM
+and frame time separately. A smaller output can execute more dispatches.
+
+| Selection | Effect |
+| --- | --- |
+| Regular generation | Emits native C with the normal diagnostics and live M/X dispatch. No compact configuration is required. |
+| `--compact-code` | Shares native helpers, operands, equivalent routines, overlapping regions, dispatch and returns across banks. Requires full regeneration. |
+| `recomp/compact-hot-pcs.txt` with compact mode | Lists one hexadecimal guest block PC per line to keep native. Eligible unlisted instruction runs can become packed records executed by shared handlers. This is a separate size/speed trade-off. |
+| `recomp/compact-code.json` containing the JSON string `"shipping"` with compact mode | Strips entry names and optional dispatch diagnostics, and specializes proven WRAM accesses. Compile both generated code and runtime with `SNESRECOMP_COMPACT_SHIPPING=1` and tracing off. Avoid this profile if you require function names or WRAM observers. |
+| `--experimental-*` | Individual opt-ins. Enabling compact mode alone does not request the experimental passes. |
+
+### Regeneration and analysis
+
+The following switches are shared by `snesbuild regen`, `snesbuild all` and
+`v2regen regen` unless a specific command is named. Paths for the driver
+are relative to `--root`. The low-level CLI uses the current directory.
+
+| Flags | Use |
+| --- | --- |
+| `--rom FILE`, `--cfg-dir DIR`, `--out-dir DIR` | Set the ROM, bank configuration and generated C directory. Defaults are `game.sfc`, `recomp` and `src/gen`. |
+| `--funcs-out FILE` | Write the generated declarations. The driver defaults to `recomp/funcs.h`. The low-level command omits this step unless requested. |
+| `--jobs N`, `--max-unit-kib N` | Select parallel generation workers and split large C units between functions. The default split threshold is 4096 KiB. Zero disables it. |
+| `--allow-stubs` | Let generation succeed with unresolved traps for investigation. |
+| `--compact-code` | Enable the full-bank sharing and proof passes above. |
+| `--prune-proven-call-mx` | Eliminate impossible direct-call width cases using block-local proofs. Enabled by compact mode. |
+| `--outline-function-entry`, `--share-return-blocks` | Share entry bookkeeping and equivalent terminal blocks. Both are enabled by compact mode. |
+| `--outline-tail-transfers` | Share paired tail transfers. Requires compact mode and is included in it. |
+| `--rdnmi-read-sites` | Pass guest PCs for fixed RDNMI reads to the runtime. |
+| `--ship-hooks` | Strip optional RTS diagnostics. Requires compact mode and is automatic with the shipping profile. |
+| `--analysis-db FILE`, `--experimental-proven-analysis` | Apply a ROM-bound database or derive closed dispatch and continuation facts during generation. Choose one. |
+| `--experimental-exact-direct-call-mx` | Apply globally inferred call widths. These lack per-call proof. |
+| `--experimental-internal-tails` | Expose existing decoded internal tail destinations as resumable entries. |
+| `--experimental-stored-targets` | Add candidate literal handler-slot targets as cold roots. The inventory can be incomplete. |
+
+Use an isolated `--out-dir` for experimental target and analysis passes.
+See [analysis and materialization](docs/ANALYSIS_USAGE.md) for the rules on
+configuration reduction, ROM identity and proof boundaries.
+
+### Low-level generation and reports
+
+These flags belong to `v2regen regen`. The driver enables the three sharing
+passes through `--compact-code`.
+
+| Flags | Use |
+| --- | --- |
+| `--banks LIST` | Limit regular generation to comma-separated hexadecimal banks. Incompatible with compact generation. |
+| `--bank-chunk-threshold-kib N`, `--bank-chunk-pc-span N` | Set the size threshold and stable PC span for bank splitting. Defaults are 4096 KiB and 2048 address units. |
+| `--prefix TEXT` | Deprecated compatibility argument. |
+| `--share-intersections`, `--share-ir-routines`, `--share-resolved-dispatch` | Share overlapping entry regions, closed routine bodies and resolved jump tables. All three require compact mode and are included in it. |
+| `--region-report FILE` | Write JSON describing lowered regions and known paths. |
+| `--region-root GROUP=BB:AAAA`, `--region-selector BB:AAAA`, `--region-dispatch GROUP=SITE,TARGET` | Assign a root, derive groups from a selector, or supply a group-specific dispatch assumption. Repeat as needed with the report. |
+| `--rom-read-hints FILE`, `--rom-read-hints-only` | Report indexed reads that may identify reusable ROM data. The second flag stops before C emission. |
+| `--experimental-parked-waits` | Park closed WAI loops in isolated output. Requires a host adapter that handles `RECOMP_RETURN_PARKED_WAIT` and resumes execution on the correct interrupt. |
+| `--experimental-threaded-targets` | Add candidate handler addresses from threaded scripts and call-through helpers. Use isolated output. |
+| `--observed-dispatches FILE` | Supply repeatable, ROM-hashed dispatch observations as candidate roots in isolated output. They do not prove reachability is complete. |
+
+### Experimental optimizations
+
+The following tables use `v2regen regen`. Pass `--compact-code` and regenerate
+all banks. A positive count sets a budget. Zero leaves a budgeted pass off.
+For ordering and proof requirements see [IR before packing](docs/IR_BEFORE_PACKING.md)
+and [operation coverage](docs/IR_OPERATION_AUDIT.md).
+
+| IR and native code | Use |
+| --- | --- |
+| `--experimental-tuned-ir` | Specialize width-proven register writes and WRAM accesses, then fuse eligible register operations before choosing native or packed output. |
+| `--experimental-composed-ir` | Implies tuned IR. Propagate register and flag facts through intermediate rewrites before fusion. |
+| `--experimental-dsp1-projection-ir` | Recognize guarded DSP-1 projection transactions before packing. Requires a matching DSP runtime and program. |
+| `--experimental-native-hotpaths` | Specialize native blocks and outline indirect tails. |
+| `--experimental-native-regions N` | Compile up to N recurring straight-line templates as native regions before packing. |
+| `--experimental-native-short-runs` | Keep single-instruction runs native. |
+| `--experimental-compact-alu packed` or `both` | Share ADC/SBC arithmetic in packed handlers or in both paths. |
+| `--experimental-compact-nz` | Share live negative and zero flag updates in compact handlers. |
+
+| Packed dispatch and locality | Use |
+| --- | --- |
+| `--experimental-packed-layout MODE` | Order `handlers`, `records` or `both` for locality. |
+| `--experimental-packed-pairs` | Combine repeated adjacent instruction pairs. |
+| `--experimental-inline-packed-dispatch` | Inline GCC threaded dispatch at each site. |
+| `--experimental-packed-fast-count N` | Separate the first 1–253 frequency-ranked handlers for placement. |
+| `--experimental-packed-secondary-calls` | Call separate secondary handlers. Requires a positive fast count. |
+| `--experimental-packed-secondary-split N` | Separate the first 1–65534 secondary pointers. Requires secondary calls. |
+
+The next group additionally requires the **shipping profile**. Packed
+options only help if the output contains eligible packed runs.
+
+| Shipping experiment | Use |
+| --- | --- |
+| `--experimental-direct-routes` | Let calls use exact dispatch rows directly. |
+| `--experimental-semantic-ir LIST` | Select comma-separated semantic passes from the list below. |
+| `--experimental-decision-graphs N` | Compile bounded native decision graphs. |
+| `--experimental-wram-regions MODE` | Extend a positive graph budget to checked `stores`, bounded `loops` or local scalar `continuations`. |
+| `--experimental-native-select` | Specialize proven two-cursor selections. |
+| `--experimental-shared-continuations N` | Share native helpers with multiple local exits. |
+| `--experimental-native-spans N` | Compile shared arithmetic and WRAM spans within packed runs. |
+| `--experimental-whole-runs N`, `--experimental-whole-run-locals` | Compile whole runs as direct native helpers. The locals pass needs a positive run budget and keeps proven CPU state local. |
+| `--experimental-packed-flow` | Chain closed local branches and loops within one stream. |
+| `--experimental-packed-narrow` | Shorten proven branches, handler IDs and shared address operands. |
+| `--experimental-packed-families` | Parameterize related memory operations. |
+| `--experimental-packed-literals` | Share high bits of literals and record pointers. |
+| `--experimental-packed-tickets` | Combine a constant guest PC and a resident record offset in one argument. |
+| `--experimental-packed-line-bytes N` | Group records by cache line. Requires a power of two from 2 through 4096 and layout `records` or `both`. |
+| `--experimental-packed-placement FILE` | Read a JSON native budget, preferred block PCs and direct handler exchanges. |
+
+The semantic pass names are `fusion`, `summaries`, `calls`, `library`,
+`forward`, `scalars`, `graphs`, `partial`, `live`, `boundaries`, `profit`,
+`nested`, `loops`, `chains`, `entries`, `proofs`, `shared-calls` and
+`callbacks`. Enable `--experimental-direct-routes` for call-related passes
+(`calls`, `nested`, `proofs`, `shared-calls` and `callbacks`). `entries`
+requires latest-block tracking with watchdogs off. Read the
+[pass-specific prerequisites](docs/ANALYSIS_USAGE.md#experimental-direct-call-graphs)
+before combining them.
+
+### Project builds
+
+`snesbuild regen` and `snesbuild all` share the driver settings below.
+`snesbuild configure`, `build` and `all` also accept native build options.
+Generation and compilation are separate steps. When changing output paths,
+point the build at the same generated units and declarations.
+
+| Flags | Use |
+| --- | --- |
+| `--root DIR`, `--toolchain-dir DIR` | Set the game root and toolchain checkout. Defaults are `.` and `snesrecomp-go`. |
+| `--metadata-out FILE`, `--rts-report FILE`, `--rts-previous FILE` | Choose metadata and current/previous RTS census outputs. Defaults are under `saves/`. |
+| `--run-tests`, `--go-command PATH`, `--no-tests` | Request Go tests after regeneration, select the Go executable or override a wrapper that requests tests. |
+| `--event-format human` or `jsonl` | Select terminal or machine-readable output on `regen` and `build`. `all` has no event-format option. |
+| `--generated-dir DIR`, `--funcs-header FILE` | Select generated compiler inputs. Defaults are `src/gen` and `recomp/funcs.h`. |
+| `--build-dir DIR`, `--jobs N`, `--build-jobs N` | Select build output and parallelism. On `all`, `--jobs` controls generation and `--build-jobs` controls compilation. |
+| `--cmake PATH`, `--generator NAME`, `--config NAME` | Select CMake, its generator and build configuration. The driver defaults to `RelWithDebInfo`. |
+| `--cmake-arg ARG`, `--prefix-path DIR`, `--build-only` | Repeat extra configure arguments, set the package search prefix or reuse a configured build. |
+| `--hermetic`, `--zig PATH`, `--manifest FILE` | Compile with Zig using the chosen executable and project manifest. Zig lookup checks `SNESBUILD_ZIG`, the project cache and `PATH`. |
+| `--optimize LEVEL`, `--memory-budget SIZE` | Hermetic compilation defaults to `-O2`. Limit concurrent estimated memory with `auto` (half physical memory), `off` or a size such as `6GiB`. The jobs limit still applies. |
+| `--target TRIPLE`, `--android-sysroot DIR` | Cross-compile to a Zig target and provide the NDK sysroot for Android. |
+| `--sdl-include DIR`, `--sdl-lib DIR` | Supply SDL3 headers and libraries for a frontend that uses them. |
+| `--input-id ID`, `--verbose` | Provide a verified immutable input identity for caching, or print hermetic compile commands. |
+
+See the [runtime, SDK and auxiliary flags](docs/BUILD_FLAGS.md) for CMake
+options, preprocessor definitions, DSP-1 translation, `cache-plan`, analysis,
+SDK staging, installation and benchmarking. Use `v2regen regen -h` and
+`snesbuild build -h` to check the exact switches in a local binary.
+
+## Analysis and validation
+
+| Task | Commands |
+| --- | --- |
+| Inspect ROM, code, data and call sites | `rom-info`, `disasm`, `xref`, `inspect`, `emit-function`, `chr-render` |
+| Investigate dispatch and waits | `analyze`, `poll-census`, `rts-webs`, `dispatch-census`, `link-audit`, `stub-census` |
+| Export verified configuration or generated declarations | `materialize`, `sync-funcs`, `metadata` |
+| Investigate audio and coprocessors | `spc-disasm`, `apu-audit`, `dsp1` |
+| Check execution and state | `trace-inspect`, `trace-diff`, `wram`, `mx-diff`, `opcode-diff` |
+| Compare generation and performance | `baseline capture`, `baseline verify`, `cache-plan`, `replay-bench` |
+
+[Command examples](docs/WORKFLOWS.md) cover tracing, audio capture, replay
+gates and cross-compilation. The [optimization guide](docs/OPTIMIZATION_HANDOVER.md)
+describes a static-first workflow. The [runner API](runtime/docs/API_REFERENCE.md)
+and [enhancement guide](runtime/docs/GAME_ENHANCEMENT_INTEGRATION.md) cover
+native hooks, graphics layers, extended audio and host integration.
+
+## License and credits
+
+The original toolchain and runner code use the [MIT license](LICENSE).
+This Go port builds on Matthew Stanley's Python `snesrecomp` and the work
+of its contributors. Eric Tomasso's Snaggletooth supplies the attributed
+S-DSP and uPD77C25 components. See [attribution](ATTRIBUTION.md),
+[third-party notices](THIRD_PARTY_NOTICES.md), [runtime provenance](runtime/PROVENANCE.md)
+and [license scope](LICENSE_SCOPE.md).
+
+Keep game ROMs, cartridge firmware, ROM-derived C, translated firmware,
+extracted assets and gameplay captures in your own project. The toolchain
+license does not grant rights to those materials.

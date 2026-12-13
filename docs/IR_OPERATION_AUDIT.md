@@ -1,0 +1,149 @@
+# IR operation coverage
+
+The [coverage snapshot](../internal/ir/testdata/operation_coverage.txt) records which instruction forms can reach each optimization. It also records where combining two instructions removes an opportunity. The tests run without a ROM, a replay or a target toolchain.
+
+## Running the audit
+
+Run from the Go module root.
+
+```sh
+go test -count=1 ./internal/ir -run '^Test(OperationCoverage|UnknownOperationBoundaries)$' -v
+```
+
+A new operation needs a lowering or transformed fixture, a final emitter and a review of every relevant effect and optimization. Unknown operations must stop optimization across the boundary. If one reaches the final C emitter, compilation must fail. A comment for an unknown operation used to silently drop it.
+
+The tests require agreement between the scalar checks and their C generators, a valid fallback for all merged forms, and compatible downstream proofs for leaves, pairs, spans and guarded forwarding. A changed signature, operation inventory, direct consumer or pair count requires review. To inspect an intentional change, regenerate the snapshot locally and review its diff before accepting it.
+
+```sh
+SNESRECOMP_UPDATE_IR_COVERAGE=1 go test -count=1 ./internal/ir -run '^TestOperationCoverage$'
+git diff -- internal/ir/testdata/operation_coverage.txt
+```
+
+## Register and flag state tests
+
+The inventory also tracks the consumers introduced by the
+[register and flag passes](ANALYSIS_USAGE.md#experimental-register-and-flag-liveness).
+The operation matrix alone cannot establish liveness across edges. Run
+the following additional tests with a host C compiler and CMake.
+
+```sh
+go test -count=1 ./internal/ir ./internal/codegen ./internal/emitter ./internal/regen \
+  -run '^Test(State.*|LeafGraph.*|DecisionNative|NativeSpanExecution|WholeRunExecution|SemanticCallGraphPipeline)$'
+```
+
+The tests exercise joins, back edges, partially defined values, memory
+observers and speculative stack images. Host fixtures compare both packed
+dispatch implementations with native instructions over all accumulator
+inputs and M/X combinations. Separate fixtures run decisions, native spans
+and whole runs with the original and selective state handling.
+
+## Reading the snapshot
+
+The decision, WRAM and call probes exercise the opt-in composed scalar policy. The default generator still uses its previous selection policy. See [experimental direct-call graphs](ANALYSIS_USAGE.md#experimental-direct-call-graphs) for the flags and required runtime settings.
+
+The first table counts whole instruction forms containing a given operation, once per form. A form can contain many operations. A plus means all sampled forms pass that check, a tilde means some pass, and a dash means none pass. The detailed section gives the actual operation sequence and groups identical results by operand and M/X combination. A dash may be the required behavior for that path.
+
+| Column | Question asked of the real implementation |
+| --- | --- |
+| E | Does the generic C emitter recognize every operation? Control flow may delegate to an enclosing emitter. |
+| P | Can the compact catalog encode the instruction as a packed record? |
+| H | Does the default catalog offer a compact helper? Very small instructions may remain inline. |
+| T | Can the template binder parameterize this body? |
+| D | Can a read-only decision block execute it before a conditional branch? |
+| W | Can the guarded WRAM block prove the same body at entry? |
+| C | Can the continuation code describe its modified CPU fields? |
+| L | Can whole-run local tracking model every step? Bus accesses may still force a flush. |
+| S | Does the native span planner recognize this step? |
+| Q | Can a single-block routine containing this instruction and a plain RTS be summarized? |
+| A | Can the shared packed addressing path describe the access? |
+| B | Does a dependent increment or register use form a semantic pair with it? |
+| F | Can the guarded forwarder reuse a direct-page read across this instruction? |
+| X | Are all operations legal inside a projection payload? |
+| M | Are both register widths known after compact specialization? |
+| N | Can composed flag liveness discard an earlier N/Z write across this step before a later overwrite? |
+| G | Can the instruction precede a branch to two plain returns in a complete graph? |
+| R | Can the same prefix restart the ordinary call if one arm is opaque? |
+
+The [fixtures](../internal/ir/operation_coverage_test.go) lower all 256 opcodes at all four M/X combinations. They use the low operand bytes of $7E0024, $802100 and $81FFFF as appropriate for the addressing mode. This gives 3,072 cases plus 60 transformed or synthetic forms. These include physical WRAM, a read with an observer, DSP projection, template parameters, stack operations and fused bodies.
+
+The [source inventory](../internal/ir/operation_inventory_test.go) lists functions with explicit IR type switches or assertions in the top-level Go files of ir, lowering, codegen, emitter and regen. It uses the repository's conventional ir import name. A reference can also be a rejection. A function which delegates its checks can have no direct reference. The 70 functions are a review index. Only the probes above test behavior. No single instruction test can prove a complete graph, a single-copy return frame, an alias condition or profitability after linking.
+
+## Composition results
+
+The [pair sweep](../internal/ir/operation_composition_test.go) tries all 256 × 256 adjacent opcodes at all four widths with operands $7E0024 and $7E0028 and disjoint temporary IDs. It runs block tuning, then semantic fusion and pairing where two instructions remain. It compares a merged result with its inputs under the same block entry facts. The counts are synthetic combinations before selection. Some pairs cannot occur in a particular program.
+
+| Result | Disposition |
+| --- | --- |
+| 48 fused increment or decrement pairs recovered | The scalar option admits verified deltas, including zero. A cancelling pair still writes N/Z. |
+| 8 fused accumulator shift pairs recovered | Both scalar emitters support a validated standalone ShiftRun, retaining the accumulator write width and the carry from the final shift. |
+| 224 dependent pairs passed both individual WRAM checks but failed the original two-instruction block | A changed index can invalidate the entry address proof. Preserve the guard boundary. |
+| 32 of 120 fused load-and-logic forms could not be packed | The original input already lacked a packed encoding. The generic emitter remains available. |
+
+The table records the original path. Run
+`go test -count=1 ./internal/ir -run '^TestProofCoverage$' -v` for the
+opt-in [call proofs](ANALYSIS_USAGE.md#experimental-call-proofs). The same
+3,132 forms exercise both template binders, both call summary paths and
+packed INC/DEC planning. The extended checks admit 60 additional BIT
+templates and 336 additional single-instruction leaves. They also model
+64 packed read-modify-write forms. These sets overlap. A form with a
+runtime guard can still decline on a particular input.
+
+The [IR cases](../internal/ir/call_proofs_test.go) cover loop bounds,
+changing widths, guards, joins, temporary scopes and stack depth. The
+[generated C fixtures](../internal/codegen/call_proofs_test.go) check
+stack images, guard rollback, both WRAM banks and final CPU flags.
+The [whole-run comparison](../internal/codegen/whole_locals_test.go)
+checks both bus observations when read hooks can change the write address.
+The [regeneration fixture](../internal/regen/call_proofs_test.go) checks
+the packed and native call boundaries with the option enabled and disabled.
+
+For [shared calls](ANALYSIS_USAGE.md#sharing-checked-calls), run the
+[IR tests](../internal/ir/shared_calls_test.go) and
+[generated C tests](../internal/codegen/shared_calls_test.go) as well.
+
+```sh
+go test -count=1 ./internal/ir ./internal/codegen ./internal/regen -run '^Test(SharedCall|Proof|OperationCoverage)'
+```
+
+The tests check fixed-point forwarding after dead writes disappear, branch
+and stack barriers, column reconstruction, all four entry widths, failed
+guard state, exceptional returns, and stable output across worker counts.
+The regeneration fixture runs with both hot and cold callers.
+
+## Scalar and call graph checks
+
+The [scalar dependency model](../internal/ir/scalar_effects.go) supplies register and flag reads and writes, address dependencies, bus boundaries, decimal dependencies and read-modify-write handling to continuation commits, whole-run locals and callee summaries. Width and value validation still happen before these effects are used. An observer, a stack operation or an unknown effect must end the proof. Packed status P and the live flags can have different lifetimes.
+
+The earlier `scalar-coverage.patch` is historical evidence for compiler revisions before the `scalars` option. The current compiler includes those checks. Run the generated C fixtures with a host compiler.
+
+```sh
+go test -count=1 ./internal/ir ./internal/codegen ./internal/regen -run '^Test(OperationCoverage|UnknownOperationBoundaries|RegisterFusionNativeEquivalence|LeafGraph.*|Semantic.*)$' -v
+```
+
+The register fixture compares 65,536 inputs in four live modes. The graph fixture checks the complete CPU and WRAM after both short and long calls, including a load from the return image, successful stores and exact restoration on rejected paths. Synthetic regeneration tests exercise both gates, stable output with one and three workers and the original selection after disabling them.
+
+## Cross-block composition checks
+
+The [experimental composition passes](ANALYSIS_USAGE.md#experimental-nested-calls-counted-loops-and-private-continuations)
+use the existing scalar contracts and recheck complete paths. The inventory
+counts type checks. It cannot prove the order of guest stack writes, the
+extent of a strided store, or the destinations of relocated record branches.
+Run the cross-block fixtures from the module root as well.
+
+```sh
+go test -count=1 ./internal/ir ./internal/codegen ./internal/emitter ./internal/regen -run '^Test(Nested|Counted|Chain|BlockEntry|SemanticComposition)'
+```
+
+The synthetic bank exercises native and packed code with several worker
+counts and checks that disabling the switches restores the original output.
+Compiled C fixtures check the pushed bank and return words, failed preflight,
+both index widths, overlapping memory accesses, ascending and descending
+fills, observer order and branches in both halves of a joined stream.
+
+[Block-entry tests](ANALYSIS_USAGE.md#experimental-block-entries-and-nested-call-diagnostics)
+check the backward proof on joins, cycles, status changes, memory observers
+and hooks. Generated C runs with threaded and switch dispatch, both index
+widths, relocated edges and native helpers. Separate tests cover conflicting
+owners, incompatible tracing builds and the nested failure census. The
+operation table records explicit type checks. The entry proof also uses
+the existing scalar effect classifier and the final transfer witness.

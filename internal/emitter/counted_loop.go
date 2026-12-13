@@ -1,0 +1,66 @@
+package emitter
+
+import (
+	"fmt"
+
+	"github.com/DerrickGold/snesrecomp-go/internal/codegen"
+	"github.com/DerrickGold/snesrecomp-go/internal/decoder"
+	"github.com/DerrickGold/snesrecomp-go/internal/ir"
+)
+
+type counterPlan struct {
+	p                *ir.CountedLoop
+	root, last, exit decoder.DecodeKey
+}
+
+// Check the real transfer lines in addition to the typed path. A polling
+// suffix or an intervening hook must still run once per guest iteration.
+func planCounters(f ir.RoutineFlow, order []decoder.DecodeKey, lines map[decoder.DecodeKey][]string, blocked []bool) []counterPlan {
+	var out []counterPlan
+next:
+	for root, b := range f.Blocks {
+		if len(b.Exit.Edges) == 0 || blocked[root] {
+			continue
+		}
+		p := f.CountedLoopAt(root)
+		if p == nil {
+			continue
+		}
+		for _, id := range p.Nodes {
+			if blocked[id] || !ordinaryTransfers(f, id, order, lines[order[id]]) {
+				continue next
+			}
+		}
+		last := p.Nodes[len(p.Nodes)-1]
+		out = append(out, counterPlan{p, order[root], order[last], order[p.Exit]})
+	}
+	return out
+}
+
+// Local graph packing may already have folded a label. Only attach a
+// guarded shortcut where the root and its native exit still exist.
+func emitCounters(c *codegen.CompactCatalog, plans []counterPlan, order []decoder.DecodeKey, lines map[decoder.DecodeKey][]string) {
+	live := map[decoder.DecodeKey]bool{}
+	for _, key := range order {
+		live[key] = true
+	}
+	for _, plan := range plans {
+		if !live[plan.root] || !live[plan.exit] {
+			continue
+		}
+		name := c.CountedLoopHelper(plan.p, plan.last.PC)
+		if name == "" {
+			continue
+		}
+		guard := fmt.Sprintf("if (%s(cpu)) { goto %s; }", name, label(plan.exit))
+		lines[plan.root] = append([]string{guard}, lines[plan.root]...)
+		kind := "LOOP_NATIVE"
+		if c.PackBlock(plan.root.PC) {
+			kind = "LOOP_PACKABLE"
+		}
+		c.NoteSemantic(kind, plan.root.PC)
+		if plan.p.Fill != nil {
+			c.NoteSemantic("FILL", plan.root.PC)
+		}
+	}
+}

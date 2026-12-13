@@ -1,0 +1,126 @@
+package codegen
+
+import "github.com/DerrickGold/snesrecomp-go/internal/ir"
+
+// PackedGraph combines already checked payloads. Edges are operation indices
+// until final layout, independent of the handler numbering and operand widths.
+func (c *CompactCatalog) PackedGraph(f ir.RoutineFlow, path ir.PackedPath, payload [][]CompactRunOp) (string, bool) {
+	return c.PackedGraphEntries(f, path, payload, nil)
+}
+
+// PackedGraphEntries resolves relative targets only after the proof has
+// selected the surviving entry markers, including backedges to the root.
+func (c *CompactCatalog) PackedGraphEntries(f ir.RoutineFlow, path ir.PackedPath, payload [][]CompactRunOp, skip []bool) (string, bool) {
+	if skip != nil && (!c.Semantic.Entries || len(skip) != len(f.Blocks)) {
+		return "", false
+	}
+	root := path.Nodes[0]
+	pc := f.Blocks[root].PC
+	var ops []CompactRunOp
+	starts := make(map[int]int)
+	transfer := func(dst int, test string) {
+		args := []compactRunArg{{2, uint32(dst)}}
+		body := "code += (int)_operand0 - 32768;"
+		if dst == root && (skip == nil || !skip[root]) {
+			args = append(args, compactRunArg{4, pc})
+			body = "sr_compact_run_enter_block(cpu, _operand1); " + body
+		}
+		if test != "" {
+			body = "if (" + test + ") { " + body + " }"
+		}
+		ops = append(ops, CompactRunOp{key: compactSymbol("edge", body), args: args, body: body, relative: true})
+	}
+	for j, i := range path.Nodes {
+		b := f.Blocks[i]
+		starts[i] = len(ops)
+		if i != root && (skip == nil || !skip[i]) {
+			ops = append(ops, blockEntry(b.PC))
+		}
+		ops = append(ops, payload[i]...)
+		next := path.Exit
+		if j+1 < len(path.Nodes) {
+			next = path.Nodes[j+1]
+		}
+		fall := b.Exit.Edges[0].Target
+		if len(b.Exit.Edges) == 2 {
+			br := b.Instructions[len(b.Instructions)-1][0].(ir.CondBranch)
+			taken := b.Exit.Edges[1].Target
+			test := regName(br.Flag)
+			if br.TakeIf == 0 {
+				test += " == 0"
+			} else {
+				test += " == 1"
+			}
+			if taken == next && fall != next {
+				fall, taken = taken, fall
+				test = "!(" + test + ")"
+			}
+			transfer(taken, test)
+		}
+		if fall != next {
+			transfer(fall, "")
+		}
+	}
+	starts[path.Exit] = len(ops)
+	for _, op := range ops {
+		if op.relative {
+			dst, ok := starts[int(op.args[0].value)]
+			if !ok {
+				return "", false
+			}
+			op.args[0].value = uint32(dst)
+		}
+	}
+	if !fitsPackedGraph(ops) {
+		return "", false
+	}
+	return c.CompactRun(ops, &pc), true
+}
+
+func blockEntry(pc uint32) CompactRunOp {
+	const enter = "sr_compact_run_enter_block(cpu, _operand0);"
+	return CompactRunOp{key: compactSymbol("edge", enter), args: []compactRunArg{{4, pc}}, body: enter}
+}
+
+func fitsPackedGraph(ops []CompactRunOp) bool {
+	size := 0
+	for _, op := range ops {
+		// Include worst-case extended IDs and native span prefixes.
+		size += 6 + 4*len(op.args)
+	}
+	return size <= 32767
+}
+
+func linkedRun(ops []CompactRunOp) bool {
+	for _, op := range ops {
+		if op.relative {
+			return true
+		}
+	}
+	return false
+}
+
+// A region can be pooled or copied as a whole. No relocation ever crosses
+// its containing record. A target equal to len(ops) is the stop byte.
+func relocateEdges(data []byte, ops []CompactRunOp, starts []int, ids map[string]uint32, widths map[string][]int, escapeBytes int) {
+	for i, op := range ops {
+		if !op.relative {
+			continue
+		}
+		// A transfer cannot begin a native span or a paired instruction.
+		at := starts[i] + 1
+		if ids[op.key] >= 255 {
+			at += escapeBytes
+		}
+		delta := starts[op.args[0].value] - starts[i+1]
+		if widths[op.key][0] == 1 {
+			if delta < -128 || delta > 127 {
+				panic("invalid short packed branch")
+			}
+			data[at] = byte(delta + 128)
+			continue
+		}
+		delta += 32768
+		data[at], data[at+1] = byte(delta), byte(delta>>8)
+	}
+}

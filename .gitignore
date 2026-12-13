@@ -1,0 +1,23 @@
+# Local ROMs and generated/derived game artifacts.
+*.sfc
+*.smc
+*.srm
+*.spc
+/dsp1.bin
+/src/gen/
+/recomp/funcs.h
+/testdata/baseline/
+
+# Local builds and downloaded differential-test vectors. Per-game release
+# packaging belongs to consuming projects and has no entries in this module.
+/build/
+/runtime/build/
+/tools/oracle/harte_cache/
+
+# Editor/OS noise.
+.DS_Store
+*.swp
+*.swo
+
+# Local engineering journals and retired design notes.
+/runtime/development/

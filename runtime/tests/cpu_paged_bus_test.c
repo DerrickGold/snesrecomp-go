@@ -1,0 +1,126 @@
+/* Reuse the registry/observer harness; run the static-mapper contract here. */
+#define main cpu_contract_unused_main
+#include "cpu_state_test.c"
+#undef main
+#include "snes/dsp1.h"
+#include "snesrecomp/platform_hooks.h"
+uint16 sr_test_cpp_bus_read16(CpuState *, uint8, uint16);
+uint8 sr_test_cpp_bus_read8(CpuState *, uint8, uint16);
+
+#if SNESRECOMP_ROM_PAGING
+static uint8_t page_bytes[32];
+static uint32_t page_number=UINT32_MAX;
+uint8_t sr_platform_rom_read8(uint32_t offset) {
+    if (offset>=SNESRECOMP_FAST_BUS_HIROM_SIZE) {check(0,"pager received unnormalized address"); return 0;}
+    if(page_number!=offset/sizeof page_bytes) {
+        page_number=offset/sizeof page_bytes;
+        memcpy(page_bytes,rom+page_number*sizeof page_bytes,sizeof page_bytes);
+    }
+    return page_bytes[offset%sizeof page_bytes];
+}
+#if SNESRECOMP_ROM_WORD_ACCESS
+static unsigned word_reads;
+uint16_t sr_platform_rom_read16(uint32_t offset) {
+    ++word_reads;
+    const uint16_t low = sr_platform_rom_read8(offset);
+    return low | ((uint16_t)sr_platform_rom_read8(offset + 1u) << 8);
+}
+#endif
+void sr_platform_rom_copy(uint32_t offset,void *dest,size_t size) {
+    for(size_t i=0;i<size;++i) ((uint8_t *)dest)[i]=sr_platform_rom_read8(offset+i);
+}
+uint8 RtlReadRomByteAt(uint32 offset) { return g_rom ? g_rom[offset] : sr_platform_rom_read8(offset); }
+#endif
+#if SNESRECOMP_ROM_PAGING || SNESRECOMP_ROM_SHADOW
+static unsigned observed_reads;
+uint8 RomReadByte(uint32 address) {
+    ++observed_reads;
+    return rom[address & (SNESRECOMP_FAST_BUS_HIROM_SIZE - 1u)];
+}
+#endif
+
+static unsigned chip_access;
+static uint8_t chip_bytes[2];
+static bool chip_status[2];
+static uint8_t chip_read(Dsp1 *d,bool status) {
+    (void)d;
+    unsigned i=chip_access++;
+    if(i<2) chip_status[i]=status;
+    return (uint8_t)(i*23u+7u+(status?0x80u:0));
+}
+static void chip_write(Dsp1 *d,bool status,uint8_t value) {
+    (void)d;
+    unsigned i=chip_access++;
+    if(i<2) {chip_bytes[i]=value;chip_status[i]=status;}
+}
+
+int main(void) {
+    CpuState cpu; cpu_state_init(&cpu,g_ram);
+    Cart cart={0}; Snes snes={0}; snes.cart=&cart; g_snes=&snes;
+    cart.type=SR_CART_MAPPING_HIROM; cart.romSize=SNESRECOMP_FAST_BUS_HIROM_SIZE;
+    for(unsigned i=0;i<sizeof rom;++i) rom[i]=(uint8_t)(i*29u+(i>>7)+(i>>15));
+    for(unsigned i=0;i<sizeof g_ram;++i) g_ram[i]=(uint8_t)(i*11u+(i>>9));
+    for(unsigned paged=0;paged<2;++paged) {
+#if !SNESRECOMP_ROM_PAGING
+        if(paged) continue;
+#endif
+        g_rom=paged?NULL:rom;
+        for(unsigned bank=0;bank<256;++bank) {
+            for(unsigned address=0x8000;address<0xffff;++address) {
+                uint8_t b=(cpu_read8)(&cpu,bank,address);
+                uint16_t w=(cpu_read16)(&cpu,bank,address);
+                if(sr_bus_read8(&cpu,bank,address)!=b || sr_bus_read16(&cpu,bank,address)!=w ||
+                   cpu_read16_bank_wrap(&cpu,bank,address)!=w) {
+                    fprintf(stderr,"bus mismatch paged=%u bank=%02x addr=%04x\n",paged,bank,address); return 1;
+                }
+            }
+            check(sr_test_cpp_bus_read8(&cpu,bank,0x8fff)==sr_bus_read8(&cpu,bank,0x8fff) &&
+                  sr_test_cpp_bus_read16(&cpu,bank,0x8fff)==sr_bus_read16(&cpu,bank,0x8fff),
+                  "C++ paged bus linkage/semantics differ");
+            /* Includes general-bus fallback, bank crossing, and low-WRAM edge. */
+            const uint16_t edges[]={0x1ffe,0x1fff,0x2000,0x5fff,0x7fff,0xffff};
+            for(unsigned i=0;i<sizeof edges/sizeof edges[0];++i) {
+                uint16_t a=edges[i];
+                uint16_t expected=(cpu_read8)(&cpu,bank,a);
+                expected|=(uint16_t)(cpu_read8)(&cpu,bank,(uint16_t)(a+1u))<<8;
+                check(cpu_read16_bank_wrap(&cpu,bank,a)==expected,"bank-wrapped pointer mismatch");
+                check(sr_bus_read8(&cpu,bank,a)==(cpu_read8)(&cpu,bank,a),"byte edge mismatch");
+                check(sr_bus_read16(&cpu,bank,a)==(cpu_read16)(&cpu,bank,a),"word edge mismatch");
+            }
+        }
+    }
+#if SNESRECOMP_ROM_WORD_ACCESS
+    check(word_reads>0,"word hook unused");
+#endif
+    g_rom=rom;
+#if SNESRECOMP_ROM_SHADOW
+    observed_reads = 0;
+    (void)sr_test_cpp_bus_read8(&cpu, 0xc1, 0x8123);
+    (void)sr_test_cpp_bus_read16(&cpu, 0xc1, 0x8fff);
+    check(observed_reads == 3, "specialized bus bypassed ROM shadow validation");
+#endif
+    Dsp1Ops ops={.read=chip_read,.write=chip_write};
+    cart.chip=SR_CART_CHIP_DSP1;cart.dsp1=(Dsp1 *)(void *)&chip_access;cart.dsp1_ops=&ops;
+    for(unsigned bank=0;bank<256;++bank) {
+        const uint16_t sites[]={0x6000,0x6ffe,0x6fff,0x7000,0x7ffe,0x7fff};
+        for(unsigned i=0;i<sizeof sites/sizeof sites[0];++i) {
+            const uint16_t a=sites[i];
+            chip_access=0; uint8 lo=(cpu_read8)(&cpu,bank,a);uint8 hi=(cpu_read8)(&cpu,bank,a+1u);
+            unsigned expected_count=chip_access;bool status0=chip_status[0],status1=chip_status[1];
+            chip_access=0;uint16 word=sr_bus_read16(&cpu,bank,a);
+            check(word==(uint16)(lo|((uint16)hi<<8)) && chip_access==expected_count &&
+                  (!chip_access || (chip_status[0]==status0 && (chip_access<2 || chip_status[1]==status1))),
+                  "DSP word read reordered data/status accesses");
+            chip_access=0;cpu_write8(&cpu,bank,a,0x35);cpu_write8(&cpu,bank,a+1u,0xa9);
+            expected_count=chip_access;status0=chip_status[0];status1=chip_status[1];
+            uint8_t byte0=chip_bytes[0],byte1=chip_bytes[1];
+            chip_access=0;cpu_write16(&cpu,bank,a,0xa935);
+            check(chip_access==expected_count && (!chip_access ||
+                (chip_status[0]==status0 && chip_bytes[0]==byte0 &&
+                 (chip_access<2 || (chip_status[1]==status1 && chip_bytes[1]==byte1)))),
+                 "DSP word write reordered data/status accesses");
+        }
+    }
+    printf("Known-HiROM bus and DSP byte-order equivalence: paging=%d\n",SNESRECOMP_ROM_PAGING);
+    return failures?1:0;
+}

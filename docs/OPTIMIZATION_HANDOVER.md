@@ -1,0 +1,96 @@
+# Measuring generated code
+
+Use this workflow to decide whether an optimization is useful on a specific
+target. The [flag reference](../README.md#build-and-optimization-flags)
+separates ordinary generation, compact defaults, shipping settings and
+experiments. Start from the same ROM, bank files, compiler and runtime
+revision. Keep derived artifacts inside the consuming project's build tree.
+
+## 1. Establish a reference
+
+Run `go test ./...` in the toolchain checkout. The
+[IR operation audit](IR_OPERATION_AUDIT.md) checks which forms can pass
+through each optimization and how earlier transformations change later
+opportunities. In the game project, generate into separate directories.
+
+```sh
+mkdir -p build/regular build/compact
+v2regen regen --rom game.sfc --cfg-dir recomp \
+  --out-dir build/regular/gen --funcs-out build/regular/funcs.h
+v2regen regen --rom game.sfc --cfg-dir recomp --compact-code \
+  --out-dir build/compact/gen --funcs-out build/compact/funcs.h \
+  --region-report build/compact/regions.json \
+  --rom-read-hints build/compact/rom-reads.json
+```
+
+Use `stub-census` and `link-audit` on both outputs. Record which entry
+variants, traps and public symbols changed. For equivalent transformations,
+check CPU state, flags, return frames and the order of observable bus
+accesses. Exercise both paths of every runtime guard. A missing entry in a
+replay does not establish that it can be removed.
+
+## 2. Identify repeated work
+
+- Inspect lowered [regions](ANALYSIS_USAGE.md#inventorying-code-regions-before-paging)
+  for overlapping entries, continuations, call boundaries and strongly
+  connected components. Supply `--region-root` or `--region-selector` for
+  comparisons between paths. Keep assumptions separate from proven edges.
+- Inspect [ROM read hints](IR_BEFORE_PACKING.md#indexed-rom-read-hints) for
+  tables shared through mirrored addresses. Verify bank, mapper, width,
+  bounds and index assumptions before changing placement.
+- Run `poll-census` before accelerating a wait. Consider device side effects,
+  interrupt service, time advancement and writers outside the current
+  CPU block. A status loop can be required for progress.
+- Check the [cold-entry inventory](EXPERIMENTAL_STORED_TARGETS.md) when
+  handler addresses come from scripts or stored pointers. Open sets of
+  candidates cannot justify deleting other destinations.
+
+## 3. Choose an execution strategy
+
+Begin with compact native sharing. This retains the normal dispatch
+interfaces and shares repeated expansions. Compare its linked size and
+execution cost before enabling instruction packing. The shipping profile
+also changes the observation contract. Make that a separate decision.
+
+When packing is useful, inspect [cache placement](ANALYSIS_USAGE.md#experimental-cache-working-set).
+Use static candidate sizes and the target's instruction and data cache
+geometry to budget native blocks. Count record reads, secondary handler
+lookups and the extra code reached by native promotion. Keep the discovery
+and emission settings identical. Recompute the plan after changing IR
+passes, compiler flags, alignment, memory placement or runtime features.
+
+The [pre-packing pipeline](IR_BEFORE_PACKING.md) explains how to combine
+IR specializations. Uniform operands can be embedded once in a shared
+handler. Varying operands retain their encoded widths. Paired handlers
+track each position independently. With GCC, try
+`SNESRECOMP_COMPACT_OPERATIONS_O2=1` separately from the overall compiler
+optimization level and inspect the linked helper sizes.
+
+## 4. Budget the whole application
+
+| Quantity | What to include |
+| --- | --- |
+| Resident bytes | Linked code, read-only data, initialized data, BSS, alignment and fixed caches. Use the link map. |
+| Peak memory | Stack high-water marks, heap, transient loads, host audio and video surfaces, and any resident cartridge data. |
+| Paged storage | Compressed and decoded sizes, index tables, relocation or decoding time, eviction count, maximum active set and pinned callers. |
+| CPU cost | Executed instructions, branches, bus calls, dispatch lookups, instruction and data misses, and stalls waiting for devices or other processors. |
+| Frame time | Game update, audio service, video preparation, presentation, synchronization waits and storage. Separate startup, transitions and steady play. |
+
+A target with a small cache can slow down when native helpers become larger
+or displace another routine. Compare multiple link layouts when the effect
+is small. Keep generated code, runtime defines and instrumentation settings
+together with every result. Confirm the flags actually reached the intended
+translation units.
+
+## 5. Check behavior and performance
+
+Use [state comparisons and replay gates](WORKFLOWS.md#verify-generation-and-execution)
+after the static checks. Compare the same inputs, saves and endpoints.
+Check exact state and output wherever possible. A control-flow digest can
+change when block boundaries change. Investigate the first state difference
+separately. Check translated DSP-1 programs against the lockstep interpreter.
+
+Report median and tail frame times, linked size and peak RAM. Keep loading
+and gameplay windows separate. Record the emulator mode, cache model, clock,
+storage and whether the run used tracing or watchdogs. Confirm promising
+results on the intended hardware before generalizing across targets.
