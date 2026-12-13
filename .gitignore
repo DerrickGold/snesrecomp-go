@@ -18,6 +18,7 @@
 .DS_Store
 *.swp
 *.swo
+.vscode/
 
 # Local engineering journals and retired design notes.
 /runtime/development/
