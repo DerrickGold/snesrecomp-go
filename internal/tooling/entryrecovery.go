@@ -274,11 +274,10 @@ func annotateShadowEntryPointerClusters(image romimage.Image, results []shadowDe
 		}
 	}
 	for bank, targets := range targetsByBank {
-		bankOffset := int(bank&0x7f) * 0x8000
-		if bankOffset >= len(image) {
+		window, ok := image.Window(bank)
+		if !ok {
 			continue
 		}
-		bankLength := min(0x8000, len(image)-bankOffset)
 		for parity := 0; parity < 2; parity++ {
 			var run []shadowEntryPointerHit
 			flush := func() {
@@ -287,14 +286,14 @@ func annotateShadowEntryPointerClusters(image romimage.Image, results []shadowDe
 				}
 				run = run[:0]
 			}
-			for relative := parity; relative+1 < bankLength; relative += 2 {
-				value := uint16(image[bankOffset+relative]) | uint16(image[bankOffset+relative+1])<<8
+			for relative := parity; relative+1 < len(window.Data); relative += 2 {
+				value := uint16(window.Data[relative]) | uint16(window.Data[relative+1])<<8
 				target, found := targets[value]
 				if !found {
 					flush()
 					continue
 				}
-				run = append(run, shadowEntryPointerHit{offset: relative, target: target})
+				run = append(run, shadowEntryPointerHit{offset: int(window.Start) + relative, target: target})
 			}
 			flush()
 		}
@@ -337,8 +336,8 @@ func annotateShadowEntryPointerRun(bank byte, run []shadowEntryPointerHit, recor
 		return
 	}
 	bankBase := uint32(bank) << 16
-	start := bankBase + uint32(0x8000+run[0].offset)
-	end := bankBase + uint32(0x8000+run[len(run)-1].offset+2)
+	start := bankBase + uint32(run[0].offset)
+	end := bankBase + uint32(run[len(run)-1].offset+2)
 	ownership, confidence := shadowEntryPointerOwnership(start, end, len(run), owned, tableSpans)
 	for target, occurrences := range distinct {
 		cluster := ShadowEntryPointerCluster{

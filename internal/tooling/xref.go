@@ -556,20 +556,23 @@ func collectXrefRawWords(image romimage.Image, query XrefQuery, queryEnd *XrefQu
 	target := uint16(query.Address)
 	queryBank := byte(query.Address >> 16)
 	var words []XrefRawWord
-	for bankOffset := 0; bankOffset < len(image); bankOffset += 0x8000 {
-		bank := byte(bankOffset / 0x8000)
-		if onlyBank != nil && bank != *onlyBank&0x7f {
+	banks := image.PhysicalBanks()
+	if query.Bits == 24 {
+		// The program bank is part of a bank-local pointer's identity.
+		banks = []byte{queryBank}
+		if onlyBank != nil && *onlyBank != queryBank {
+			return nil
+		}
+	} else if onlyBank != nil {
+		banks = []byte{*onlyBank}
+	}
+	for _, bank := range banks {
+		window, ok := image.Window(bank)
+		if !ok {
 			continue
 		}
-		if query.Bits == 24 && bank != queryBank&0x7f {
-			continue
-		}
-		bankLength := len(image) - bankOffset
-		if bankLength > 0x8000 {
-			bankLength = 0x8000
-		}
-		for relative := 0; relative+1 < bankLength; relative++ {
-			value := uint16(image[bankOffset+relative]) | uint16(image[bankOffset+relative+1])<<8
+		for relative := 0; relative+1 < len(window.Data); relative++ {
+			value := uint16(window.Data[relative]) | uint16(window.Data[relative+1])<<8
 			adjustment := 0
 			matchedTarget := target
 			// A 24-bit query scans only its own bank, so a word there means
@@ -585,7 +588,7 @@ func collectXrefRawWords(image romimage.Image, query XrefQuery, queryEnd *XrefQu
 				matchedTarget = value
 			}
 			words = append(words, XrefRawWord{
-				PC:               uint32(bank)<<16 | uint32(0x8000+relative),
+				PC:               uint32(bank)<<16 | (uint32(window.Start) + uint32(relative)),
 				InstructionBytes: fmt.Sprintf("%02X %02X", byte(value), byte(value>>8)),
 				Value:            value, Target: matchedTarget, TargetAdjustment: adjustment,
 				Evidence: "raw_rom_word", Ownership: "unclassified", Reachability: "unknown",

@@ -11,8 +11,7 @@ import (
 )
 
 // TestBuildFlagReference checks the published commands, including flags
-// registered through shared option structs. Help exits with different codes
-// in the two drivers, so require a recognizable flag listing in both cases.
+// registered through shared option structs. Both drivers also support version queries.
 func TestBuildFlagReference(t *testing.T) {
 	read := func(path string) string {
 		t.Helper()
@@ -60,12 +59,18 @@ func TestBuildFlagReference(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			bin += ".exe"
 		}
+		for _, arg := range []string{"--version", "version"} {
+			output, err := exec.Command(bin, arg).CombinedOutput()
+			if err != nil || !strings.HasPrefix(string(output), tool+" ") || !strings.Contains(string(output), " (revision ") {
+				t.Fatalf("%s %s: %v\n%s", tool, arg, err, output)
+			}
+		}
 		for _, command := range commands {
 			args := append(strings.Fields(command), "-h")
 			cmd := exec.Command(bin, args...)
 			cmd.Dir = dir
 			output, err := cmd.CombinedOutput()
-			if err != nil && !strings.Contains(string(output), "Usage of ") {
+			if err != nil {
 				t.Fatalf("%s %s -h: %v\n%s", tool, command, err, output)
 			}
 			check(tool+" "+command, string(output), `(?m)^  -([a-z][-a-z0-9]*)\b`, "--")

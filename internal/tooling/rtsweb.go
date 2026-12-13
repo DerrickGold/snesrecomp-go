@@ -75,41 +75,38 @@ func CensusRTSWebs(options RTSCensusOptions) (RTSCensusReport, error) {
 	if err != nil {
 		return RTSCensusReport{}, err
 	}
+	if err := image.ValidateMapping(); err != nil {
+		return RTSCensusReport{}, err
+	}
 	coverage, err := loadRTSCoverage(options.CFGDir)
 	if err != nil {
 		return RTSCensusReport{}, err
 	}
-	bankCount := len(image) / 0x8000
-	var banks []int
+	banks := image.PhysicalBanks()
 	if options.Bank != nil {
-		banks = []int{int(*options.Bank)}
-	} else {
-		banks = make([]int, bankCount)
-		for index := range banks {
-			banks[index] = index
-		}
+		banks = []byte{*options.Bank}
 	}
 	report := RTSCensusReport{}
-	for _, bankNumber := range banks {
-		if bankNumber < 0 || bankNumber >= bankCount {
-			return report, fmt.Errorf("bank %02X outside %d-bank ROM", bankNumber, bankCount)
+	for _, bank := range banks {
+		window, ok := image.Window(bank)
+		if !ok {
+			return report, fmt.Errorf("bank %02X has no mapped ROM window", bank)
 		}
-		bank := byte(bankNumber)
 		cov := coverage[bank]
 		if cov.Sites == nil {
 			cov = newRTSCoverage()
 		}
 		var pushes []continuationPush
 		var sites []dispatchSite
-		base := bankNumber << 15
-		for offset := base; offset < base+0x8000-4; offset++ {
-			pc := uint16(offset&0x7fff) | 0x8000
-			b0, b1, b2, b3 := image[offset], image[offset+1], image[offset+2], image[offset+3]
-			if (b0 == 0xA9 && b3 == 0x48) || (b0 == 0xA0 && b3 == 0x5A) {
+		data := window.Data
+		for i := 0; i+1 < len(data); i++ {
+			pc := window.Start + uint16(i)
+			if i+3 < len(data) && ((data[i] == 0xA9 && data[i+3] == 0x48) || (data[i] == 0xA0 && data[i+3] == 0x5A)) {
+				b1, b2 := data[i+1], data[i+2]
 				immediate := uint16(b1) | uint16(b2)<<8
 				target := immediate + 1
-				if target >= 0x8000 && target < 0xfff0 {
-					score := max(plausibilityScore(image, bank, target, 0, 0, 6), plausibilityScore(image, bank, target, 1, 0, 6))
+				if target < 0xfff0 && window.Contains(target) {
+					score := max(plausibilityScore(window, target, 0, 0, 6), plausibilityScore(window, target, 1, 0, 6))
 					if score >= 2 {
 						_, inTargets := cov.Targets[target]
 						_, inReturns := cov.Returns[target]
@@ -118,7 +115,7 @@ func CensusRTSWebs(options RTSCensusOptions) (RTSCensusReport, error) {
 					}
 				}
 			}
-			if b0 == 0x48 && b1 == 0x60 {
+			if data[i] == 0x48 && data[i+1] == 0x60 {
 				rtsPC := pc + 1
 				_, covered := cov.Sites[rtsPC]
 				sites = append(sites, dispatchSite{PC: rtsPC, Covered: covered})
@@ -138,7 +135,7 @@ func CensusRTSWebs(options RTSCensusOptions) (RTSCensusReport, error) {
 		var helpers []yieldHelperEvidence
 		var continuations map[uint16][]uint16
 		if options.YieldHelpers {
-			helpers, continuations = censusYieldHelpers(image, bank, options.YieldFieldMax)
+			helpers, continuations = censusYieldHelpers(window, options.YieldFieldMax)
 		}
 		if len(pushes) == 0 && len(sites) == 0 && len(helpers) == 0 {
 			continue
@@ -179,8 +176,8 @@ func CensusRTSWebs(options RTSCensusOptions) (RTSCensusReport, error) {
 					fmt.Fprintf(options.Output, "   SKIP  $%04X: `ret:` of a cfg indirect_dispatch (B8C2 class) — benign unwind, registering it recurses. DO NOT register.\n", push.Target)
 					continue
 				}
-				score1 := plausibilityScore(image, bank, push.Target, 1, 0, 6)
-				score0 := plausibilityScore(image, bank, push.Target, 0, 0, 6)
+				score1 := plausibilityScore(window, push.Target, 1, 0, 6)
+				score0 := plausibilityScore(window, push.Target, 0, 0, 6)
 				entryM := 0
 				if score1 >= score0 {
 					entryM = 1
@@ -223,22 +220,22 @@ func CensusRTSWebs(options RTSCensusOptions) (RTSCensusReport, error) {
 	return report, nil
 }
 
-func censusYieldHelpers(image rom.Image, bank byte, fieldMax uint16) ([]yieldHelperEvidence, map[uint16][]uint16) {
+func censusYieldHelpers(window rom.BankWindow, fieldMax uint16) ([]yieldHelperEvidence, map[uint16][]uint16) {
 	calls := make(map[uint16][]uint16)
-	base := int(bank) << 15
-	for offset := base; offset+2 < base+0x8000 && offset+2 < len(image); offset++ {
-		if image[offset] != 0x20 {
+	data := window.Data
+	for i := 0; i+2 < len(data); i++ {
+		if data[i] != 0x20 {
 			continue
 		}
-		target := uint16(image[offset+1]) | uint16(image[offset+2])<<8
-		if target >= 0x8000 {
-			site := uint16(offset-base) | 0x8000
+		target := uint16(data[i+1]) | uint16(data[i+2])<<8
+		site := window.Start + uint16(i)
+		if window.Contains(target) && window.Contains(site+3) {
 			calls[target] = append(calls[target], site)
 		}
 	}
 	var helpers []yieldHelperEvidence
 	for target := range calls {
-		if evidence, found := detectYieldHelper(image, bank, target, fieldMax); found {
+		if evidence, found := detectYieldHelper(window, target, fieldMax); found {
 			helpers = append(helpers, evidence)
 		}
 	}
@@ -249,15 +246,12 @@ func censusYieldHelpers(image rom.Image, bank byte, fieldMax uint16) ([]yieldHel
 	return helpers, calls
 }
 
-func detectYieldHelper(image rom.Image, bank byte, target, fieldMax uint16) (yieldHelperEvidence, bool) {
+func detectYieldHelper(window rom.BankWindow, target, fieldMax uint16) (yieldHelperEvidence, bool) {
 	pc, m, x := target, uint8(0), uint8(0)
 	var instructions []yieldHelperInstruction
 	for range 28 {
-		offset, err := rom.LoROMOffset(bank, pc)
-		if err != nil || offset >= len(image) {
-			break
-		}
-		instruction, err := cpu65816.Decode(image, offset, pc, bank, m, x)
+		offset := int(pc) - int(window.Start)
+		instruction, err := cpu65816.Decode(window.Data, offset, pc, window.Bank, m, x)
 		if err != nil || instruction == nil {
 			break
 		}
@@ -337,21 +331,18 @@ func findYieldFieldStore(instructions []yieldHelperInstruction, start int, regis
 	return yieldHelperInstruction{}, false
 }
 
-func plausibilityScore(image rom.Image, bank byte, pc uint16, m, x uint8, limit int) int {
+func plausibilityScore(window rom.BankWindow, pc uint16, m, x uint8, limit int) int {
 	count := 0
 	for range limit {
-		offset, err := rom.LoROMOffset(bank, pc)
-		if err != nil || offset+4 > len(image) {
-			return count
-		}
-		instruction, err := cpu65816.Decode(image, offset, pc, bank, m, x)
+		offset := int(pc) - int(window.Start)
+		instruction, err := cpu65816.Decode(window.Data, offset, pc, window.Bank, m, x)
 		if err != nil || instruction == nil || instruction.Mnemonic == "BRK" || instruction.Mnemonic == "COP" {
 			return count
 		}
-		if instruction.Mnemonic == "SEP" && image[offset+1]&0x20 != 0 {
+		if instruction.Mnemonic == "SEP" && instruction.Operand&0x20 != 0 {
 			m = 1
 		}
-		if instruction.Mnemonic == "REP" && image[offset+1]&0x20 != 0 {
+		if instruction.Mnemonic == "REP" && instruction.Operand&0x20 != 0 {
 			m = 0
 		}
 		count++

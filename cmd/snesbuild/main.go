@@ -15,13 +15,14 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/DerrickGold/snesrecomp-go/internal/buildinfo"
 	"github.com/DerrickGold/snesrecomp-go/internal/materialize"
 	"github.com/DerrickGold/snesrecomp-go/internal/project"
 	"github.com/DerrickGold/snesrecomp-go/internal/toolchain"
 	"github.com/DerrickGold/snesrecomp-go/internal/tooling"
 )
 
-var version = "dev"
+var version, revision string
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -92,7 +93,7 @@ func run(args []string) error {
 	case "doctor":
 		return runDoctor(args[1:])
 	case "version", "--version":
-		fmt.Printf("snesbuild %s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
+		fmt.Println(buildinfo.String("snesbuild", version, revision))
 		return nil
 	case "help", "-h", "--help":
 		usage()
@@ -137,7 +138,7 @@ Commands:
   runtime     Build a target-specific vended runner archive
   sdl         Stage a cross-target SDK; 'sdl resolve' selects stable 3.x installer inputs
   doctor      Report host tools and project inputs
-  version     Print the driver version and target platform
+  version     Print the version, revision and target platform (also --version)
 
 Regeneration uses a local ROM and project-owned bank configuration.
 A native game build needs CMake, C11 and C++20 compilers, and the project's

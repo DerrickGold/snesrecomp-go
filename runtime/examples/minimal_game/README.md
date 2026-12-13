@@ -13,8 +13,8 @@ their corresponding module capability. Widescreen projects should extend
 `ExampleBeginAuthenticFrame` using the ordered workflow in
 `../../docs/GAME_ENHANCEMENT_INTEGRATION.md`.
 
-The standalone runtime build compiles this source using only the public include
-root. It intentionally does not link or run because a real example executable
-also needs generated dispatch/code and a user-supplied ROM. The runtime
-conformance test supplies those pieces synthetically and exercises the linked
-contract without copyrighted game data.
+The standalone runtime build compiles this module using only the public
+include root. In the full repository, the [counter example](../../../examples/counter/README.md)
+links it with a generated routine and executes it using a synthetic ROM.
+The runtime conformance test also exercises the linked contract with
+synthetic data.

@@ -11,10 +11,15 @@ import (
 )
 
 func TestStaticAnalysisDatabaseRoundTripIsDeterministicAndROMBound(t *testing.T) {
+	t.Run("LoROM", func(t *testing.T) { checkDatabaseRoundTrip(t, make([]byte, 0x8000), "lorom", 0x008100) })
+	t.Run("HiROM", func(t *testing.T) { checkDatabaseRoundTrip(t, analysisHiROM(), "hirom", 0xc00100) })
+}
+
+func checkDatabaseRoundTrip(t *testing.T, image []byte, mapper string, site uint32) {
 	root := t.TempDir()
 	romPath := filepath.Join(root, "game.sfc")
-	image := make([]byte, 0x8000)
-	image[0] = 0x60
+	image[0x100] = 0x60
+	target := site + 0x100
 	if err := os.WriteFile(romPath, image, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -22,20 +27,23 @@ func TestStaticAnalysisDatabaseRoundTripIsDeterministicAndROMBound(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if identity.Mapper != mapper {
+		t.Fatalf("mapper = %s, want %s", identity.Mapper, mapper)
+	}
 	database := StaticAnalysisDatabase{
 		Version: staticAnalysisDatabaseVersion, Provenance: staticAnalysisDatabaseProvenance,
 		ShadowReportVersion: shadowReportVersion, ROM: identity,
 		DispatchFacts: []analysis.DispatchFact{{
-			SitePC: 0x008100, Mnemonic: "RTS", Transfer: analysis.TransferResume,
-			TargetEntryKind: analysis.EntryContinuation, Targets: []uint32{0x008200}, TargetSetClosed: true,
+			SitePC: site, Mnemonic: "RTS", Transfer: analysis.TransferResume,
+			TargetEntryKind: analysis.EntryContinuation, Targets: []uint32{target}, TargetSetClosed: true,
 			Evidence: []analysis.Evidence{{Source: "static.fixture", Confidence: analysis.ConfidenceProven}},
 		}},
 		EntryFacts: []analysis.EntryFact{{
-			PC: 0x008200, EntryMX: analysis.MXState{M: 1, X: 0}, Kind: analysis.EntryRoutine, TemplateFree: true,
+			PC: target, EntryMX: analysis.MXState{M: 1, X: 0}, Kind: analysis.EntryRoutine, TemplateFree: true,
 			Evidence: []analysis.Evidence{{Source: "static.direct_jsr", Confidence: analysis.ConfidenceProven}},
 		}},
 		EntryTemplates: []analysis.EntryTemplatePlacement{{
-			EntryVariant: analysis.EntryVariant{PC: 0x008200, EntryMX: analysis.MXState{M: 1, X: 0}},
+			EntryVariant: analysis.EntryVariant{PC: target, EntryMX: analysis.MXState{M: 1, X: 0}},
 			BankOrdinal:  3,
 		}},
 	}
@@ -62,7 +70,7 @@ func TestStaticAnalysisDatabaseRoundTripIsDeterministicAndROMBound(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(loaded.DispatchFacts) != 1 || len(loaded.EntryFacts) != 1 || loaded.ROM != identity {
+	if len(loaded.DispatchFacts) != 1 || len(loaded.EntryFacts) != 1 || loaded.ROM != identity || loaded.DispatchFacts[0].SitePC != site || loaded.EntryFacts[0].PC != target {
 		t.Fatalf("loaded database = %+v", loaded)
 	}
 	image[1] = 0xEA
@@ -94,6 +102,11 @@ func TestStaticAnalysisDatabaseRejectsNonStaticEvidenceAndUnknownFields(t *testi
 	}
 	if err := WriteStaticAnalysisDatabaseFile(filepath.Join(root, "bad.json"), database); err == nil || !strings.Contains(err.Error(), "not a static proof") {
 		t.Fatalf("non-static evidence error = %v", err)
+	}
+	database.EntryFacts = nil
+	database.ROM.Mapper = "exhirom"
+	if err := WriteStaticAnalysisDatabaseFile(filepath.Join(root, "mapper.json"), database); err == nil || !strings.Contains(err.Error(), "mapper") {
+		t.Fatalf("unsupported mapper error = %v", err)
 	}
 	path := filepath.Join(root, "unknown.json")
 	source := `{"version":1,"provenance":"snesrecomp-static-shadow-v1","shadow_report_version":17,"rom":{"sha256":"` + identity.SHA256 + `","size":32768,"mapper":"lorom"},"unexpected":true}`

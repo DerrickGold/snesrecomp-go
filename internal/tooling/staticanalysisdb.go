@@ -161,7 +161,7 @@ func normalizeAndValidateStaticAnalysisDatabase(database *StaticAnalysisDatabase
 	if database.ROM.Size <= 0 {
 		return fmt.Errorf("analysis database ROM size %d is invalid", database.ROM.Size)
 	}
-	if database.ROM.Mapper != "lorom" {
+	if database.ROM.Mapper != romimage.LoROM.String() && database.ROM.Mapper != romimage.HiROM.String() {
 		return fmt.Errorf("analysis database mapper %q is not supported", database.ROM.Mapper)
 	}
 	seenDispatch := make(map[uint32]struct{})
@@ -254,8 +254,11 @@ func shadowROMIdentity(path string) (ShadowROM, error) {
 	if err != nil {
 		return ShadowROM{}, err
 	}
+	if err := image.ValidateMapping(); err != nil {
+		return ShadowROM{}, err
+	}
 	hash := sha256.Sum256(image)
-	return ShadowROM{SHA256: hex.EncodeToString(hash[:]), Size: len(image), Mapper: romimage.Image(image).Mapper().String()}, nil
+	return ShadowROM{SHA256: hex.EncodeToString(hash[:]), Size: len(image), Mapper: image.Mapper().String()}, nil
 }
 
 func requireJSONEOF(decoder *json.Decoder) error {

@@ -527,6 +527,18 @@ func collectShadowExitMX(banks []shadowBank) map[decoder.Variant]decoder.MX {
 	return result
 }
 
+// JMP (abs) fetches the pointer from bank zero. Only the indexed form
+// uses the program bank, even when a full HiROM bank exposes low addresses.
+func hasROMTableOperand(image romimage.Image, bank byte, instruction *cpu65816.Instruction) bool {
+	switch instruction.Mode {
+	case cpu65816.INDIR:
+		return image.IsROM(0, uint16(instruction.Operand)) && image.IsROM(bank, uint16(instruction.Operand))
+	case cpu65816.INDIRX:
+		return image.IsROM(bank, uint16(instruction.Operand))
+	}
+	return false
+}
+
 func authoredDispatchFacts(image romimage.Image, banks []shadowBank) ([]analysis.DispatchFact, error) {
 	var facts []analysis.DispatchFact
 	for _, bank := range banks {
@@ -546,7 +558,7 @@ func authoredDispatchFacts(image romimage.Image, banks []shadowBank) ([]analysis
 			}
 			if instruction.Mnemonic == "PHA" {
 				for index, target := range targets {
-					if target == 0 || uint16(target+1) < 0x8000 {
+					if target == 0 || !image.IsROM(bank.ID, uint16(target+1)) {
 						targets[index] = 0
 					} else {
 						targets[index] = target&0xff0000 | uint32(uint16(target+1))
@@ -569,7 +581,7 @@ func authoredDispatchFacts(image romimage.Image, banks []shadowBank) ([]analysis
 				SEPMask:         dispatch.SEPMask,
 				Evidence:        []analysis.Evidence{{Source: "authored.config.indirect_dispatch", Confidence: analysis.ConfidenceAuthored}},
 			}
-			if len(fact.TableBases) == 0 && instruction.Operand >= 0x8000 {
+			if len(fact.TableBases) == 0 && hasROMTableOperand(image, bank.ID, instruction) {
 				fact.TableBases = []uint32{decoder.Address24(bank.ID, uint16(instruction.Operand))}
 			}
 			if dispatch.ReturnPC != nil {
@@ -727,7 +739,7 @@ func runShadowDecodePass(image romimage.Image, banks []shadowBank, entries map[b
 					demands:          shadowDemandEvidenceSet(demandEvidence),
 					demandEvidence:   demandEvidence,
 					resumeEdges:      resumeEdges,
-					seedReach:        discoverShadowContinuationReaches(item.bank.ID, graph),
+					seedReach:        discoverShadowContinuationReaches(image, item.bank.ID, graph),
 					spans:            shadowDecodedSpans(item.bank.ID, item.entry.Start, graph),
 					instructions:     shadowDecodedInstructions(item.bank.ID, item.entry.Start, graph),
 					pointerProducers: collectShadowPointerProducers(image, graph, regions),
@@ -949,7 +961,7 @@ func discoverShadowSiblingBoundaryEdges(bank byte, graph *decoder.Graph, sibling
 	return result
 }
 
-func discoverShadowContinuationReaches(bank byte, graph *decoder.Graph) []shadowContinuationReach {
+func discoverShadowContinuationReaches(image romimage.Image, bank byte, graph *decoder.Graph) []shadowContinuationReach {
 	predecessors := shadowPredecessors(graph)
 	var result []shadowContinuationReach
 	for _, key := range graph.Order {
@@ -982,7 +994,7 @@ func discoverShadowContinuationReaches(bank byte, graph *decoder.Graph) []shadow
 			continue
 		}
 		target := uint16(load.Instruction.Operand + 1)
-		if target < 0x8000 {
+		if !image.IsROM(bank, target) {
 			continue
 		}
 		result = append(result, followShadowContinuationSeed(bank, graph, decoded.Successors, decoder.Address24(bank, target))...)
@@ -1780,15 +1792,12 @@ func classifyShadowUnresolved(image romimage.Image, site *ShadowUnresolvedSite) 
 // result is triage evidence only, so false negatives are preferable to turning
 // arbitrary data into generated code.
 func detectTaggedStreamDispatch(image romimage.Image, bank byte, site uint16, slot uint8) (ShadowStreamDispatchPattern, bool) {
-	bankOffset := int(bank&0x7f) * 0x8000
-	if bankOffset >= len(image) {
+	window, ok := image.Window(bank)
+	if !ok {
 		return ShadowStreamDispatchPattern{}, false
 	}
-	bankBytes, err := image.Slice(bank, 0x8000, min(0x8000, len(image)-bankOffset))
-	if err != nil || site < 0x8000 {
-		return ShadowStreamDispatchPattern{}, false
-	}
-	siteOffset := int(site - 0x8000)
+	bankBytes := window.Data
+	siteOffset := int(site) - int(window.Start)
 	if siteOffset < 0 || siteOffset+2 >= len(bankBytes) || bankBytes[siteOffset] != 0x6c || bankBytes[siteOffset+1] != slot || bankBytes[siteOffset+2] != 0x00 {
 		return ShadowStreamDispatchPattern{}, false
 	}
@@ -1818,13 +1827,13 @@ func detectTaggedStreamDispatch(image romimage.Image, bank byte, site uint16, sl
 			continue
 		}
 		return ShadowStreamDispatchPattern{
-			StreamPointerLoadPC: decoder.Address24(bank, uint16(pointerLoadOffset+0x8000)),
+			StreamPointerLoadPC: decoder.Address24(bank, uint16(pointerLoadOffset)+window.Start),
 			StreamPointer:       pointer,
-			StreamWordLoadPC:    decoder.Address24(bank, uint16(wordLoadOffset+0x8000)),
-			SignTestPC:          decoder.Address24(bank, uint16(signOffset+0x8000)),
-			TargetSlotStorePC:   decoder.Address24(bank, uint16(storeOffset+0x8000)),
+			StreamWordLoadPC:    decoder.Address24(bank, uint16(wordLoadOffset)+window.Start),
+			SignTestPC:          decoder.Address24(bank, uint16(signOffset)+window.Start),
+			TargetSlotStorePC:   decoder.Address24(bank, uint16(storeOffset)+window.Start),
 			TargetSlot:          slot,
-			TrampolineCallPC:    decoder.Address24(bank, uint16(callOffset+0x8000)),
+			TrampolineCallPC:    decoder.Address24(bank, uint16(callOffset)+window.Start),
 		}, true
 	}
 	return ShadowStreamDispatchPattern{}, false
@@ -1876,11 +1885,11 @@ func findVariableYLoad(data []byte, before, lower int) (int, uint16, bool) {
 // handler boundary after the preceding RTS/RTL. Shared advance code and shared
 // stores necessarily under-count, so these addresses remain suggestions.
 func enumerateStructuralStreamHandlers(image romimage.Image, bank byte, streamPointer uint16) []uint32 {
-	bankOffset := int(bank&0x7f) * 0x8000
-	if bankOffset >= len(image) {
+	window, ok := image.Window(bank)
+	if !ok {
 		return nil
 	}
-	bankBytes := image[bankOffset:min(len(image), bankOffset+0x8000)]
+	bankBytes := window.Data
 	candidates := make(map[uint32]struct{})
 	for offset := 0; offset+2 < len(bankBytes); offset++ {
 		opcode := bankBytes[offset]
@@ -1897,7 +1906,7 @@ func enumerateStructuralStreamHandlers(image romimage.Image, bank byte, streamPo
 			}
 			candidate := previous + 1
 			if candidate < len(bankBytes) && bankBytes[candidate] != 0x00 && bankBytes[candidate] != 0xff {
-				candidates[decoder.Address24(bank, uint16(candidate+0x8000))] = struct{}{}
+				candidates[decoder.Address24(bank, window.Start+uint16(candidate))] = struct{}{}
 			}
 			break
 		}
@@ -1972,7 +1981,7 @@ func inferShadowContinuationFacts(image romimage.Image, banks []shadowBank, regi
 	add := func(site, target uint32, liveMX analysis.MXState, detail string) {
 		site &= 0xffffff
 		target &= 0xffffff
-		if uint16(site) < 0x8000 || uint16(target) < 0x8000 {
+		if !image.IsROM(byte(site>>16), uint16(site)) || !image.IsROM(byte(target>>16), uint16(target)) {
 			return
 		}
 		record := continuations[site]
@@ -2075,21 +2084,19 @@ func shadowUniqueStrings(values []string) []string {
 func recoverContinuationBeforeRTS(image romimage.Image, site uint32) (uint32, bool) {
 	bank := byte(site >> 16)
 	pc := uint16(site)
-	start := uint16(0x8000)
-	if pc > 64 && pc-64 >= 0x8000 {
-		start = pc - 64
-	}
-	bytes, err := image.Slice(bank, start, int(pc-start))
-	if err != nil {
+	window, ok := image.Window(bank)
+	if !ok || !window.Contains(pc) {
 		return 0, false
 	}
+	end := int(pc - window.Start)
+	bytes := window.Data[max(0, end-64):end]
 	for index := len(bytes) - 4; index >= 0; index-- {
 		if bytes[index] != 0xa9 || bytes[index+3] != 0x48 {
 			continue
 		}
 		raw := uint16(bytes[index+1]) | uint16(bytes[index+2])<<8
 		target := raw + 1
-		if target >= 0x8000 {
+		if window.Contains(target) {
 			return decoder.Address24(bank, target), true
 		}
 	}
@@ -2259,7 +2266,7 @@ func inferredDecoderDispatchFact(image romimage.Image, bank byte, functionStart 
 		}
 	}
 	tableBases := normalizeTableBases(bank, instruction.DispatchTableBase)
-	if len(tableBases) == 0 && (instruction.Mode == cpu65816.INDIRX || instruction.Mode == cpu65816.INDIR) && instruction.Operand >= 0x8000 {
+	if len(tableBases) == 0 && hasROMTableOperand(image, bank, instruction) {
 		tableBases = []uint32{decoder.Address24(bank, uint16(instruction.Operand))}
 	}
 	fact := analysis.DispatchFact{
@@ -2361,7 +2368,7 @@ func inferPHARTSShape(image romimage.Image, bank byte, functionStart uint16, gra
 				targetBank = byte(instruction.Operand >> 16)
 			}
 			base := uint16(instruction.Operand)
-			if base >= 0x8000 {
+			if image.IsROM(targetBank, base) {
 				tableBases = []uint32{decoder.Address24(targetBank, base)}
 				unknownTable = false
 			} else if instruction.Mode == cpu65816.LONGX {
@@ -2486,7 +2493,7 @@ func inferRTSDispatchShape(image romimage.Image, bank byte, functionStart uint16
 			Detail: "all absolute stores to the selected handler word are immediate finite values",
 		}
 	case cpu65816.LONGX:
-		if uint16(source.Operand) >= 0x8000 || byte(source.Operand>>16) != bank {
+		if byte(source.Operand>>16) != bank || image.IsROM(bank, uint16(source.Operand)) {
 			return analysis.DispatchFact{}, false
 		}
 		var ok bool
@@ -2559,12 +2566,11 @@ func shadowContinuationBeforeHandlerPHA(bank byte, graph *decoder.Graph, predece
 }
 
 func recoverImmediateStoreTargets(image romimage.Image, bank byte, address uint16) ([]uint32, bool) {
-	bankStart, err := romimage.Image(image).Offset(bank, 0x8000)
-	if err != nil || bankStart < 0 || bankStart >= len(image) {
+	window, ok := image.Window(bank)
+	if !ok {
 		return nil, false
 	}
-	bankEnd := min(bankStart+0x8000, len(image))
-	data := image[bankStart:bankEnd]
+	data := window.Data
 	var targets []uint32
 	writes := 0
 	for index := 0; index+2 < len(data); index++ {
@@ -2577,7 +2583,7 @@ func recoverImmediateStoreTargets(image romimage.Image, bank byte, address uint1
 		}
 		raw := uint16(data[index-2]) | uint16(data[index-1])<<8
 		target := raw + 1
-		if target < 0x8000 {
+		if !image.IsROM(bank, target) {
 			return nil, false
 		}
 		targets = appendUniqueAddresses(targets, decoder.Address24(bank, target))
@@ -2606,18 +2612,18 @@ func recoverBranchSelectedHandlerTables(image romimage.Image, bank byte, graph *
 	if commonEntry == 0 {
 		return nil, false
 	}
-	bankStart, err := romimage.Image(image).Offset(bank, 0x8000)
-	if err != nil || bankStart < 0 || bankStart >= len(image) {
+	window, ok := image.Window(bank)
+	if !ok {
 		return nil, false
 	}
-	data := image[bankStart:min(bankStart+0x8000, len(image))]
+	data := window.Data
 	var targets []uint32
 	tables := 0
 	for index := 0; index+5 < len(data); index++ {
 		if data[index] != 0xa0 || data[index+3] != 0x82 {
 			continue
 		}
-		pc := uint16(0x8000 + index)
+		pc := window.Start + uint16(index)
 		displacement := int16(uint16(data[index+4]) | uint16(data[index+5])<<8)
 		branchTarget := uint16(int32(pc) + 6 + int32(displacement))
 		if branchTarget != commonEntry {
@@ -2654,7 +2660,7 @@ func shadowImmediateWordContinuation(image romimage.Image, bank byte, phaPC uint
 	}
 	raw := uint16(bytes[1]) | uint16(bytes[2])<<8
 	value := decoder.Address24(bank, raw+1)
-	return value, uint16(value) >= 0x8000
+	return value, image.IsROM(bank, uint16(value))
 }
 
 func recoverNestedPackedWordTable(image romimage.Image, bank byte, graph *decoder.Graph, predecessors map[decoder.DecodeKey][]decoder.DecodeKey, dynamicLoad decoder.DecodeKey) (uint16, []uint32, bool) {
@@ -2680,7 +2686,7 @@ func recoverNestedPackedWordTable(image romimage.Image, bank byte, graph *decode
 			outerBank = byte(instruction.Operand >> 16)
 		}
 		outerBase := uint16(instruction.Operand)
-		if outerBank != bank || outerBase < 0x8000 {
+		if outerBank != bank || !image.IsROM(bank, outerBase) {
 			continue
 		}
 		pointers, ok := recoverSelfDelimitedWordTable(image, bank, outerBase, false)
@@ -2733,11 +2739,7 @@ func recoverSelfDelimitedWordTable(image romimage.Image, bank byte, base uint16,
 		if pc == 0 {
 			targets = append(targets, 0)
 		} else {
-			if pc < 0x8000 {
-				return nil, false
-			}
-			offset, offsetErr := romimage.Image(image).Offset(bank, pc)
-			if offsetErr != nil || offset < 0 || offset >= len(image) {
+			if !image.IsROM(bank, pc) {
 				return nil, false
 			}
 			targets = append(targets, decoder.Address24(bank, pc))
@@ -2780,7 +2782,7 @@ func inferImmediateRTS(image romimage.Image, bank byte, functionStart uint16, gr
 		return analysis.DispatchFact{}, false
 	}
 	target := uint16(rawTarget + 1)
-	if target < 0x8000 {
+	if !image.IsROM(bank, target) {
 		return analysis.DispatchFact{}, false
 	}
 	rts := graph.Instructions[rtsKey].Instruction

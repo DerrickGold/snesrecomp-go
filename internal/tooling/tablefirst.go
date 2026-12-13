@@ -120,17 +120,16 @@ func collectShadowTableFirstTargets(image romimage.Image, banks []shadowBank, en
 			}
 		}
 	}
-	baseEvidence := collectShadowTableBaseEvidence(results)
+	baseEvidence := collectShadowTableBaseEvidence(image, results)
 	baseEvidenceBases, baseEvidenceSites := countShadowTableBaseEvidence(baseEvidence)
 
 	sourcesByTarget := make(map[uint32][]ShadowTableFirstSource)
 	for bank, known := range knownByBank {
-		bankOffset := int(bank&0x7f) * 0x8000
-		if bankOffset >= len(image) {
+		window, ok := image.Window(bank)
+		if !ok {
 			continue
 		}
-		bankLength := min(0x8000, len(image)-bankOffset)
-		collectShadowTableFirstEncodedSources(image, bank, bankOffset, bankLength, known,
+		collectShadowTableFirstEncodedSources(window, known,
 			shadowTableFirstEncoding{kind: shadowTableFirstAbsolute16}, owned, tableSpans, sourcesByTarget)
 		bases := make([]uint16, 0, len(baseEvidence[bank]))
 		for base := range baseEvidence[bank] {
@@ -141,7 +140,7 @@ func collectShadowTableFirstTargets(image romimage.Image, banks []shadowBank, en
 		}
 		sort.Slice(bases, func(i, j int) bool { return bases[i] < bases[j] })
 		for _, base := range bases {
-			collectShadowTableFirstEncodedSources(image, bank, bankOffset, bankLength, known,
+			collectShadowTableFirstEncodedSources(window, known,
 				shadowTableFirstEncoding{kind: shadowTableFirstBasePlusU16, base: base, evidence: baseEvidence[bank][base]}, owned, tableSpans, sourcesByTarget)
 		}
 	}
@@ -240,7 +239,7 @@ func shadowTableFirstSourceEncodings(sources []ShadowTableFirstSource) (absolute
 	return absolute, baseOffset
 }
 
-func collectShadowTableBaseEvidence(results []shadowDecodeResult) map[byte]map[uint16][]uint32 {
+func collectShadowTableBaseEvidence(image romimage.Image, results []shadowDecodeResult) map[byte]map[uint16][]uint32 {
 	evidence := make(map[byte]map[uint16][]uint32)
 	for _, result := range results {
 		predecessors := make(map[uint32][]shadowDecodedInstruction)
@@ -250,7 +249,7 @@ func collectShadowTableBaseEvidence(results []shadowDecodeResult) map[byte]map[u
 		}
 		for _, instruction := range result.instructions {
 			decoded := instruction.Instruction
-			if decoded.Mnemonic != "ADC" || decoded.Mode != cpu65816.IMM || decoded.Length != 3 || instruction.M != 0 || decoded.Operand < 0x8000 {
+			if decoded.Mnemonic != "ADC" || decoded.Mode != cpu65816.IMM || decoded.Length != 3 || instruction.M != 0 || !image.IsROM(byte(instruction.PC>>16), uint16(decoded.Operand)) {
 				continue
 			}
 			provenCarryClear := false
@@ -299,12 +298,12 @@ func appendUniqueShadowAddress(values []uint32, incoming uint32) []uint32 {
 	return append(values, incoming)
 }
 
-func collectShadowTableFirstEncodedSources(image romimage.Image, bank byte, bankOffset, bankLength int, known map[uint16]struct{}, encoding shadowTableFirstEncoding, owned map[uint32]struct{}, tableSpans []ShadowTableSpan, sources map[uint32][]ShadowTableFirstSource) {
+func collectShadowTableFirstEncodedSources(window romimage.BankWindow, known map[uint16]struct{}, encoding shadowTableFirstEncoding, owned map[uint32]struct{}, tableSpans []ShadowTableSpan, sources map[uint32][]ShadowTableFirstSource) {
 	for parity := 0; parity < 2; parity++ {
 		var hits []shadowTableFirstKnownHit
-		for relative := parity; relative+1 < bankLength; relative += 2 {
-			value := shadowTableFirstWord(image, bankOffset+relative)
-			target, valid := encoding.resolve(value)
+		for relative := parity; relative+1 < len(window.Data); relative += 2 {
+			value := shadowTableFirstWord(window.Data, relative)
+			target, valid := encoding.resolve(value, window)
 			if !valid {
 				continue
 			}
@@ -313,30 +312,30 @@ func collectShadowTableFirstEncodedSources(image romimage.Image, bank byte, bank
 			}
 		}
 		if encoding.kind == shadowTableFirstBasePlusU16 {
-			collectShadowBaseOffsetInterior(image, bank, bankOffset, known, hits, encoding, owned, tableSpans, sources)
+			collectShadowBaseOffsetInterior(window, known, hits, encoding, owned, tableSpans, sources)
 			continue
 		}
-		collectShadowTableFirstInterior(image, bank, bankOffset, known, hits, encoding, owned, tableSpans, sources)
-		collectShadowTableFirstEdges(image, bank, bankOffset, bankLength, known, hits, encoding, owned, tableSpans, sources)
+		collectShadowTableFirstInterior(window, known, hits, encoding, owned, tableSpans, sources)
+		collectShadowTableFirstEdges(window, known, hits, encoding, owned, tableSpans, sources)
 	}
 }
 
-func (encoding shadowTableFirstEncoding) resolve(value uint16) (uint16, bool) {
+func (encoding shadowTableFirstEncoding) resolve(value uint16, window romimage.BankWindow) (uint16, bool) {
 	switch encoding.kind {
 	case shadowTableFirstAbsolute16:
-		return value, value >= 0x8000 && value != 0xffff
+		return value, value != 0xffff && window.Contains(value)
 	case shadowTableFirstBasePlusU16:
 		target := uint32(encoding.base) + uint32(value)
 		if target > 0xffff {
 			return 0, false
 		}
-		return uint16(target), target >= 0x8000
+		return uint16(target), window.Contains(uint16(target))
 	default:
 		return 0, false
 	}
 }
 
-func collectShadowBaseOffsetInterior(image romimage.Image, bank byte, bankOffset int, known map[uint16]struct{}, hits []shadowTableFirstKnownHit, encoding shadowTableFirstEncoding, owned map[uint32]struct{}, tableSpans []ShadowTableSpan, sources map[uint32][]ShadowTableFirstSource) {
+func collectShadowBaseOffsetInterior(window romimage.BankWindow, known map[uint16]struct{}, hits []shadowTableFirstKnownHit, encoding shadowTableFirstEncoding, owned map[uint32]struct{}, tableSpans []ShadowTableSpan, sources map[uint32][]ShadowTableFirstSource) {
 	for index := 0; index+1 < len(hits); index++ {
 		left, right := hits[index], hits[index+1]
 		missing := (right.offset-left.offset)/2 - 1
@@ -362,13 +361,13 @@ func collectShadowBaseOffsetInterior(image romimage.Image, bank byte, bankOffset
 			continue
 		}
 		for relative := left.offset + 2; relative < right.offset; relative += 2 {
-			addShadowTableFirstSource(image, bank, bankOffset, relative, hits[contextStart].offset, hits[contextEnd].offset+2,
+			addShadowTableFirstSource(window, relative, hits[contextStart].offset, hits[contextEnd].offset+2,
 				shadowTableFirstMissingInterior, contextEnd-contextStart+1, len(distinct), encoding, known, owned, tableSpans, sources)
 		}
 	}
 }
 
-func collectShadowTableFirstInterior(image romimage.Image, bank byte, bankOffset int, known map[uint16]struct{}, hits []shadowTableFirstKnownHit, encoding shadowTableFirstEncoding, owned map[uint32]struct{}, tableSpans []ShadowTableSpan, sources map[uint32][]ShadowTableFirstSource) {
+func collectShadowTableFirstInterior(window romimage.BankWindow, known map[uint16]struct{}, hits []shadowTableFirstKnownHit, encoding shadowTableFirstEncoding, owned map[uint32]struct{}, tableSpans []ShadowTableSpan, sources map[uint32][]ShadowTableFirstSource) {
 	for index := 0; index+1 < len(hits); index++ {
 		left, right := hits[index], hits[index+1]
 		missing := (right.offset-left.offset)/2 - 1
@@ -376,13 +375,13 @@ func collectShadowTableFirstInterior(image romimage.Image, bank byte, bankOffset
 			continue
 		}
 		for relative := left.offset + 2; relative < right.offset; relative += 2 {
-			addShadowTableFirstSource(image, bank, bankOffset, relative, left.offset, right.offset+2,
+			addShadowTableFirstSource(window, relative, left.offset, right.offset+2,
 				shadowTableFirstMissingInterior, 2, 2, encoding, known, owned, tableSpans, sources)
 		}
 	}
 }
 
-func collectShadowTableFirstEdges(image romimage.Image, bank byte, bankOffset, bankLength int, known map[uint16]struct{}, hits []shadowTableFirstKnownHit, encoding shadowTableFirstEncoding, owned map[uint32]struct{}, tableSpans []ShadowTableSpan, sources map[uint32][]ShadowTableFirstSource) {
+func collectShadowTableFirstEdges(window romimage.BankWindow, known map[uint16]struct{}, hits []shadowTableFirstKnownHit, encoding shadowTableFirstEncoding, owned map[uint32]struct{}, tableSpans []ShadowTableSpan, sources map[uint32][]ShadowTableFirstSource) {
 	for start := 0; start < len(hits); {
 		end := start + 1
 		for end < len(hits) && hits[end].offset == hits[end-1].offset+2 {
@@ -391,12 +390,12 @@ func collectShadowTableFirstEdges(image romimage.Image, bank byte, bankOffset, b
 		run := hits[start:end]
 		prefixEnd, prefixOK := shadowTableFirstDistinctPrefix(run)
 		if prefixOK && run[0].offset >= 2 {
-			addShadowTableFirstSource(image, bank, bankOffset, run[0].offset-2, run[0].offset-2, run[prefixEnd].offset+2,
+			addShadowTableFirstSource(window, run[0].offset-2, run[0].offset-2, run[prefixEnd].offset+2,
 				shadowTableFirstMissingBefore, prefixEnd+1, 2, encoding, known, owned, tableSpans, sources)
 		}
 		suffixStart, suffixOK := shadowTableFirstDistinctSuffix(run)
-		if suffixOK && run[len(run)-1].offset+3 < bankLength {
-			addShadowTableFirstSource(image, bank, bankOffset, run[len(run)-1].offset+2, run[suffixStart].offset, run[len(run)-1].offset+4,
+		if suffixOK && run[len(run)-1].offset+3 < len(window.Data) {
+			addShadowTableFirstSource(window, run[len(run)-1].offset+2, run[suffixStart].offset, run[len(run)-1].offset+4,
 				shadowTableFirstMissingAfter, len(run)-suffixStart, 2, encoding, known, owned, tableSpans, sources)
 		}
 		start = end
@@ -429,20 +428,21 @@ func shadowTableFirstDistinctSuffix(run []shadowTableFirstKnownHit) (int, bool) 
 	return 0, false
 }
 
-func addShadowTableFirstSource(image romimage.Image, bank byte, bankOffset, relative, rangeStart, rangeEnd int, kind string, knownEntries, distinctKnownTargets int, encoding shadowTableFirstEncoding, known map[uint16]struct{}, owned map[uint32]struct{}, tableSpans []ShadowTableSpan, sources map[uint32][]ShadowTableFirstSource) {
-	value := shadowTableFirstWord(image, bankOffset+relative)
-	target, valid := encoding.resolve(value)
+func addShadowTableFirstSource(window romimage.BankWindow, relative, rangeStart, rangeEnd int, kind string, knownEntries, distinctKnownTargets int, encoding shadowTableFirstEncoding, known map[uint16]struct{}, owned map[uint32]struct{}, tableSpans []ShadowTableSpan, sources map[uint32][]ShadowTableFirstSource) {
+	value := shadowTableFirstWord(window.Data, relative)
+	target, valid := encoding.resolve(value, window)
 	if !valid {
 		return
 	}
 	if _, alreadyKnown := known[target]; alreadyKnown {
 		return
 	}
-	targetPC := (uint32(bank) << 16) | uint32(target)
-	bankBase := uint32(bank) << 16
+	bankBase := uint32(window.Bank) << 16
+	targetPC := bankBase | uint32(target)
+	start := bankBase + uint32(window.Start)
 	source := ShadowTableFirstSource{
-		Kind: kind, Encoding: encoding.kind, WordPC: bankBase + uint32(0x8000+relative),
-		StartPC: bankBase + uint32(0x8000+rangeStart), EndExclusive: bankBase + uint32(0x8000+rangeEnd),
+		Kind: kind, Encoding: encoding.kind, WordPC: start + uint32(relative),
+		StartPC: start + uint32(rangeStart), EndExclusive: start + uint32(rangeEnd),
 		KnownEntries: knownEntries, DistinctKnownTargets: distinctKnownTargets,
 	}
 	if encoding.kind == shadowTableFirstBasePlusU16 {
@@ -647,7 +647,7 @@ func shadowTableFirstInternalFinding(targetPC uint32, entryMX []analysis.MXState
 	return finding
 }
 
-func shadowTableFirstWord(image romimage.Image, offset int) uint16 {
+func shadowTableFirstWord(image []byte, offset int) uint16 {
 	return uint16(image[offset]) | uint16(image[offset+1])<<8
 }
 

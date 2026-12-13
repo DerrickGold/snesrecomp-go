@@ -235,8 +235,8 @@ func BuildPollCensus(options PollCensusOptions) (PollCensusReport, error) {
 
 func discoverPollInterruptSync(image romimage.Image, results []shadowDecodeResult) []PollInterruptSync {
 	interruptRoots := make(map[uint32]struct{})
-	if len(image) >= 0x8000 {
-		for _, vector := range parseROMVectors(image, 0x7fc0) {
+	if header := image.Header().Offset; header+0x40 <= len(image) {
+		for _, vector := range parseROMVectors(image, header) {
 			if !strings.HasSuffix(vector.Name, "_nmi") &&
 				!strings.HasSuffix(vector.Name, "_irq") {
 				continue

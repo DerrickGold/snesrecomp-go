@@ -3,14 +3,46 @@
 *.smc
 *.srm
 *.spc
-/dsp1.bin
+dsp1.bin
+*.msu
+*.pcm
 /src/gen/
 /recomp/funcs.h
 /testdata/baseline/
 
+# Local runner captures, save data and memory dumps.
+/saves/
+*.jsonl
+*.trace
+*.aram
+*.dsp
+*.written
+*.wav
+*.sram
+*.wram
+*.vram
+*.cgram
+*.oam
+*wram*.bin
+*vram*.bin
+*cgram*.bin
+*oam*.bin
+*sram*.bin
+
+# Analysis and recovery outputs. Keep authored bank configurations visible.
+analysis-db.json
+analysis.json
+*.analysis.json
+*-analysis.json
+facts.json
+gen_meta.json
+materialization.json
+rts_webs*.txt
+
 # Local builds and downloaded differential-test vectors. Per-game release
 # packaging belongs to consuming projects and has no entries in this module.
 /build/
+/examples/counter/build/
 /runtime/build/
 /tools/oracle/harte_cache/
 

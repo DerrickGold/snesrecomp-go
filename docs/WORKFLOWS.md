@@ -50,7 +50,7 @@ for declarations derived entirely from configuration.
 
 ## Compare analysis results
 
-The following examples use LoROM inputs. Keep a database with the exact
+These commands work with LoROM and HiROM. Keep a database with the exact
 ROM and configuration it describes. Use a new directory for `materialize`.
 The parent directory must already exist.
 

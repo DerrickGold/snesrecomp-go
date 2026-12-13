@@ -511,7 +511,7 @@ func pairedTraceReturn(image romimage.Image, target uint32, metadata *GeneratedM
 		kind   string
 	}{{3, 0x20, "JSR"}, {3, 0xfc, "JSR (abs,X)"}, {4, 0x22, "JSL"}}
 	for _, check := range checks {
-		if address < 0x8000+check.length {
+		if address < check.length {
 			continue
 		}
 		site := address - check.length

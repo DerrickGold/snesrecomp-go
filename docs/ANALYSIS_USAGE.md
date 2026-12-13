@@ -4,10 +4,17 @@ The analyzer compares independently inferred control-flow facts with a game's
 authored configuration. It can help identify missing entries or conflicting
 dispatch declarations without changing the project.
 
-Normal decoding and regeneration support LoROM and HiROM. The current
-serialized analysis database validator accepts LoROM only. The RTS-web
-helper scan also assumes LoROM windows. Check `v2regen rom-info` before
-using either workflow.
+Decoding, regeneration, RTS-web scans and saved analysis databases support
+LoROM and HiROM. Check the mapper with `v2regen rom-info`. The database
+records the mapper, size and SHA-256 of the ROM after any 512-byte copier
+header is removed. Regeneration rejects a database for a different image.
+
+Whole-image `rts-webs` and raw-word `xref` scans visit each physical bank
+once. LoROM uses the upper 32 KiB of each bank and HiROM uses full banks
+`C0–FF`. To check a particular CPU view, use `--bank`. For example,
+`v2regen rts-webs --bank 40` can see `40:0100` on HiROM, while
+`--bank 00` scans only `00:8000–FFFF`. Coverage is keyed by the configured
+CPU bank. For 24-bit raw-word queries, `xref` uses the bank in the query.
 
 ## Read-only analysis
 

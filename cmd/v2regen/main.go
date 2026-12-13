@@ -16,6 +16,7 @@ import (
 
 	"github.com/DerrickGold/snesrecomp-go/internal/analysis"
 	"github.com/DerrickGold/snesrecomp-go/internal/artifact"
+	"github.com/DerrickGold/snesrecomp-go/internal/buildinfo"
 	"github.com/DerrickGold/snesrecomp-go/internal/codegen"
 	"github.com/DerrickGold/snesrecomp-go/internal/config"
 	"github.com/DerrickGold/snesrecomp-go/internal/decoder"
@@ -26,6 +27,8 @@ import (
 	"github.com/DerrickGold/snesrecomp-go/internal/tooling"
 	"github.com/DerrickGold/snesrecomp-go/internal/work"
 )
+
+var version, revision string
 
 var bankConfigName = regexp.MustCompile(`(?i)^bank([0-9a-f]+)\.cfg$`)
 
@@ -43,6 +46,9 @@ type baselineMetadata struct {
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return
+		}
 		fmt.Fprintf(os.Stderr, "v2regen: %v\n", err)
 		os.Exit(1)
 	}
@@ -54,6 +60,9 @@ func run(args []string) error {
 		return errors.New("missing command")
 	}
 	switch args[0] {
+	case "version", "--version":
+		fmt.Println(buildinfo.String("v2regen", version, revision))
+		return nil
 	case "cache-plan":
 		return cachePlan(args[1:])
 	case "regen":
@@ -119,6 +128,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, `Usage: v2regen <command> [options]
 
 Commands:
+  version            Print the version, revision and target platform (also --version)
   regen              Regenerate all C banks with the concurrent Go pipeline
   cache-plan         Rank optional native blocks using a region report and cache geometry
   analyze            Compare independent static facts with authored cfg (no-write)
@@ -732,9 +742,9 @@ func generateMetadata(args []string) error {
 
 func censusRTSWebs(args []string) error {
 	flags := flag.NewFlagSet("rts-webs", flag.ContinueOnError)
-	romPath := flags.String("rom", "game.sfc", "headered or headerless LoROM image (LoROM-specific scan)")
+	romPath := flags.String("rom", "game.sfc", "headered or headerless LoROM/HiROM image")
 	cfgDir := flags.String("cfg-dir", "recomp", "directory containing bankXX.cfg")
-	bankValue := flags.String("bank", "", "optional hexadecimal bank")
+	bankValue := flags.String("bank", "", "hexadecimal CPU bank, including mirrors (default: one scan per physical bank)")
 	suggest := flags.Bool("suggest", false, "print candidate cfg declarations for uncovered pushes")
 	yieldHelpers := flags.Bool("yield-helpers", false, "also detect JSR helpers that capture return PCs into small indexed fields")
 	yieldFieldMax := flags.Uint("yield-field-max", 0x40, "exclusive maximum indexed field offset for --yield-helpers")

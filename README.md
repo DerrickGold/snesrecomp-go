@@ -62,9 +62,18 @@ mkdir -p build
 go build -o build/v2regen ./cmd/v2regen
 go build -o build/snesbuild ./cmd/snesbuild
 export PATH="$PWD/build:$PATH"
+v2regen --version
+snesbuild --version
 v2regen help
 snesbuild help
 ```
+
+Both tools read their version and Git revision from the Go build metadata.
+`version` and `--version` also show the target OS and architecture, and
+mark a modified checkout as `dirty`. If the metadata is missing, the tools
+report `dev` for the version and `unknown` for the revision. When building
+from a source archive, pass `-ldflags "-X main.version=$VERSION -X main.revision=$REVISION"`
+to `go build` to supply those values.
 
 The full test suite compiles native fixtures. Use CMake 3.20 or newer, C11
 and C++20 compilers, and a native build tool. The standalone runner requires
@@ -78,6 +87,21 @@ cmake -S runtime -B build/runtime -DCMAKE_BUILD_TYPE=Release
 cmake --build build/runtime --config Release
 (cd build/runtime && ctest -C Release --output-on-failure)
 ```
+
+### Run the counter example
+
+The [counter example](examples/counter/README.md) generates a synthetic
+32 KiB LoROM, recompiles one 65816 routine and links the generated C with
+the runner. The test calls the routine three times and checks that work RAM
+at `$0020` holds `1`, `2` and `3` in order. No game files are needed.
+
+```sh
+cmake -S examples/counter -B build/counter -DCMAKE_BUILD_TYPE=Release
+cmake --build build/counter --config Release
+ctest --test-dir build/counter -C Release -V
+```
+
+Add `-DCOMPACT_CODE=ON` to the first command to try compact generation.
 
 ### Generate a game project
 
@@ -144,9 +168,10 @@ shows how to consume the library without a ROM.
 | ExHiROM | Header recognition is available. Recompilation rejects this mapper. |
 | DSP-1 | Supported on HiROM DSP-1 boards. Use the firmware interpreter or translate a separately supplied 8,192-byte image. LoROM DSP-1 and DSP-2/3/4 boards are outside the current mapping. |
 
-Mapper support varies by analysis tool. The RTS-web heuristics assume LoROM
-windows, and the serialized analysis database validator currently accepts
-LoROM only. Treat those paths separately from normal HiROM regeneration.
+`rts-webs` and [saved analysis databases](docs/ANALYSIS_USAGE.md) support
+both LoROM and HiROM. Whole-image scans visit each physical bank once.
+HiROM scans use the full `C0–FF` banks. Pass `--bank 00` to `rts-webs`
+to inspect just the upper-half mirror visible in CPU bank `00`.
 
 ## Build and optimization flags
 

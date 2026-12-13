@@ -122,15 +122,20 @@ func TestPollCensusAcceptsArbitraryHardwareRegister(t *testing.T) {
 }
 
 func TestPollCensusDiscoversInterruptWrittenWRAMFlag(t *testing.T) {
+	t.Run("LoROM", func(t *testing.T) { checkInterruptPoll(t, make([]byte, 0x8000), 0) })
+	t.Run("HiROM", func(t *testing.T) { checkInterruptPoll(t, analysisHiROM(), 0x8000) })
+}
+
+func checkInterruptPoll(t *testing.T, image []byte, base int) {
 	root := t.TempDir()
-	image := make([]byte, 0x8000)
-	copy(image[0x0000:], []byte{
+	bank := image[base:] // physical bytes at $00:8000
+	copy(bank, []byte{
 		0xad, 0x54, 0x01, // LDA $0154
 		0xf0, 0xfb, // BEQ $8000
 		0x60,
 	})
-	copy(image[0x0100:], []byte{0x9c, 0x54, 0x01, 0x40}) // STZ $0154; RTI
-	image[0x7fea], image[0x7feb] = 0x00, 0x81            // native NMI $8100
+	copy(bank[0x0100:], []byte{0x9c, 0x54, 0x01, 0x40}) // STZ $0154; RTI
+	bank[0x7fea], bank[0x7feb] = 0x00, 0x81             // native NMI $8100
 	romPath := filepath.Join(root, "fixture.sfc")
 	if err := os.WriteFile(romPath, image, 0o644); err != nil {
 		t.Fatal(err)

@@ -86,3 +86,32 @@ func TestChipBoardAdmission(t *testing.T) {
 		}
 	}
 }
+
+func TestPhysicalBankWindows(t *testing.T) {
+	for _, image := range []Image{hiROMFixture(), make(Image, 0x400000), hiROMFixture()[:0x18000]} {
+		offset := 0
+		for _, bank := range image.PhysicalBanks() {
+			window, ok := image.Window(bank)
+			if !ok || len(window.Data) == 0 || &window.Data[0] != &image[offset] || !window.Contains(window.Start) {
+				t.Fatalf("%s bank %02X does not start at physical offset %X", image.Mapper(), bank, offset)
+			}
+			offset += len(window.Data)
+		}
+		if offset != len(image) {
+			t.Fatalf("%s scanned %x bytes, want %x", image.Mapper(), offset, len(image))
+		}
+		for _, bank := range []byte{0x7e, 0x7f} {
+			if _, ok := image.Window(bank); ok {
+				t.Fatalf("WRAM bank %02X was scanned", bank)
+			}
+		}
+	}
+	partial := hiROMFixture()[:0x18000]
+	w, ok := partial.Window(0xc1)
+	if !ok || !w.Contains(0x7fff) || w.Contains(0x8000) {
+		t.Fatal("partial bank bounds")
+	}
+	if _, ok := partial.Window(0x01); ok {
+		t.Fatal("upper half of partial bank should be absent")
+	}
+}
