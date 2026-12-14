@@ -44,4 +44,17 @@ static inline uint64_t sr_apu_port_deadline(uint64_t sample, uint64_t clock,
     return floor < ceiling ? floor : ceiling;
 }
 
+/* A live acknowledgement may require a cross-processor fence. If both
+ * answers schedule the same sample, keep queuing writes in order without
+ * waiting for the remote processor. This never acknowledges a port. */
+static inline uint64_t sr_apu_port_deadline_with_ack(
+        uint64_t sample, uint64_t clock, uint64_t previous, bool hold,
+        uint32_t dwell, uint32_t lead, uint8_t port,
+        bool (*acknowledged)(uint8_t)) {
+    const uint64_t target = sr_apu_port_deadline(sample, clock, previous, hold, dwell, lead);
+    const uint64_t immediate = clock > sample ? clock : sample;
+    if (target != immediate && acknowledged && acknowledged(port)) return immediate;
+    return target;
+}
+
 #endif

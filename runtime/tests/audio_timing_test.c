@@ -1,3 +1,4 @@
+#include "snesrecomp/apu_packets.h"
 #include "snesrecomp/game/bootstrap.h"
 #include "snesrecomp/game/generated_support.h"
 #include "snesrecomp/game/runtime.h"
@@ -33,6 +34,41 @@ void RtlApuUnlock(void) {
     }
 }
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "audio timing %d: %s\n", __LINE__, #x); ++failures; } } while (0)
+
+static bool consumed;
+static unsigned queries;
+static bool acknowledged(uint8_t port) {
+    CHECK(port == 2);
+    ++queries;
+    return consumed;
+}
+
+static void remote_port_deadlines(void) {
+    /* Compare with the eager handshake on either side of both clock
+     * boundaries, including equal deadlines and a capped minimum dwell. */
+    const uint64_t sample = (UINT64_C(1) << 32) + 256;
+    const int offsets[] = {-129, -128, -127, -1, 0, 1, 127, 128, 129};
+    for (unsigned c = 0; c < sizeof offsets / sizeof *offsets; ++c) {
+        const uint64_t clock = sample + offsets[c];
+        for (unsigned p = 0; p < sizeof offsets / sizeof *offsets; ++p) {
+            const uint64_t previous = sample + offsets[p];
+            for (unsigned i = 0; i < 16; ++i) {
+                const bool hold = (i & 1) != 0;
+                const unsigned lead = i & 2 ? 128 : 256;
+                consumed = (i & 4) != 0;
+                const bool live = (i & 8) != 0;
+                const uint64_t expected = sr_apu_port_deadline(
+                    sample, clock, previous, hold && !(live && consumed), 128, lead);
+                const uint64_t delayed = sr_apu_port_deadline(
+                    sample, clock, previous, hold, 128, lead);
+                queries = 0;
+                CHECK(sr_apu_port_deadline_with_ack(sample, clock, previous, hold,
+                      128, lead, 2, live ? acknowledged : NULL) == expected);
+                CHECK(queries == (live && delayed != (clock > sample ? clock : sample)));
+            }
+        }
+    }
+}
 
 static void cadence(unsigned refresh, unsigned output_rate) {
     apu_reset(g_snes->apu);
@@ -153,6 +189,7 @@ int main(void) {
     uint8_t *wram = calloc(1, 0x20000);
     g_snes = snes_init(wram);
     if (!g_snes) return 1;
+    remote_port_deadlines();
     continuation();
     exact_callback_demand();
     synchronous_transfer();

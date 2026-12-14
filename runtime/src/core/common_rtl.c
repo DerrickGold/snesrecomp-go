@@ -1100,14 +1100,14 @@ void RtlApuWrite(uint16 address, uint8 value) {
 
     apu = g_snes->apu;
     produced = apu->sampleClock;
-    bool hold = !handshaked && apu->portLastValid[port] && value != apu->portLastVal[port];
+    const bool hold = !handshaked && apu->portLastValid[port] && value != apu->portLastVal[port];
+    bool (*acknowledged)(uint8_t) = NULL;
 #if defined(SNESRECOMP_PLATFORM_HOOKS)
-    if (hold && g_sr_apu_backend && g_sr_apu_backend->port_acknowledged &&
-        g_sr_apu_backend->port_acknowledged((uint8_t)port))
-        hold = false;
+    if (g_sr_apu_backend) acknowledged = g_sr_apu_backend->port_acknowledged;
 #endif
-    target = sr_apu_port_deadline(produced, apu->portClock, apu->portLastTarget[port],
-                                  hold, APU_PORT_MIN_DWELL, 8u * RTL_APU_TICK_MAX_FRAMES);
+    target = sr_apu_port_deadline_with_ack(
+        produced, apu->portClock, apu->portLastTarget[port], hold,
+        APU_PORT_MIN_DWELL, 8u * RTL_APU_TICK_MAX_FRAMES, (uint8_t)port, acknowledged);
     remember_apu_port_write(apu, port, value, target);
     if (RtlApuProfileIsEnabled()) {
         uint64_t latency = target > produced ? target - produced : 0u;
