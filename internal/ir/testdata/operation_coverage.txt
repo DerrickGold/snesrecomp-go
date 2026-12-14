@@ -1,4 +1,4 @@
-# 3132 forms, 37 operation types, 98 functions with explicit IR type checks
+# 3132 forms, 37 operation types, 110 functions with explicit IR type checks
 # See docs/IR_OPERATION_AUDIT.md for the probes, operands and limitations.
 # All (+), some (~), or no (-) sampled instruction forms containing the operation.
 Operation                 Forms  EPHTDWCLSQABFXMNGR
@@ -414,6 +414,8 @@ emitter/function.go EmitFunction = Break Call CondBranch Goto IndirectGoto PushR
 emitter/native_region.go regionTemplate = Alu BitTest ConstI IncReg Read ReadReg SetFlag SetNZ Shift ShiftRun Transfer Write WriteReg
 emitter/packed_flow.go exactTransferLines = CondBranch
 emitter/region_inventory.go inventoryRegions = BlockMove
+emitter/register_program.go nextRegisterProgram = ConstI Read ReadReg
+emitter/video.go nextPPUWrites = Read
 emitter/wram_region.go planCheckedRegions = CondBranch
 ir/block_entries.go entryTransparent = ExchangeAccumulatorBytes Nop Read RepFlags SepFlags Write
 ir/call_loops.go terminatedCopy = Alu CondBranch ConstI IncReg Read ReadReg Return SetNZ Write WriteReg
@@ -438,6 +440,11 @@ ir/dsp1_projection.go GuardedProjection = Read Write
 ir/dsp1_projection.go ProjectionPayloadSafe = Alu BitTest ConstI IncReg Nop Read ReadReg RepFlags SepFlags SetFlag SetNZ Shift Write WriteReg
 ir/effects.go LocalRegisterEffect = Alu IncReg Shift ShiftRun Transfer
 ir/effects.go OperationEffects = BitClearMem BitSetMem BlockMove ConstI IncMem Nop Pull PullReg Push PushEffectiveAddress PushReg Read ReadParameter ReadReg SetNZ Write WriteReg
+ir/interrupt.go InterruptCall = Call
+ir/interrupt.go interruptReturn = Return
+ir/interrupt.go interruptSaves = RepFlags SepFlags
+ir/interrupt.go interruptStack = PullReg PushReg
+ir/interrupt_routes.go InterruptTransfers = Call IndirectGoto
 ir/leaf_graph.go summarizeGraph = CondBranch Goto Return
 ir/leaf_summary.go SummarizeLeaf = Return
 ir/native_region.go collapseRegionState = Alu BitTest ConstI IncReg Nop Read ReadParameter ReadReg SetFlag SetNZ Shift ShiftRun Transfer Write WriteReg
@@ -456,6 +463,8 @@ ir/regions.go regionFingerprint = Return
 ir/register_fusion.go accumulatorShift = ReadReg Shift WriteReg
 ir/register_fusion.go asShiftRun = ShiftRun
 ir/register_fusion.go composeRegisters = IncReg
+ir/register_program.go programStore = ConstI Read ReadReg SetNZ Write WriteReg
+ir/register_proof.go RegisterCandidate = Write
 ir/scalar_effects.go scalarEffects = Alu BitTest ConstI IncMem IncReg Read ReadParameter ReadReg SetFlag SetNZ Shift ShiftRun Transfer Write WriteReg
 ir/semantic.go FuseSemantic = ConstI Read SetNZ WriteReg
 ir/semantic.go immediateLogic = Alu ConstI ReadReg WriteReg
@@ -472,6 +481,9 @@ ir/state_liveness.go stateTransfer = CondBranch
 ir/state_region.go DeferredStack = IncMem Read Write
 ir/template.go bindTemplate = Alu BitTest ConstI IncReg Nop Read ReadReg SetFlag SetNZ Shift ShiftRun Transfer Write WriteReg
 ir/template.go canonicalFrom = Alu BitTest ConstI DSP1Projection DSP1ProjectionRead Pull Push Read ReadParameter ReadReg SetNZ Shift Write WriteReg
+ir/video.go BeamPoll = Alu BitTest CondBranch ConstI Read SetNZ WriteReg
+ir/video.go byteLoad = Read SetNZ WriteReg
+ir/video.go ppuStore = ConstI ReadReg Write
 ir/waits.go ClassifyWait = CondBranch Goto Nop Stop
 ir/waits.go countdownBody = IncReg Nop
 ir/waits.go pollBody = Alu BitTest ConstI Nop Read ReadReg SetNZ WriteReg

@@ -103,6 +103,7 @@ void snes_write(Snes *snes, uint32_t address, uint8_t value);
 uint8_t snes_readReg(Snes *snes, uint16_t address);
 uint8_t snes_readReg_at(Snes *snes, uint16_t address, uint32_t read_site_pc24);
 void snes_writeReg(Snes *snes, uint16_t address, uint8_t value);
+unsigned snes_skipSameStatusReads(Snes *snes);
 void snes_setBeamPosition(Snes *snes, uint16_t h_master_cycles,
                           uint16_t v_line);
 void snes_beginVblank(Snes *snes);

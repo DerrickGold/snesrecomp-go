@@ -2,6 +2,7 @@
 package regen
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -88,12 +89,14 @@ type Options struct {
 	// ExperimentalThreadedTargets roots routines passed in a register to a
 	// call-through helper and handler addresses in threaded-interpreter scripts.
 	ExperimentalThreadedTargets bool
+	ExperimentalThreadedLinks   bool
 	ExperimentalParkedWaits     bool
 	ExperimentalInternalTails   bool
 	compactShipping             bool
 	ObservedDispatchCensus      []string
 	ROMReadHints                string
 	ROMReadHintsOnly            bool
+	OptimizationReport          string
 	RegionReport                string
 	RegionRoots                 []RegionRoot
 	RegionSelectors             []uint32
@@ -145,12 +148,17 @@ type bankState struct {
 }
 
 type repository struct {
+	reportOptimizations         bool
+	interruptPrograms           map[uint32]bool
+	interruptChildren           map[uint32]bool
 	semanticLibrary             map[string]bool
 	chainOwners                 map[codegen.Variant]codegen.Variant
 	image                       rom.Image
 	readHints                   *ROMReadHints
 	experimentalStoredTargets   bool
 	experimentalThreadedTargets bool
+	collectThreaded             bool
+	threadedPlans               map[ir.HandlerKey]*ir.ThreadedPlan
 	parkClosedWaits             bool
 	allowDecodeBudgetStubs      bool
 	banks                       []*bankState
@@ -403,6 +411,9 @@ func Run(options Options) (Report, error) {
 			options.ExperimentalWholeRuns = p.NativeUnits
 		}
 	}
+	if options.OptimizationReport != "" && (!options.CompactCode || !options.compactShipping || options.OnlyBanks != nil) {
+		return Report{}, fmt.Errorf("--optimization-report requires compact shipping and full regeneration")
+	}
 	semantic, semanticErr := codegen.ParseSemanticOptions(options.ExperimentalSemanticIR)
 	if semanticErr != nil {
 		return Report{}, semanticErr
@@ -445,6 +456,9 @@ func Run(options Options) (Report, error) {
 	}
 	if semantic.Calls && !options.ExperimentalDirectRoutes {
 		return Report{}, fmt.Errorf("--experimental-semantic-ir=calls requires --experimental-direct-routes")
+	}
+	if options.ExperimentalThreadedLinks && (!options.ExperimentalThreadedTargets || !options.compactShipping || !options.CompactCode || options.OnlyBanks != nil) {
+		return Report{}, fmt.Errorf("--experimental-threaded-continuations requires --experimental-threaded-targets, full regeneration and compact shipping")
 	}
 	if options.ExperimentalDirectRoutes && (!options.CompactCode || !options.compactShipping) {
 		return Report{}, fmt.Errorf("--experimental-direct-routes requires --compact-code and compact shipping")
@@ -513,6 +527,7 @@ func Run(options Options) (Report, error) {
 	repo.packedPlacement = placement
 	repo.packedLineBytes = options.ExperimentalPackedLineBytes
 	repo.semantic = semantic
+	repo.reportOptimizations = options.OptimizationReport != ""
 	repo.packedTickets = options.ExperimentalPackedTickets
 	repo.packedNarrow = options.ExperimentalPackedNarrow
 	repo.packedFamilies = options.ExperimentalPackedFamilies
@@ -552,6 +567,7 @@ func Run(options Options) (Report, error) {
 	}
 	repo.experimentalStoredTargets = options.ExperimentalStoredTargets
 	repo.experimentalThreadedTargets = options.ExperimentalThreadedTargets
+	repo.collectThreaded = options.ExperimentalThreadedLinks
 	repo.parkClosedWaits = options.ExperimentalParkedWaits
 	repo.allowDecodeBudgetStubs = options.ExperimentalStoredTargets && options.AllowStubs
 	report := Report{Banks: len(repo.banks)}
@@ -660,6 +676,11 @@ func Run(options Options) (Report, error) {
 		}
 	}
 	if repo.compactCatalog != nil {
+		if repo.collectThreaded {
+			links := repo.planThreaded(results, options.Jobs)
+			repo.collectThreaded = false
+			logf("threaded continuations: %d ROM links, %d selected handlers", links, len(repo.threadedPlans))
+		}
 		repo.compactMacroSelection = repo.compactCatalog.RepeatedMacros()
 		if repo.semantic.Summaries {
 			// Build the immutable callee index only after width pruning converges.
@@ -703,7 +724,35 @@ func Run(options Options) (Report, error) {
 		if repo.semantic.Chains {
 			repo.chainOwners = repo.compactCatalog.PrivateOwners()
 		}
-		if len(repo.compactMacroSelection) > 0 || repo.semantic.Summaries || repo.semantic.Library || repo.semantic.Boundaries || repo.semantic.Chains {
+		if repo.semantic.NeedsInterruptFlow() {
+			if repo.semantic.ProgramsRegisters() {
+				// This graph only selects local guarded register operations. Do
+				// not broaden the separate one-level interrupt-call frontier.
+				edges := make(map[uint32][]uint32)
+				for _, bank := range repo.banks {
+					r := results[bank.ID]
+					for i, entry := range bank.Config.Entries {
+						if i >= len(r) || r[i] == nil {
+							continue
+						}
+						pc := decoder.Address24(bank.ID, entry.Start)
+						for _, callee := range r[i].InterruptCallees {
+							owner := decoder.Address24(canonicalBank(repo.byBank, byte(callee>>16)), uint16(callee))
+							edges[pc] = append(edges[pc], owner)
+						}
+					}
+				}
+				repo.interruptPrograms = ir.InterruptClosure(repo.compactCatalog.InterruptRoots, edges)
+			}
+			// Snapshot only after pruning. No worker can see a half-grown call
+			// graph or promote its own descendants in traversal order.
+			repo.interruptChildren = make(map[uint32]bool)
+			for pc := range repo.compactCatalog.InterruptTargets() {
+				owner := decoder.Address24(canonicalBank(repo.byBank, byte(pc>>16)), uint16(pc))
+				repo.interruptChildren[owner] = true
+			}
+		}
+		if repo.semantic.NeedsInterruptFlow() || len(repo.threadedPlans) > 0 || len(repo.compactMacroSelection) > 0 || repo.semantic.Summaries || repo.semantic.Library || repo.semantic.Boundaries || repo.semantic.Chains {
 			logf("compact code: selected %d macros with recurring guest sites", len(repo.compactMacroSelection))
 			// This uses the final variant registry. A macro replaces only
 			// straight-line effects, so it cannot change dispatch demands.
@@ -720,6 +769,17 @@ func Run(options Options) (Report, error) {
 			return report, err
 		}
 		logf("experimental internal tails: exposed %d exact decoded jump-entry variant(s); no new decoded roots or closed edge claims", report.InternalTailEntries)
+	}
+	if len(repo.threadedPlans) > 0 {
+		for _, bank := range repo.banks {
+			groups, guards, err := emitter.JoinThreadedBodies(results[bank.ID])
+			if err != nil {
+				return report, err
+			}
+			if groups > 0 {
+				logf("threaded continuations: bank $%02X, %d groups, %d guarded edges", bank.ID, groups, guards)
+			}
+		}
 	}
 	report.FinalEntries, report.Functions = 0, 0
 	for _, bank := range repo.banks {
@@ -775,6 +835,15 @@ func Run(options Options) (Report, error) {
 		return report, err
 	}
 	report.Files, report.ChangedFiles = files, changed
+	if options.OptimizationReport != "" {
+		data, e := json.Marshal(repo.compactCatalog.OptimizationReport(report.SemanticSourceSHA256, options.ExperimentalSemanticIR))
+		if e != nil {
+			return report, e
+		}
+		if _, e = writeIfChanged(options.OptimizationReport, string(data)+"\n"); e != nil {
+			return report, e
+		}
+	}
 	report.SharedIRRoutineBodies = repo.sharedIRRoutineStats.Bodies
 	report.SharedIRRoutineEntries = repo.sharedIRRoutineStats.Entries
 	report.SharedIntersections = repo.sharedIntersectionStats
@@ -1665,6 +1734,24 @@ func (repo *repository) emitFunctions(jobs int, only map[byte]struct{}) (map[byt
 		repo.compactCatalog.Placement = repo.packedPlacement
 		repo.compactCatalog.PackedLineBytes = repo.packedLineBytes
 		repo.compactCatalog.Semantic = repo.semantic
+		if repo.reportOptimizations {
+			repo.compactCatalog.Effectiveness = &codegen.Effectiveness{}
+		}
+		if repo.semantic.InterruptFrames || repo.semantic.InterruptDispatch || repo.semantic.NeedsInterruptFlow() {
+			repo.compactCatalog.InterruptChildren = repo.interruptChildren
+			repo.compactCatalog.InterruptPrograms = repo.interruptPrograms
+			// Resolve a vector through the same bank ownership used for code
+			// demand. This moves only the analysis hint. PHK still uses live PB.
+			roots := emitter.InterruptRoots(repo.image)
+			for pc, kind := range roots {
+				bank := canonicalBank(repo.byBank, byte(pc>>16))
+				owner := decoder.Address24(bank, uint16(pc))
+				if _, exists := roots[owner]; !exists {
+					roots[owner] = kind
+				}
+			}
+			repo.compactCatalog.InterruptRoots = roots
+		}
 		repo.compactCatalog.SemanticLibrary = repo.semanticLibrary
 		repo.compactCatalog.ChainOwners = repo.chainOwners
 		repo.compactCatalog.LeafEffects = repo.leafEffects
@@ -1809,6 +1896,7 @@ func (repo *repository) functionOptions(bank *bankState, entry config.Entry) emi
 		exit = &copy
 	}
 	return emitter.FunctionOptions{
+		CollectThreaded: repo.collectThreaded, Threaded: repo.threadedPlans[ir.HandlerKey(entryVariant(bank.ID, entry))],
 		Name: entry.Name, End: entry.End, EntrySOffset: entry.EntrySOffset,
 		Decode: repo.decodeOptions(bank, entry), Codegen: context,
 		RdnmiReadSites:       repo.rdnmiReadSites,

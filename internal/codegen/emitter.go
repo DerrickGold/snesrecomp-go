@@ -10,6 +10,7 @@ import (
 // Context owns all state that was module-global in Python codegen.py. Keeping
 // it per emit job makes concurrent function emission race-free.
 type Context struct {
+	InterruptRoutes       ir.InterruptRoutes // local to this function, never the previous job
 	ROMSize               int
 	ROMMapper             rom.Mapper
 	Names                 map[uint32]string

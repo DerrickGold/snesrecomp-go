@@ -414,9 +414,16 @@ func emitSharedIndexedDispatch(context *codegen.Context, instruction *cpu65816.I
 		return nil
 	}
 	context.SharedDispatchSites++
+	dispatch := fmt.Sprintf("  int _dispatch_result = sr_compact_dispatch_indexed(cpu, &%s, %s);", table, tailContext)
+	if base, ok := context.InterruptRoutes.Phases[site.SourcePC]; ok && instruction.Opcode == 0xfc &&
+		site.Frame == codegen.CompactDispatchJSR && site.Divisor == 2 && !site.UseY &&
+		instruction.DispatchIndexReg == "X" && uint32(base) == instruction.Operand && instruction.DispatchSEP == 0 {
+		context.Compact.NoteSemantic("IRQ_PHASE", site.SourcePC)
+		dispatch = fmt.Sprintf("  int _dispatch_result = sr_compact_irq_phase(cpu, &%s);", table)
+	}
 	lines := []string{
 		"{ /* shared resolved indexed dispatch */",
-		fmt.Sprintf("  int _dispatch_result = sr_compact_dispatch_indexed(cpu, &%s, %s);", table, tailContext),
+		dispatch,
 		// Every result that leaves this function retires its activation: a
 		// parked wait or owned unwind, and equally a skip or tail call the
 		// callee passed up. The block pass only pops before a bare return.

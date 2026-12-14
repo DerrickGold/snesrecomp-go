@@ -38,6 +38,7 @@ const (
 )
 
 type scriptExit struct {
+	site    uint32
 	call    bool
 	offset  uint16
 	pointer *indexNode
@@ -116,6 +117,7 @@ type selectedRecord struct {
 }
 
 type scriptWalker struct {
+	links    map[ScriptLink]struct{}
 	image    rom.Image
 	regions  []DataRegion
 	handlers map[threadedProbe]*scriptHandler
@@ -179,7 +181,9 @@ func (w *scriptWalker) handler(bank byte, address uint16, m, x uint8) *scriptHan
 	if err != nil || len(g.Instructions) == 0 {
 		return nil
 	}
-	h := summariseDispatches(g, newIndexTracer(g, w.calls), true)
+	tracer := newIndexTracer(g, w.calls)
+	tracer.guardedStack = w.links != nil
+	h := summariseDispatches(g, tracer, true)
 	w.handlers[pc] = h
 	return h
 }
@@ -209,7 +213,7 @@ func summariseDispatches(g *Graph, tracer *indexTracer, strict bool) *scriptHand
 					h.stores = append(h.stores, store)
 				}
 				h.exits = append(h.exits, scriptExit{
-					call: i.Opcode == 0xfc, offset: uint16(i.Operand), pointer: pointer, m: key.M, x: key.X,
+					site: key.PC, call: i.Opcode == 0xfc, offset: uint16(i.Operand), pointer: pointer, m: key.M, x: key.X,
 					// TYX / JMP ($0000,X): the routine is entered with both.
 					y: tracer.before(key, "Y", indexTraceStepLimit) == pointer,
 				})
@@ -635,10 +639,15 @@ func (e *evaluation) compute(n *indexNode) scriptValue {
 // inventory short of what the trace could reach. scripts is the script scan of
 // the same graphs; cache may be nil.
 func IndexedDispatchWalkTargets(image rom.Image, graphs []*Graph, regions []DataRegion, scripts *ThreadedScripts, jobs int, cache *DiscoveryCache) (targets []uint32, limits []string) {
+	return indexedDispatchWalk(image, graphs, regions, scripts, jobs, cache, nil)
+}
+
+func indexedDispatchWalk(image rom.Image, graphs []*Graph, regions []DataRegion, scripts *ThreadedScripts, jobs int, cache *DiscoveryCache, links map[ScriptLink]struct{}) (targets []uint32, limits []string) {
 	if cache == nil {
 		cache = NewDiscoveryCache()
 	}
 	w := newScriptWalker(image, regions, cache)
+	w.links = links
 	graphs = sortedGraphs(graphs)
 	scripted, starts := scripts.Targets, scripts.starts
 	stepped, evaluated := false, false
@@ -831,7 +840,7 @@ func IndexedDispatchWalkTargets(image rom.Image, graphs []*Graph, regions []Data
 	}
 	var queue []position
 	// follow queues the positions a dispatch leads to.
-	follow := func(bank byte, exit scriptExit, m, x uint8, registers map[string][]uint16, env *walkEnv, sent map[uint32]bool) {
+	follow := func(source Variant, positionX uint16, bank byte, exit scriptExit, m, x uint8, registers map[string][]uint16, env *walkEnv, sent map[uint32]bool) {
 		value := w.eval(exit.pointer, bank, registers, env)
 		if !value.known {
 			return
@@ -841,6 +850,10 @@ func IndexedDispatchWalkTargets(image rom.Image, graphs []*Graph, regions []Data
 				target, ok := w.word(bank, uint32(pointer)+uint32(exit.offset))
 				if !ok || target < 0x8000 {
 					break // the end of a list
+				}
+				if links != nil && source.Address != 0 && !exit.call && w.code(bank, target) {
+					links[ScriptLink{Handler: source, Position: positionX, Next: pointer,
+						Site: Variant{exit.site, exit.m, exit.x}, Target: Variant{Address24(bank, target), exit.m, exit.x}}] = struct{}{}
 				}
 				if exit.pointer.op == indexRAM && w.selected[selectedRecord{bank, exit.pointer.value, pointer}] {
 					pc := Address24(bank, target)
@@ -945,7 +958,11 @@ func IndexedDispatchWalkTargets(image rom.Image, graphs []*Graph, regions []Data
 				}
 				jump(p.bank, h.jumps, env)
 				for _, exit := range h.exits {
-					follow(p.bank, exit, p.m, p.x, registers, env, nil)
+					m, x := p.m, p.x
+					if links != nil {
+						m, x = exit.m, exit.x
+					}
+					follow(Variant{routine, p.m, p.x}, p.pointer, p.bank, exit, m, x, registers, env, nil)
 				}
 			} else {
 				// A function whose variables or fields gained a value.
@@ -960,7 +977,7 @@ func IndexedDispatchWalkTargets(image rom.Image, graphs []*Graph, regions []Data
 				}
 				jump(f.bank, f.h.jumps, env)
 				for _, exit := range f.h.exits {
-					follow(f.bank, exit, exit.m, exit.x, registers, env, f.sent)
+					follow(Variant{}, 0, f.bank, exit, exit.m, exit.x, registers, env, f.sent)
 				}
 				for _, arg := range f.args {
 					callees := receivers[arg.target]

@@ -3,8 +3,15 @@
 
 #include "snesrecomp/game/cpu.h"
 
-/* Opaque, transient execution tracking; not part of a saved machine state. */
+/* Transient execution tracking; not part of a saved machine state. */
 typedef struct PairedTailDriver PairedTailDriver;
+struct PairedTailDriver {
+    PairedTailDriver *previous;
+    CpuState *cpu;
+    uint16 entry_stack;
+    uint8 hrv;
+    int activation_depth;
+};
 /* Captured ownership and live transport are independent. This value is
  * transient, borrowed execution state; it is never part of a CPU save. */
 typedef RecompReturn (*SrNativeContinuationLeaf)(CpuState *cpu);

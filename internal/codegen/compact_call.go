@@ -114,6 +114,13 @@ func (context *Context) compactCall(op ir.Call, address uint32, baseName string)
 		call := fmt.Sprintf("sr_compact_call(cpu, _entry_s, NULL, &%s)", symbol)
 		if fast != "" {
 			call = fmt.Sprintf("%s(cpu, _entry_s, &%s)", fast, symbol)
+		} else if target, ok := context.InterruptRoutes.Direct[*op.SourcePC]; ok && target == address {
+			kind := "jsr"
+			if op.Long {
+				kind = "jsl"
+			}
+			context.Compact.NoteSemantic("IRQ_"+strings.ToUpper(kind), *op.SourcePC)
+			call = fmt.Sprintf("sr_compact_irq_%s(cpu, _entry_s, &%s)", kind, symbol)
 		}
 		exit := "  if (_k >= 0) { RecompStackPop(); return (RecompReturn)_k; }"
 		if context.Compact.Semantic.SharedCalls && context.Compact.DirectRoutes {

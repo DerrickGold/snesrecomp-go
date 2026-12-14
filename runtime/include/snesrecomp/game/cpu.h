@@ -696,6 +696,10 @@ int sr_call_row(CpuState *cpu, uint16 entry_stack, const char *caller,
 
 extern const DispatchEntry g_dispatch_table[];
 extern const unsigned g_dispatch_table_count;
+/* Generated interrupt vectors may name a registry row. The runtime still
+ * validates the exact target, live slot, pending context and observers. */
+RecompReturn sr_dispatch_vector_row(CpuState *cpu, uint32 vector,
+                                    uint16 stack, uint32 source, unsigned row);
 RecompReturn cpu_dispatch_pc(CpuState *cpu, uint32 pc24,
                              uint16 miss_restore_stack);
 RecompReturn cpu_dispatch_pc_from(CpuState *cpu, uint32 pc24,
@@ -716,6 +720,9 @@ RecompReturn sr_indirect_tail_transfer(CpuState *cpu, uint32 entry,
  * Otherwise the activation is already popped and the caller must return the result. */
 #if SNESRECOMP_COMPACT_SHIPPING
 int sr_call_indexed(CpuState *cpu, uint16 entry_stack, uint32 site, uint16 base);
+/* After a live address match, check ownership and M/X (target bits 24/25)
+ * before entering a sibling label. A miss has no side effects. */
+int sr_try_threaded_jump(CpuState *cpu, uint32 entry, uint32 target_mx, uint32 site);
 #endif
 RecompReturn cpu_dispatch_paired_tail_from(CpuState *cpu, uint32 pc24,
         uint16 entry_stack, uint8 hrv, uint32 source_pc24);
@@ -805,6 +812,32 @@ RecompReturn cpu_finish_hle_return(CpuState *cpu, RecompReturn result,
  * Protects return scopes and flat-tail ownership across WatchdogFrameStart;
  * games without stack-preserving schedulers need not call this helper. */
 void cpu_yield_execution(void (*yield_to_host)(void *), void *context);
+
+/* Taken self-edge of an idempotent byte poll of HVBJOY. */
+void cpu_poll_beam(CpuState *cpu);
+
+/* Generated interrupt helpers check their entire stack range separately. */
+bool sr_interrupt_stack_ready(const CpuState *cpu);
+
+/* Generated, prevalidated register sequences only. Count original bus
+ * accesses, including word writes as one access each. A rejected guard
+ * has no effects. Transfer-start registers always use the normal bus. */
+bool sr_begin_irq_writes(const CpuState *cpu, unsigned accesses, bool dma, bool ppu);
+void sr_irq_write8(uint16 reg, uint8 value);
+void sr_irq_write16(uint16 reg, uint16 value);
+
+/* One byte write to $2100 + port. Zero stores leave A and flags intact. */
+typedef struct SrPpuWrite {
+    uint16 offset;
+    uint8 port;
+    uint8 zero;
+} SrPpuWrite;
+/* Only generated immutable tables after a complete source range proof
+ * and a successful sr_begin_irq_writes. That guard owns the clock charge. */
+void sr_apply_proven_ppu_writes(CpuState *cpu, unsigned base, const SrPpuWrite *writes,
+                                unsigned count);
+bool sr_try_ppu_writes(CpuState *cpu, unsigned base, const SrPpuWrite *writes,
+                       unsigned count);
 
 void cpu_poll_wait(CpuState *cpu, uint32 resume_pc24,
                    uint32 read_address24, uint32 read_width_bytes);

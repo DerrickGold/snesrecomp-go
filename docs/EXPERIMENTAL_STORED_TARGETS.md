@@ -140,3 +140,38 @@ use redistributable synthetic ROMs for isolated instruction/stack contracts.
 See [project integration](PROJECT_INTEGRATION.md) for frame scheduling and the
 game/runner boundary. Measure performance after generation and compilation have
 finished, with warm-up and repeated comparisons under the same workload.
+
+## Threaded continuations
+
+Some programs advance X through a ROM list of handler addresses. Each handler
+ends with an indexed indirect jump to the next operation. To try joining
+these handlers, use a full regeneration with the `shipping` compact profile
+and the following switches together.
+
+```sh
+--compact-code --experimental-threaded-targets --experimental-threaded-continuations
+```
+
+Build the runtime and generated code with `SNESRECOMP_COMPACT_SHIPPING=1`
+and `SNESRECOMP_MINIMAL_ACTIVATION_STACK=1`. Turn off tracing and recording.
+The ordinary dispatch path remains available for observers, unpaired jumps,
+a changed stack, mismatched widths and unknown targets.
+
+The additional walk runs after variant pruning. It records the source handler,
+list position, jump site, next index and destination, including the decoded
+register widths. A register saved around a branch can suggest a link when
+every incoming path reaches the same matching push. The prediction never
+replaces stack operations or a memory read. Stores may change the saved word.
+
+Only existing generated entries can join. The planner prefers repeated
+next-word links and bounds group size and guard count. A group shares one
+generated function with distinct labels for its handlers. It retains packed
+runs and native blocks. Each jump reads the live pointer once. A matching
+bank, address, register widths and paired return owner allow a direct branch.
+A miss dispatches the already-read target without replaying any work.
+
+The generator reports the number of ROM links, grouped handlers and guarded
+edges. These are static counts. Compare runtime and linked size with the same
+input, build settings and HLE declarations on both sides. A game replacement
+can bypass the very handlers being measured. Keep the original dispatch
+inventory and test unexpected list entries as well as common ones.

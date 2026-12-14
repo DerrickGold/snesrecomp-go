@@ -160,6 +160,11 @@
 #ifndef SNESRECOMP_BATCH_APU_POLLS
 #define SNESRECOMP_BATCH_APU_POLLS 1
 #endif
+/* Only an external backend which queues elapsed cycles for a separate
+ * consumer and has no synchronous port policy may opt into this. */
+#ifndef SNESRECOMP_COALESCE_EXTERNAL_APU
+#define SNESRECOMP_COALESCE_EXTERNAL_APU 0
+#endif
 #ifndef SNESRECOMP_LOCAL_DSP
 #define SNESRECOMP_LOCAL_DSP 1
 #endif

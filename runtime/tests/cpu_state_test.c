@@ -30,6 +30,9 @@ uint32_t g_tailcall_pc24;
 uint16_t g_tailcall_miss_s;
 uint32_t g_tailcall_src24;
 PairedTailDriver *g_sr_paired_tail_owner;
+/* Every shipping dispatcher checks pending continuation transport,
+ * including the paged bus fixture without the minimal stack. */
+bool g_tailcall_context_valid;
 static uint16 last_register;
 static uint16 last_register_value;
 static unsigned handler_calls;
@@ -113,6 +116,12 @@ static RecompReturn variant_handler(CpuState *cpu, uint8 variant) {
     return RECOMP_RETURN_SKIP_1;
 }
 
+#if SNESRECOMP_COMPACT_SHIPPING && SNESRECOMP_MINIMAL_ACTIVATION_STACK
+PairedTailDriver *g_sr_paired_tail_driver;
+int g_hle_tail_request_depth;
+static RecompReturn threaded_handler(CpuState *cpu);
+#endif
+
 static RecompReturn handler_m0x0(CpuState *cpu) {
     return variant_handler(cpu, 0u);
 }
@@ -175,6 +184,9 @@ const DispatchEntry g_dispatch_table[] = {
     {0x028000u, {tail_handler, NULL, NULL, tail_handler}},
     {0x038000u, {recursion_handler, recursion_handler, recursion_handler, recursion_handler}},
     {0x048000u, {recursion_handler, recursion_handler, recursion_handler, recursion_handler}},
+#if SNESRECOMP_COMPACT_SHIPPING && SNESRECOMP_MINIMAL_ACTIVATION_STACK
+    {0x058000u, {threaded_handler, NULL, NULL, NULL}},
+#endif
 };
 const unsigned g_dispatch_table_count =
     sizeof(g_dispatch_table) / sizeof(g_dispatch_table[0]);
@@ -220,6 +232,53 @@ static void check(int condition, const char *message) {
         ++failures;
     }
 }
+
+#if SNESRECOMP_COMPACT_SHIPPING && SNESRECOMP_MINIMAL_ACTIVATION_STACK
+static RecompReturn threaded_handler(CpuState *cpu) {
+    const uint32 entry = 0x10000u | cpu->S;
+    const uint32 target = 0x058010u;
+    const uint32 site = 0x058002u;
+    PairedTailDriver owner = {NULL, cpu, cpu->S, 1, 0};
+    g_recomp_stack_top = 1;
+    g_tailcall_pc24 = 0x123456u;
+    check(!sr_try_threaded_jump(cpu, entry, target, site), "no paired driver");
+    g_sr_paired_tail_driver = &owner;
+    check(!sr_try_threaded_jump(cpu, cpu->S, target, site), "unowned return");
+    check(!sr_try_threaded_jump(cpu, entry, target | (1u << 24), site) &&
+          !sr_try_threaded_jump(cpu, entry, target | (1u << 25), site), "width mismatch");
+    cpu->S += 2;
+    check(!sr_try_threaded_jump(cpu, entry, target, site), "popped return");
+    cpu->S -= 2;
+    ++owner.activation_depth;
+    check(!sr_try_threaded_jump(cpu, entry, target, site), "different activation");
+    --owner.activation_depth;
+    g_tailcall_context_valid = true;
+    check(!sr_try_threaded_jump(cpu, entry, target, site) && g_tailcall_context_valid,
+          "pending transfer preserved");
+    g_tailcall_context_valid = false;
+    g_sr_paired_tail_owner = &owner;
+    check(!sr_try_threaded_jump(cpu, entry, target, site), "adoption in progress");
+    g_sr_paired_tail_owner = NULL;
+    g_sr_runner_event_mask = SR_EVENT_MASK_DYNAMIC_DISPATCH;
+    check(!sr_try_threaded_jump(cpu, entry, target, site), "dispatch observer active");
+    g_sr_runner_event_mask = 0;
+    check(g_tailcall_pc24 == 0x123456u && !cpu->host_return_valid, "no mutation on guard miss");
+    check(sr_try_threaded_jump(cpu, entry, target, site) &&
+          g_recomp_stack_top == 1 && cpu->host_return_valid && cpu->PB == 5 &&
+          g_tailcall_pc24 == target && g_tailcall_src24 == site &&
+          g_tailcall_miss_s == cpu->S, "reuse same activation and update dispatch state");
+    g_sr_paired_tail_driver = NULL;
+    g_recomp_stack_top = 0;
+    return RECOMP_RETURN_SKIP_1;
+}
+
+static void test_threaded_jump(void) {
+    CpuState cpu = {0};
+    cpu.S = 0x1f0u;
+    check(cpu_dispatch_pc(&cpu, 0x058000u, cpu.S) == RECOMP_RETURN_SKIP_1,
+          "threaded handler returned through the original driver");
+}
+#endif
 
 static void test_registers(void) {
     CpuState cpu;
@@ -354,6 +413,37 @@ static void test_stack_and_dispatch(void) {
                                g_tailcall_src24) == RECOMP_RETURN_SKIP_1 &&
               handler_calls == 5u,
           "the adopted continuation dispatches exactly once after its owner resumes");
+    g_sr_runner_event_mask = 0u;
+    cpu.m_flag = cpu.x_flag = 0;
+    check(sr_dispatch_vector_row(&cpu, 0x028000u, cpu.S, 0x808100u, 3) ==
+              RECOMP_RETURN_SKIP_1 && handler_calls == 6u,
+          "a vector row follows an unowned tail exactly once");
+    g_sr_paired_tail_owner = owner;
+    check(sr_dispatch_vector_row(&cpu, 0x028000u, cpu.S, 0x808100u, 3) ==
+              RECOMP_RETURN_TAILCALL && handler_calls == 6u,
+          "a vector row preserves an outer adopted continuation");
+    g_sr_paired_tail_owner = NULL;
+    g_tailcall_context_valid = true;
+    dispatch_selected_pc = 0x018000u;
+    dispatch_selected_leaf = handler_m1x1;
+    check(sr_dispatch_vector_row(&cpu, 0x018000u, cpu.S, 0x808100u, 0) ==
+              RECOMP_RETURN_SKIP_1 && selected_variant == 3 &&
+              dispatch_selected_leaf == NULL,
+          "pending transport precedes the static vector row");
+    g_tailcall_context_valid = false;
+    check(sr_dispatch_vector_row(&cpu, 0x018000u, cpu.S, 0x808100u, 0) ==
+              RECOMP_RETURN_SKIP_1 && selected_variant == 0,
+          "vector entry uses live M/X after consuming the override");
+    cpu.x_flag = 1;
+    check(sr_dispatch_vector_row(&cpu, 0x018000u, cpu.S, 0x808100u, 3) ==
+              RECOMP_RETURN_SKIP_1 && selected_variant == 1,
+          "a changed registry row falls back to the requested vector");
+    g_sr_runner_event_mask = SR_EVENT_MASK_ERROR;
+    runner_error_count = 0;
+    check(sr_dispatch_vector_row(&cpu, 0x028000u, 0x01c0u, 0x808100u, 3) ==
+              RECOMP_RETURN_NORMAL && cpu.S == 0x01c0u &&
+              runner_error_count == 1u && runner_error_pc == 0x028000u,
+          "a missing vector width retains dispatch miss recovery and reporting");
     g_sr_runner_event_mask = 0u;
 }
 
@@ -763,6 +853,9 @@ static void test_hle_leaf_call(void) {
 }
 
 int main(void) {
+#if SNESRECOMP_COMPACT_SHIPPING && SNESRECOMP_MINIMAL_ACTIVATION_STACK
+    test_threaded_jump();
+#endif
     test_hle_leaf_call();
     test_registers();
     test_memory();

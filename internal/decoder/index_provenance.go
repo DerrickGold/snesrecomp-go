@@ -177,8 +177,9 @@ type indexTraceKey struct {
 }
 
 type indexTracer struct {
-	g    *Graph
-	pred map[DecodeKey][]DecodeKey
+	guardedStack bool // only for predicting live-checked script continuations
+	g            *Graph
+	pred         map[DecodeKey][]DecodeKey
 	// Values already traced, and the ones being traced: a loop re-enters with
 	// the value it started from plus its own steps.
 	memo   map[indexTraceKey]*indexNode
@@ -439,6 +440,9 @@ func (t *indexTracer) operand(d *DecodedInstruction, key DecodeKey, budget int, 
 
 // pushed finds the push matching the pull at key and returns what it saved.
 func (t *indexTracer) pushed(key DecodeKey, budget int) *indexNode {
+	if t.guardedStack {
+		return t.savedIndex(key, budget)
+	}
 	depth := 0
 	at := key
 	for step := 0; step < indexTraceStepLimit; step++ {

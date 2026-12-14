@@ -5,14 +5,6 @@
 #include "runner_internal.h"
 #include <stddef.h>
 
-struct PairedTailDriver {
-    PairedTailDriver *previous;
-    CpuState *cpu;
-    uint16 entry_stack;
-    uint8 hrv;
-    int activation_depth;
-};
-
 static RecompReturn dispatch_paired_tail(CpuState *cpu, uint32 pc24,
     uint16 entry_stack, uint8 hrv, uint32 source_pc24,
     bool preserve_live_transport, uint8 live_hrv, uint8 live_pb,

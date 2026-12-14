@@ -10,12 +10,26 @@ import (
 
 // SemanticOptions is immutable once the parallel bank workers start.
 type SemanticOptions struct {
-	Gathers                                             bool
-	Callbacks                                           bool
-	Nested, Loops, Chains, Entries, Proofs, SharedCalls bool
-	Live, Boundaries, Profit                            bool
-	Fusion, Summaries, Calls, Library, Forward          bool
-	Scalars, Graphs, Partial                            bool
+	SharedProofs                                                        bool
+	InterruptDMA, InterruptRegisters                                    bool
+	InterruptFrames, InterruptDispatch, InterruptPhases, InterruptCalls bool
+	BeamPolls, PPUWrites                                                bool
+	Gathers                                                             bool
+	Callbacks                                                           bool
+	Nested, Loops, Chains, Entries, Proofs, SharedCalls                 bool
+	Live, Boundaries, Profit                                            bool
+	Fusion, Summaries, Calls, Library, Forward                          bool
+	Scalars, Graphs, Partial                                            bool
+}
+
+// NeedsInterruptFlow enables a single discovery pass for any combination.
+// The phase and direct-call passes use the same reachability information.
+func (o SemanticOptions) NeedsInterruptFlow() bool {
+	return o.InterruptPhases || o.InterruptCalls || o.ProgramsRegisters()
+}
+
+func (o SemanticOptions) ProgramsRegisters() bool {
+	return o.InterruptDMA || o.InterruptRegisters
 }
 
 func ParseSemanticOptions(value string) (SemanticOptions, error) {
@@ -25,6 +39,26 @@ func ParseSemanticOptions(value string) (SemanticOptions, error) {
 	}
 	for _, s := range strings.Split(value, ",") {
 		switch s {
+		case "shared-proofs":
+			o.SharedProofs = true
+		case "interrupt-dma":
+			o.InterruptDMA = true
+		case "interrupt-registers":
+			o.InterruptRegisters = true
+		case "interrupt-routes":
+			o.InterruptDispatch, o.InterruptPhases, o.InterruptCalls = true, true, true
+		case "interrupt-dispatch":
+			o.InterruptDispatch = true
+		case "interrupt-phases":
+			o.InterruptPhases = true
+		case "interrupt-calls":
+			o.InterruptCalls = true
+		case "interrupt-frames":
+			o.InterruptFrames = true
+		case "beam-polls":
+			o.BeamPolls = true
+		case "ppu-writes":
+			o.PPUWrites = true
 		case "gathers":
 			o.Gathers = true
 		case "entries":

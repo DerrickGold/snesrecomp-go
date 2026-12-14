@@ -17,6 +17,8 @@ import (
 )
 
 type FunctionOptions struct {
+	CollectThreaded      bool
+	Threaded             *ir.ThreadedPlan
 	Name                 string
 	End                  *uint16
 	EntrySOffset         int
@@ -88,6 +90,9 @@ type RegionCall struct {
 }
 
 type FunctionResult struct {
+	InterruptCallees          []uint32 // local, statically resolved edges during discovery
+	ThreadedRoutine           *ir.ThreadedRoutine
+	threaded                  *threadedBody
 	entryHeads                map[string]entryHead
 	NestedFlow                *ir.RoutineFlow
 	SummaryObstacle           string
@@ -463,8 +468,49 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 			result.SummaryObstacle = "return-word-shuttle"
 		}
 	}
-	if planSharing || inventory || shareRoutine || wholeRuns || summarize {
+	context.InterruptRoutes = ir.InterruptRoutes{}
+	irqEligible := compact && context.StripEntryNames &&
+		options.HLEFunction == "" && options.RegionWrapper == nil && options.TailCallPC == nil && result.GarbageBRK == nil
+	frames := irqEligible && context.Compact.Semantic.InterruptFrames
+	collectIO := irqEligible && context.Compact.Semantic.ProgramsRegisters() && context.Compact.InterruptPrograms == nil
+	programIO := irqEligible && context.Compact.InterruptPrograms[entryPC]
+	routes := irqEligible && context.Compact.Semantic.NeedsInterruptFlow() &&
+		(context.Compact.InterruptRoots[entryPC] != ir.NoInterrupt || context.Compact.InterruptChildren[entryPC])
+	var irq map[decoder.DecodeKey][]ir.InterruptRun
+	if planSharing || inventory || shareRoutine || wholeRuns || summarize || frames || routes || collectIO {
 		flow = lowerFlow(order, controlFlow, lowered, shuttles)
+		if frames {
+			irq = interruptRuns(context, flow, order, lowered, options)
+		}
+		var transfers ir.InterruptRoutes
+		if routes || collectIO {
+			transfers = flow.InterruptTransfers()
+		}
+		if collectIO {
+			result.InterruptCallees = transfers.Handlers
+			for _, target := range transfers.Direct {
+				result.InterruptCallees = append(result.InterruptCallees, target)
+			}
+		}
+		if routes {
+			context.InterruptRoutes = transfers
+			if context.Compact.InterruptChildren == nil {
+				context.Compact.DiscoverInterruptTargets(context.InterruptRoutes)
+			}
+			// Both kinds of edges participate in discovery, even if only
+			// one kind of site is going to use the specialized helper.
+			if !context.Compact.Semantic.InterruptCalls {
+				context.InterruptRoutes.Direct = nil
+			}
+			if !context.Compact.Semantic.InterruptPhases {
+				context.InterruptRoutes.Phases = nil
+				context.InterruptRoutes.Pointers = nil
+			}
+		}
+		if options.CollectThreaded && planSharing && options.EntrySOffset == 0 && !options.HLESPCUpload &&
+			options.TailCallPC == nil && len(shuttles) == 0 && len(options.RegionCalls) == 0 {
+			result.ThreadedRoutine = flow.ThreadedRoutine()
+		}
 		if context.Compact != nil {
 			flow.ComposedScalars = context.Compact.Semantic.Scalars
 		}
@@ -526,24 +572,107 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 		flowRegions = planCompactIRRegions(flow, order)
 	}
 	blockLines := make(map[decoder.DecodeKey][]string, len(order))
-	for _, key := range order {
+	for blockIndex, key := range order {
 		block := controlFlow.Blocks[key]
 		wordShuttle := shuttles[key]
 		var lines []string
 		terminated := false
 		instructions := lowered[key]
 		pack := context.Compact != nil && wordShuttle == nil && context.Compact.PackBlock(key.PC)
+		if compact && context.Compact.Effectiveness != nil {
+			registerCandidates(context.Compact, instructions, pack, irqEligible, programIO, wordShuttle != nil, options)
+		}
+		runs := irq[key]
+		if wordShuttle != nil {
+			runs = nil
+		}
+		nextPPU := len(instructions)
+		var ppu ir.PPUWriteRun
+		if wordShuttle == nil && compact && context.Compact.Semantic.PPUWrites && context.StripEntryNames {
+			nextPPU, ppu = nextPPUWrites(instructions, 0)
+		}
+		// Keep established PPU runs intact. Search only the gap up to the
+		// next one, then resume after it. No program consumes a stack op.
+		nextIO := len(instructions)
+		var ioPlan ir.RegisterProgram
+		findIO := func(start int) {
+			if programIO && wordShuttle == nil {
+				nextIO, ioPlan = nextRegisterProgram(instructions[:nextPPU], start, context.Compact.Semantic, options)
+			}
+		}
+		findIO(0)
 		for instructionIndex := 0; instructionIndex < len(instructions); instructionIndex++ {
 			pair := instructions[instructionIndex]
+			if compact && context.Compact.Semantic.SharedProofs && (instructionIndex == nextIO || instructionIndex == nextPPU) {
+				first := ir.WriteSpan{Program: ioPlan}
+				if instructionIndex == nextPPU {
+					first = ir.WriteSpan{PPU: ppu}
+				}
+				if burst, n := compactProvenWrites(context, instructions[instructionIndex:], first, programIO, pack, options); n > 0 {
+					lines = append(lines, burst...)
+					end := instructionIndex + n
+					if end > nextPPU {
+						nextPPU, ppu = nextPPUWrites(instructions, end)
+					}
+					findIO(end)
+					instructionIndex = end - 1
+					continue
+				}
+			}
+			if instructionIndex == nextPPU {
+				end := instructionIndex + ppu.Count
+				if burst := compactPPUWrites(context, ppu, instructions[instructionIndex:end], pack); burst != nil {
+					context.Compact.NoteSemantic("PPU_WRITES", pair.decoded.Instruction.Address)
+					lines = append(lines, burst...)
+					nextPPU, ppu = nextPPUWrites(instructions, end)
+					findIO(end)
+					instructionIndex = end - 1
+					continue
+				}
+				nextPPU = len(instructions)
+				findIO(instructionIndex)
+			}
+			if instructionIndex == nextIO && ioPlan.Count != 0 {
+				end := instructionIndex + ioPlan.Count
+				burst := compactRegisterProgram(context, ioPlan, instructions[instructionIndex:end], pack)
+				if burst != nil {
+					lines = append(lines, burst...)
+					findIO(end)
+					instructionIndex = end - 1
+					continue
+				}
+				findIO(instructionIndex + 1)
+			}
+			// Split a lower-priority run only at the next reserved span.
+			// A PPU run and a stack run cannot overlap in typed IR.
+			endSpan := nextPPU
+			if len(runs) > 0 {
+				run := runs[0]
+				if instructionIndex == run.Start {
+					runs = runs[1:]
+					end := run.Start + len(run.Stack)
+					if burst := compactInterrupt(context, run, instructions[run.Start:end], pack); burst != nil {
+						lines = append(lines, burst...)
+						instructionIndex = end - 1
+						continue
+					}
+				} else {
+					endSpan = min(endSpan, run.Start)
+				}
+			}
+			span := instructions[instructionIndex:min(endSpan, nextIO)]
 			if wordShuttle == nil && context.Compact != nil && context.Compact.Semantic.Gathers && context.StripEntryNames {
-				if burst, n := compactGather(context, instructions[instructionIndex:]); n > 0 {
+				if burst, n := compactGather(context, instructions[instructionIndex:endSpan], len(span), options, pack); n > 0 {
+					if instructionIndex+n > nextIO {
+						findIO(instructionIndex + n)
+					}
 					lines = append(lines, burst...)
 					instructionIndex += n - 1
 					continue
 				}
 			}
 			if wordShuttle == nil && context.Compact != nil && context.Compact.NativeRegions > 0 {
-				if call, n := nativeRegion(context, instructions[instructionIndex:]); n > 0 {
+				if call, n := nativeRegion(context, span); n > 0 {
 					lines = append(lines, call)
 					instructionIndex += n - 1
 					continue
@@ -555,7 +684,7 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 					pc := key.PC & 0xffffff
 					blockPC = &pc
 				}
-				if call, count := compactRun(context.Compact, instructions[instructionIndex:], blockPC); count > 0 {
+				if call, count := compactRun(context.Compact, span, blockPC); count > 0 {
 					lines = append(lines, call)
 					instructionIndex += count - 1
 					continue
@@ -566,7 +695,7 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 			if context.Compact != nil && wordShuttle == nil {
 				if !pack && context.Compact.Semantic.Forward {
 					var code [][]ir.Op
-					for _, ins := range instructions[instructionIndex:] {
+					for _, ins := range span {
 						if len(code) == 5 || dispatchBoundary(ins) {
 							break
 						}
@@ -580,13 +709,13 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 					}
 				}
 				if !pack && context.NativeHotPaths {
-					if call, count := compactRegisterRun(context, instructions[instructionIndex:]); count > 0 {
+					if call, count := compactRegisterRun(context, span); count > 0 {
 						lines = append(lines, call)
 						instructionIndex += count - 1
 						continue
 					}
 				}
-				if macro, count := compactMacro(context, instructions[instructionIndex:]); count > 0 {
+				if macro, count := compactMacro(context, span); count > 0 {
 					lines = append(lines, macro)
 					instructionIndex += count - 1
 					continue
@@ -612,6 +741,13 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 					fall, taken := successor(block.Successors, 0), successor(block.Successors, 1)
 					if taken != nil {
 						poll := memoryPollWait(block, *taken) + apuUploadPoll(block, *taken)
+						if wordShuttle == nil && compact && context.Compact.Semantic.BeamPolls &&
+							context.StripEntryNames && *taken == block.Entry && beamPoll(instructions) {
+							// Inspect the bank used by the read before a WRAM poll
+							// callback can yield and change the live bank.
+							poll = "cpu_poll_beam(cpu); " + poll
+							context.Compact.NoteSemantic("BEAM_POLLS", key.PC)
+						}
 						apuPoll := apuPortZeroPoll(block, *taken) + apuPortComparePoll(block, *taken)
 						lines = append(lines, fmt.Sprintf("if (%s == %d%s) { %s%s }", flagExpression(op.Flag), op.TakeIf, apuPoll, poll, gotoOrTail(context, name, bank, key, *taken, local, options)))
 					}
@@ -658,7 +794,14 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 					} else if helper := options.HLEDispatch[uint16(instruction.Address)]; helper != "" {
 						lines = append(lines, fmt.Sprintf("{ extern RecompReturn %s(CpuState *cpu); RecompReturn _r = %s(cpu); RecompStackPop(); return _r; } /* hle_dispatch $%06X — host-side dispatcher */", helper, helper, instruction.Address&0xffffff))
 					} else {
-						lines = append(lines, emitRuntimeIndirectJumpWithLocals(context, instruction, nil)...)
+						var pointer bool
+						if routes && instruction.Opcode == 0x6c && wordShuttle == nil {
+							if offset, ok := context.InterruptRoutes.Pointers[blockIndex]; ok && uint32(offset) == instruction.Operand {
+								pointer = true
+								context.Compact.NoteSemantic("IRQ_POINTER", instruction.Address)
+							}
+						}
+						lines = append(lines, emitIndirectJump(context, instruction, nil, options.Threaded, pointer)...)
 					}
 					terminated = true
 				case ir.Stop:
@@ -937,9 +1080,13 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 			helperPrefix = "RecompReturn"
 		}
 		helper := []string{fmt.Sprintf("%s %s(CpuState *cpu, uint16 _entry_s, uint8 _hrv, uint16 _region_entry) {", helperPrefix, region.HelperName)}
-		helper = append(helper, regionSwitch...)
-		helper = append(helper, decodedBody...)
-		helper = append(helper, "  RecompStackPop();", "  return RECOMP_RETURN_NORMAL;", "}")
+		if options.Threaded != nil {
+			helper = append(helper, result.threadedCall(options.Threaded, graph.Entry, decodedBody, region), "}")
+		} else {
+			helper = append(helper, regionSwitch...)
+			helper = append(helper, decodedBody...)
+			helper = append(helper, "  RecompStackPop();", "  return RECOMP_RETURN_NORMAL;", "}")
+		}
 		result.Source = strings.Join(append(append(wrapper, ""), helper...), "\n") + "\n"
 	case options.RegionWrapper != nil:
 		region := options.RegionWrapper
@@ -952,6 +1099,10 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 			fmt.Sprintf("  return %s(cpu, _entry_s, _hrv, %d);", region.HelperName, region.Selector),
 			"}",
 		)
+		result.Source = strings.Join(source, "\n") + "\n"
+	case options.Threaded != nil:
+		source := emitFunctionEntry(name, entryPC, entryM, entryX, options, result.GarbageBRK, false)
+		source = append(source, result.threadedCall(options.Threaded, graph.Entry, decodedBody, nil), "}")
 		result.Source = strings.Join(source, "\n") + "\n"
 	default:
 		source := emitFunctionEntry(name, entryPC, entryM, entryX, options, result.GarbageBRK, true)
@@ -1138,13 +1289,24 @@ func emitBlockStatements(key decoder.DecodeKey, lines []string) []string {
 // exact active owner or enters an existing AOT body at live M/X. A missing body
 // is still a hard diagnostic, with its actual target visible to the census.
 func emitRuntimeIndirectJumpWithLocals(context *codegen.Context, instruction *cpu65816.Instruction, local map[decoder.DecodeKey]struct{}) []string {
+	return emitRuntimeIndirectJump(context, instruction, local, nil)
+}
+
+func emitRuntimeIndirectJump(context *codegen.Context, instruction *cpu65816.Instruction, local map[decoder.DecodeKey]struct{}, plan *ir.ThreadedPlan) []string {
+	return emitIndirectJump(context, instruction, local, plan, false)
+}
+
+func emitIndirectJump(context *codegen.Context, instruction *cpu65816.Instruction, local map[decoder.DecodeKey]struct{}, plan *ir.ThreadedPlan, lowPointer bool) []string {
 	site := instruction.Address & 0xffffff
 	operand := uint16(instruction.Operand)
 	lines := []string{"{ /* runtime IndirectGoto — live target, AOT registry, hard missing-body guard */"}
 	switch instruction.Opcode {
 	case 0x6c: // JMP (abs): pointer is in bank zero; destination remains in PB.
-		lines = append(lines,
-			fmt.Sprintf("  uint16 _trap_address = cpu_read16_bank_wrap(cpu, 0x00, (uint16)0x%04xu);", operand),
+		read := fmt.Sprintf("  uint16 _trap_address = cpu_read16_bank_wrap(cpu, 0x00, (uint16)0x%04xu);", operand)
+		if lowPointer {
+			read = fmt.Sprintf("  uint16 _trap_address = sr_read_wram16(cpu, 0x%04xu);", operand)
+		}
+		lines = append(lines, read,
 			"  uint32 _trap_target = ((uint32)cpu->PB << 16) | (uint32)_trap_address;",
 		)
 	case 0x7c: // JMP (abs,X): X indexes the pointer in PB, wrapping at 16 bits.
@@ -1186,6 +1348,14 @@ func emitRuntimeIndirectJumpWithLocals(context *codegen.Context, instruction *cp
 				localEdges = append(localEdges, resolvedDispatchTrace("    ", instruction, target)...)
 				localEdges = append(localEdges, "    goto "+label(key)+"; /* open dispatch: exact local fast path */", "  }")
 			}
+		}
+	}
+	if plan != nil && instruction.Opcode == 0x7c && len(localEdges) == 0 {
+		for _, t := range plan.Guards[ir.HandlerKey{Address: site, M: instruction.M, X: instruction.X}] {
+			k := decoder.DecodeKey{PC: t.Address, M: t.M, X: t.X}
+			packed := t.Address | uint32(t.M)<<24 | uint32(t.X)<<25
+			lines = append(lines, fmt.Sprintf("  if (_trap_target == 0x%06xu && sr_try_threaded_jump(cpu, (uint32)_entry_s | ((uint32)_hrv << 16), 0x%08xu, 0x%06xu)) {", t.Address, packed, site),
+				"    _pending_skip = RECOMP_RETURN_NORMAL;", "    goto "+label(k)+";", "  }")
 		}
 	}
 	if context.NativeHotPaths && context.OutlineTailTransfers && len(localEdges) == 0 {

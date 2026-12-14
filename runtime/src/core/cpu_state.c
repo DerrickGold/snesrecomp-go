@@ -740,6 +740,46 @@ static NOINLINE RecompReturn dispatch_once_general(
         CpuState *cpu, uint32 pc24, uint16 miss_restore_stack, uint32 source_pc24,
         RecompReturn (*function)(CpuState *), int mirrored);
 
+#if SNESRECOMP_COMPACT_SHIPPING
+/* The generator checked the live full target against an exact public body.
+ * Fold only the hand-up to the current paired driver and its immediate
+ * re-entry. With S unchanged this cannot be an indirect return or adoption.
+ * Leave other drivers, pending transfers, observers and deep recursion on
+ * the original path. A rejected guard never consumes any state. */
+SNESRECOMP_HOT_DISPATCH(sr_try_threaded_jump)
+#ifdef SNESRECOMP_COMPACT_COLD_ATTRIBUTES
+SNESRECOMP_COMPACT_COLD_ATTRIBUTES
+#endif
+int sr_try_threaded_jump(CpuState *cpu, uint32 entry, uint32 target_mx, uint32 site) {
+#if SNESRECOMP_MINIMAL_ACTIVATION_STACK && !SNESRECOMP_SEMANTIC_DISPATCH_TRACE && !SNESRECOMP_TRACE && !SNESRECOMP_TRACE_RECORDER
+    const PairedTailDriver *driver = g_sr_paired_tail_driver;
+    const uint16 stack = (uint16)entry;
+    const uint32 target = target_mx & 0xffffffu;
+    const unsigned depth = g_dispatch_depth_count;
+    if (driver == NULL || driver->cpu != cpu || driver->entry_stack != stack ||
+        (entry >> 16) != 1u || cpu->emulation || cpu->S != stack ||
+        cpu->m_flag != ((target_mx >> 24) & 1u) || cpu->x_flag != ((target_mx >> 25) & 1u) ||
+        depth == 0 || depth > kDispatchRepeatLimit || g_tailcall_context_valid ||
+        g_sr_paired_tail_owner != NULL || g_recomp_stack_top <= 0 ||
+        g_recomp_stack_top >= kRuntimeRecompStackCapacity ||
+        driver->activation_depth != g_recomp_stack_top - 1 ||
+        sr_runner_event_enabled(SR_EVENT_MASK_DYNAMIC_DISPATCH))
+        return 0;
+
+    /* Reuse the activation and its inherited entry metadata. The next
+     * nested dispatch must see this handler in the recursion guard. */
+    sr_tail_request(target, stack, site);
+    g_dispatch_depth[depth - 1] = target;
+    cpu->PB = (uint8)(target >> 16);
+    cpu->host_return_valid = 1;
+    return 1;
+#else
+    (void)cpu; (void)entry; (void)target_mx; (void)site;
+    return 0;
+#endif
+}
+#endif
+
 SNESRECOMP_HOT_CODE(sr_dispatch_once_from)
 RecompReturn sr_dispatch_once_from(CpuState *cpu, uint32 pc24,
                                   uint16 miss_restore_stack,
@@ -845,6 +885,32 @@ static NOINLINE RecompReturn dispatch_once_general(
         return RECOMP_RETURN_NORMAL;
     }
     return dispatch_enter(cpu, pc24, function, miss_restore_stack, source_pc24);
+}
+
+/* Skip only the registry search for a statically known hardware vector.
+ * A changed registry, missing live width, pending native continuation or
+ * observer belongs to the original dispatcher. Never cache an overlay
+ * pointer across a callback. */
+RecompReturn sr_dispatch_vector_row(CpuState *cpu, uint32 vector,
+                                    uint16 stack, uint32 source, unsigned row) {
+#if SNESRECOMP_COMPACT_SHIPPING && !SNESRECOMP_SEMANTIC_DISPATCH_TRACE && !SNESRECOMP_TRACE && !SNESRECOMP_TRACE_RECORDER
+    if (!g_tailcall_context_valid && row < g_dispatch_table_count &&
+        g_dispatch_table[row].pc24 == vector &&
+        !sr_runner_event_enabled(SR_EVENT_MASK_DYNAMIC_DISPATCH)) {
+        unsigned mx = ((cpu->m_flag & 1u) << 1) | (cpu->x_flag & 1u);
+        SrCallee fn = g_dispatch_table[row].variant[mx];
+        if (fn != NULL) {
+            SR_CALL_STAT(SR_STAT_DISPATCH_ONCE);
+            RecompReturn result = dispatch_enter(cpu, vector, fn, stack, source & 0xffffffu);
+            if (result != RECOMP_RETURN_TAILCALL || g_sr_paired_tail_owner != NULL)
+                return result;
+            return cpu_dispatch_pc_from(cpu, g_tailcall_pc24, g_tailcall_miss_s, g_tailcall_src24);
+        }
+    }
+#else
+    (void)row;
+#endif
+    return cpu_dispatch_pc_from(cpu, vector, stack, source);
 }
 
 SNESRECOMP_HOT_CODE(cpu_dispatch_pc_from)

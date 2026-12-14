@@ -88,6 +88,9 @@ typedef struct SrCompactDispatchSite {
 } SrCompactDispatchSite;
 int sr_compact_dispatch_indexed(CpuState *cpu, const SrCompactDispatchSite *site, uint32 entry_context);
 `)
+	if catalog.Semantic.InterruptPhases {
+		catalog.writeInterruptPhase(h, c)
+	}
 	address, slots, missing := "route->address", "route->slots", "route->missing ? route->missing[mx] : NULL"
 	if catalog.DirectRoutes {
 		address, slots, missing = "route->pc24", "route->variant", "NULL"

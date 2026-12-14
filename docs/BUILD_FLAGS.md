@@ -57,6 +57,7 @@ those settings change. Defaults live in
 | `SNESRECOMP_HDMA_REPEAT_FAST` | `0`. Reuse an active descriptor for eligible repeated WRAM transfers. |
 | `SNESRECOMP_HDMA_MATRIX_SPANS`, `SNESRECOMP_HDMA_MATRIX_PLAN` | Both off. Allow a compatible read-only scanline sink to consume matrix runs under the runtime's safety checks. |
 | `SNESRECOMP_BATCH_APU_POLLS` | `1`. Set to zero for individually timed polling. Check the audio backend before changing this. |
+| `SNESRECOMP_COALESCE_EXTERNAL_APU` | `0`. With platform hooks, an external backend that queues advances may accept up to 32,768 cycles per frame-end call. A port-write callback or active port-apply tracing keeps the 256-cycle limit. This does not batch port accesses. |
 | `SNESRECOMP_LOCAL_DSP` | `1`. Disable local audio DSP clocking only if a host implements it. |
 | `SNESRECOMP_EXTERNAL_SPC_PC_HISTOGRAM` | `0`. Omit built-in SPC counter storage when the host provides it. |
 | `SNESRECOMP_DSP1_DIRECT_PROJECTION` | Enable the cartridge projection API for the guarded projection IR path with a compatible native program. |

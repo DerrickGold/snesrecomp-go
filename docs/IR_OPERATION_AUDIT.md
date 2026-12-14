@@ -19,6 +19,24 @@ SNESRECOMP_UPDATE_IR_COVERAGE=1 go test -count=1 ./internal/ir -run '^TestOperat
 git diff -- internal/ir/testdata/operation_coverage.txt
 ```
 
+## Guarded video operations
+
+The [video planners](../internal/ir/video.go) consume existing typed
+operations. The tests check self-loop effects, live widths, fused
+operands, repeated ports, boundaries and the generated support symbols.
+The runtime tests compare coalesced status reads with individual bus
+reads and exercise rejected guards before the first PPU write.
+Use a compact shipping build to additionally compare the successful
+path with individual loads and writes for every final byte value.
+
+```sh
+go test ./internal/ir ./internal/regen -run 'BeamPoll|PPUWrites|CompactVideo'
+flags="-DSNESRECOMP_COMPACT_SHIPPING=1 -DSNESRECOMP_BLOCK_TRACE_MODE=2 -DSNESRECOMP_COUNT_WATCHDOG_HEADERS=0 -DSNESRECOMP_WATCHDOG=0 -DSNESRECOMP_FAST_BUS=2"
+cmake -S runtime -B build/video-tests -DBUILD_TESTING=ON -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags"
+cmake --build build/video-tests --target snesrecomp_runtime_compact_video_test
+ctest --test-dir build/video-tests -R '^snesrecomp_runtime_compact_video$' --output-on-failure
+```
+
 ## Guarded WRAM groups
 
 The `gathers` pass accepts whole instructions in one block. It checks the
@@ -164,3 +182,60 @@ widths, relocated edges and native helpers. Separate tests cover conflicting
 owners, incompatible tracing builds and the nested failure census. The
 operation table records explicit type checks. The entry proof also uses
 the existing scalar effect classifier and the final transfer witness.
+
+### Interrupt frames
+
+Run the [interrupt frame](ANALYSIS_USAGE.md#experimental-interrupt-frames)
+fixtures from the module root with CMake and a C/C++ compiler available.
+
+```sh
+go test -count=1 ./internal/ir ./internal/emitter ./internal/regen -run '^TestInterrupt'
+```
+
+The flow tests cover shared returns, unresolved edges, mismatched
+widths and a long jump into a mirrored bank. A synthetic ROM combines
+direct and wrapped handlers with status polls and ordered PPU writes.
+It checks both native and packed builds, permutes the pass list and
+changes the worker count. The compiled fixture compares final CPU state,
+WRAM and activation balance with scalar execution for all four M/X modes,
+all 256 saved status values and four stack or emulation cases. It changes
+a saved byte inside the handler to catch restores that reuse stale values.
+
+The same command covers [interrupt routes](ANALYSIS_USAGE.md#experimental-interrupt-routes).
+The fixtures check the one-level discovery limit, a shared callee with
+ordinary callers, both compact route layouts, and composition with save
+groups and video passes. A separate table fixture checks that disabling
+phase specialization still lets a nested call qualify inside a phase body.
+The three independent flags together must reproduce the shorthand output. The C comparisons exercise phase indices, missing
+slots, live M/X, physical return bytes, program banks and exceptional exits.
+Runtime CPU tests also compare vector dispatch with a stale registry index,
+a missing slot and pending return state.
+
+The [register programming passes](ANALYSIS_USAGE.md#experimental-interrupt-register-programming)
+use the same test command. The generation fixture checks nested and
+unrelated copies, flag order, independent selection, worker counts and
+the declarations and definitions of all selected helper families. The
+compiled fixture compares ordinary, native and packed output at all four
+M/X settings. It includes a real transfer, a source outside the low WRAM
+mirror, a non-I/O bank and an active observer. The runtime compact video
+test also compares byte and word setup on every DMA channel in shipping
+mode and checks that rejected guards leave the clock unchanged.
+
+### Coverage and shared preflight
+
+The [effectiveness report](ANALYSIS_USAGE.md#optimization-effectiveness)
+records absolute-bank store candidates even when another pass consumes the
+same instructions. The operation inventory includes this diagnostic matcher.
+Its presence does not imply that a rewrite is legal.
+
+```sh
+go test ./internal/ir ./internal/regen ./internal/emitter ./cmd/optreport \
+  -run 'WriteProof|OptimizationReport|InterruptRegisterProgram|MeasuredWork|RejectStaleMeasurements|StaticOnly'
+```
+
+The compiled test compares four implementations to scalar execution across
+4,096 combinations of widths, inputs and runtime conditions. It includes
+adjacent DMA, PPU and timer plans and a range failure in a later plan.
+The other fixtures exercise changes to an index, incompatible widths,
+a transfer trigger, the last legal word in the mirror, mixed pass order,
+worker count, shared helpers, incomplete returns and stale profiles.

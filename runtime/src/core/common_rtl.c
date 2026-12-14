@@ -677,6 +677,111 @@ static void observe_register_access(bool write, uint16 reg, uint8 value) {
     }
 }
 
+bool sr_interrupt_stack_ready(const CpuState *cpu) {
+#if SNESRECOMP_COMPACT_SHIPPING && !SNESRECOMP_TRACE && !SNESRECOMP_TRACE_RECORDER
+    return cpu && !cpu->emulation && cpu->ram && !g_snes_wram_write_hook &&
+           !sr_runner_event_enabled(SR_EVENT_MASK_MEMORY_WRITE | SR_EVENT_MASK_REGISTER_ACCESS |
+                                    SR_EVENT_MASK_EXECUTION_BLOCK | SR_EVENT_MASK_INTERRUPT);
+#else
+    (void)cpu;
+    return false;
+#endif
+}
+
+/* Only pure register setup is grouped. Do not enter this path for
+ * $2100, APU, WRAM ports or DMA/HDMA start. No callback can see a
+ * partially updated CPU or a precharged transfer. */
+bool sr_begin_irq_writes(const CpuState *cpu, unsigned accesses, bool dma, bool ppu) {
+#if SNESRECOMP_COMPACT_SHIPPING && !SNESRECOMP_TRACE && !SNESRECOMP_TRACE_RECORDER
+    if (!cpu || !cpu->ram || cpu->emulation || (cpu->DB & 0x40u) || !accesses ||
+        !g_snes || g_snes->ram != cpu->ram || g_snes_register_write_hook ||
+        (ppu && (!g_ppu || g_snes->ppu != g_ppu)) ||
+        (dma && (!g_dma || g_snes->dma != g_dma || g_dma_start_trace_hook)) ||
+        sr_runner_event_enabled(SR_EVENT_MASK_MEMORY_WRITE | SR_EVENT_MASK_REGISTER_ACCESS |
+                                SR_EVENT_MASK_DMA | SR_EVENT_MASK_INTERRUPT |
+                                SR_EVENT_MASK_EXECUTION_BLOCK))
+        return false;
+    g_main_cpu_cycles_estimate += accesses * RTL_HARDWARE_ACCESS_CYCLE_ESTIMATE;
+    return true;
+#else
+    (void)cpu; (void)accesses; (void)dma; (void)ppu;
+    return false;
+#endif
+}
+
+void sr_irq_write8(uint16 reg, uint8 value) {
+    if (reg < 0x4200u) ppu_write(g_ppu, (uint8)reg, value);
+    else if (reg >= 0x4300u) dma_write(g_dma, reg, value);
+    else snes_writeReg(g_snes, reg, value);
+}
+
+void sr_irq_write16(uint16 reg, uint16 value) {
+    if (reg >= 0x4300u) {
+        DmaChannel *channel = &g_dma->channel[(reg >> 4) & 7u];
+        switch (reg & 15u) {
+        case 2: channel->aAdr = value; return;
+        case 5: channel->size = value; return;
+        case 8: channel->tableAdr = value; return;
+        default: break;
+        }
+    }
+    /* Preserve both latch writes, including adjacent PPU ports. Keep
+     * the channel control bit definitions in the existing DMA core. */
+    sr_irq_write8(reg, (uint8)value);
+    sr_irq_write8((uint16)(reg + 1u), (uint8)(value >> 8));
+}
+
+static inline void apply_ppu_writes(CpuState *cpu, unsigned base, const SrPpuWrite *writes,
+                                    unsigned count) {
+    const uint8 *ram = cpu->ram + base;
+    uint8 a = 0u;
+    bool loaded = false;
+    for (unsigned i = 0; i < count; ++i) {
+        if (!writes[i].zero) {
+            a = ram[writes[i].offset];
+            loaded = true;
+        }
+        ppu_write(g_ppu, writes[i].port, writes[i].zero ? 0u : a);
+    }
+    if (loaded) {
+        sr_write_a8_proven(cpu, a);
+        cpu->_flag_N = a >> 7;
+        cpu->_flag_Z = a == 0u;
+        cpu->P = (uint8)((cpu->P & ~(CPU_P_N | CPU_P_Z)) |
+                         (a & CPU_P_N) | (cpu->_flag_Z ? CPU_P_Z : 0u));
+    }
+}
+
+void sr_apply_proven_ppu_writes(CpuState *cpu, unsigned base, const SrPpuWrite *writes,
+                                unsigned count) {
+    apply_ppu_writes(cpu, base, writes, count);
+}
+
+/* Guard once before changing any latch. An indexed source can leave the
+ * low WRAM mirror even when its constant displacement is small. Preserve
+ * every PPU write in order, including both halves of a repeated register. */
+bool sr_try_ppu_writes(CpuState *cpu, unsigned base, const SrPpuWrite *writes,
+                       unsigned count) {
+#if SNESRECOMP_COMPACT_SHIPPING && !SNESRECOMP_TRACE && !SNESRECOMP_TRACE_RECORDER
+    if (!cpu || !cpu->ram || cpu->emulation || !cpu->m_flag || (cpu->DB & 0x40u) ||
+        !writes || !count || base >= 0x2000u || !g_snes || !g_ppu ||
+        g_snes->ppu != g_ppu || g_snes->ram != cpu->ram || g_snes_register_write_hook ||
+        sr_runner_event_enabled(SR_EVENT_MASK_MEMORY_WRITE | SR_EVENT_MASK_REGISTER_ACCESS))
+        return false;
+    for (unsigned i = 0; i < count; ++i) {
+        if (!writes[i].port || writes[i].port > 0x33u ||
+            (!writes[i].zero && writes[i].offset >= 0x2000u - base))
+            return false;
+    }
+    apply_ppu_writes(cpu, base, writes, count);
+    g_main_cpu_cycles_estimate += count * RTL_HARDWARE_ACCESS_CYCLE_ESTIMATE;
+    return true;
+#else
+    (void)cpu; (void)base; (void)writes; (void)count;
+    return false;
+#endif
+}
+
 void WriteReg(uint16 reg, uint8 value) {
     if (reg >= 0x2000u && reg < 0x2008u) {
         if (msu1_enabled()) msu1_write(reg, value);
@@ -954,8 +1059,16 @@ void RtlAdvanceApuTimeline(void) {
     target = apu->timelineTargetCycles;
     while (apu_cycle_count(apu) < target) {
         uint64_t cycles = target - apu_cycle_count(apu);
-        if (cycles > RTL_APU_PRODUCTION_CHUNK_CYCLES)
-            cycles = RTL_APU_PRODUCTION_CHUNK_CYCLES;
+        uint32_t limit = RTL_APU_PRODUCTION_CHUNK_CYCLES;
+#if defined(SNESRECOMP_PLATFORM_HOOKS) && SNESRECOMP_COALESCE_EXTERNAL_APU
+        /* Only the unobserved tail of a frame can be joined. Port delivery,
+         * transfers and callback-driven mixing keep their own deadlines.
+         * Recheck after each unlock. Bound catch-up for restored clocks. */
+        if (g_sr_apu_backend && !g_sr_apu_backend->port_write &&
+            !sr_runner_audio_trace_enabled(SR_AUDIO_TRACE_MASK_APU_PORT_APPLY))
+            limit = 32768u;
+#endif
+        if (cycles > limit) cycles = limit;
         audio_trace_set_producer(AUDIO_TRACE_PRODUCER_CPU);
         apu_runCycles(apu, (uint32_t)cycles);
         audio_trace_set_producer(AUDIO_TRACE_PRODUCER_UNKNOWN);

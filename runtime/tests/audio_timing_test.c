@@ -1,4 +1,5 @@
 #include "snesrecomp/apu_packets.h"
+#include "snesrecomp/platform_hooks.h"
 #include "snesrecomp/game/bootstrap.h"
 #include "snesrecomp/game/generated_support.h"
 #include "snesrecomp/game/runtime.h"
@@ -185,10 +186,46 @@ static void synchronous_transfer(void) {
     CHECK(apu->inPorts[0] == 0x34);
 }
 
+#if defined(SNESRECOMP_PLATFORM_HOOKS)
+static unsigned external_runs, policy_calls;
+static uint64_t external_cycles;
+static void advance_external(uint32_t cycles) {
+    ++external_runs;
+    external_cycles += cycles;
+}
+static void observe_port(Apu *apu, uint8_t port, uint8_t value) {
+    CHECK(port == 1 && value == 0x52 && apu->sampleClock == 8);
+    ++policy_calls;
+}
+static void external_timeline(void) {
+    Apu *apu = g_snes->apu;
+    for (unsigned policy = 0; policy < 2; ++policy) {
+        SrApuBackend backend = {.run = advance_external,
+                                .port_write = policy ? observe_port : NULL};
+        apu_reset(apu);
+        external_runs = policy_calls = external_cycles = 0;
+        g_sr_apu_backend = &backend;
+        apu_recordExternalPortWrite(apu, 1, 0x52, 1);
+        apu_recordExternalPortWrite(apu, 2, 0x61, 533);
+        RtlAdvanceApuTimeline();
+        CHECK(external_runs == (SNESRECOMP_COALESCE_EXTERNAL_APU && !policy ? 1u : 67u));
+        CHECK(external_cycles == 17038u && apu_cycle_count(apu) == external_cycles);
+        CHECK(apu->sampleClock == 532 && apu->dspSlot == 14);
+        CHECK(apu->inPorts[1] == 0x52 && apu->inPorts[2] != 0x61);
+        CHECK(apu->portQTail - apu->portQHead == 1 && policy_calls == policy);
+        g_sr_apu_backend = NULL;
+    }
+    apu_reset(apu);
+}
+#endif
+
 int main(void) {
     uint8_t *wram = calloc(1, 0x20000);
     g_snes = snes_init(wram);
     if (!g_snes) return 1;
+#if defined(SNESRECOMP_PLATFORM_HOOKS)
+    external_timeline();
+#endif
     remote_port_deadlines();
     continuation();
     exact_callback_demand();

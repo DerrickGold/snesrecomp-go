@@ -184,6 +184,10 @@ if(BUILD_TESTING)
     add_test(NAME snesrecomp_runtime_abi
         COMMAND snesrecomp_runtime_abi_test)
 
+    add_executable(snesrecomp_runtime_compact_video_test tests/compact_video_test.c)
+    target_link_libraries(snesrecomp_runtime_compact_video_test PRIVATE snesrecomp_runtime)
+    add_test(NAME snesrecomp_runtime_compact_video COMMAND snesrecomp_runtime_compact_video_test)
+
     add_executable(snesrecomp_runtime_audio_timing_test tests/audio_timing_test.c)
     target_link_libraries(snesrecomp_runtime_audio_timing_test PRIVATE snesrecomp_runtime)
     add_test(NAME snesrecomp_runtime_audio_timing COMMAND snesrecomp_runtime_audio_timing_test)
@@ -375,6 +379,15 @@ if(BUILD_TESTING)
         snesrecomp_runtime)
     add_test(NAME snesrecomp_runtime_cpu_state_fast_bus
         COMMAND snesrecomp_runtime_cpu_state_fast_bus_test)
+
+    # Exercise the threaded handler guard with the unnamed activation ABI.
+    add_executable(snesrecomp_runtime_threaded_test
+        tests/cpu_state_test.c src/core/cpu_state.c)
+    target_compile_definitions(snesrecomp_runtime_threaded_test PRIVATE
+        SNESRECOMP_COMPACT_SHIPPING=1 SNESRECOMP_MINIMAL_ACTIVATION_STACK=1
+        SNESRECOMP_TRACE=0 SNESRECOMP_TRACE_RECORDER=0)
+    target_link_libraries(snesrecomp_runtime_threaded_test PRIVATE snesrecomp_runtime)
+    add_test(NAME snesrecomp_runtime_threaded COMMAND snesrecomp_runtime_threaded_test)
 
     # Cross storage representations and observer paths without a game fixture.
     # Use the same byte-level oracles with the shortcuts enabled and disabled.
@@ -620,6 +633,7 @@ if(BUILD_TESTING)
         snesrecomp_runtime_contract_test
         snesrecomp_runtime_abi_test
         snesrecomp_runtime_audio_timing_test
+        snesrecomp_runtime_compact_video_test
         snesrecomp_runtime_snapshot_load_test
         snesrecomp_runtime_cart_test
         snesrecomp_runtime_dsp1_test
@@ -641,6 +655,7 @@ if(BUILD_TESTING)
         snesrecomp_runtime_keybinds_test
         snesrecomp_runtime_cpu_state_test
         snesrecomp_runtime_cpu_state_fast_bus_test
+        snesrecomp_runtime_threaded_test
         snesrecomp_runtime_support_test
         snesrecomp_runtime_sha256_test
         snesrecomp_runtime_ppu_test

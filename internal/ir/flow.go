@@ -38,10 +38,11 @@ const (
 )
 
 type FlowExit struct {
-	Frame  FrameOwner
-	Edges  []FlowEdge
-	Call   *Call
-	Return *Return
+	Indexed *HandlerKey // open JMP (abs,X) with a live-target fallback
+	Frame   FrameOwner
+	Edges   []FlowEdge
+	Call    *Call
+	Return  *Return
 	// Opaque marks control that requires game hooks, computed targets or
 	// another emission contract outside the closed local graph.
 	Opaque bool

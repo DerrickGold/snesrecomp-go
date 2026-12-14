@@ -317,6 +317,22 @@ static void snes_advanceBeam(Snes *snes, uint32_t master_cycles) {
         (uint16_t)(((uint32_t)snes->vPos + lines) % SNES_FRAME_SCANLINES));
 }
 
+/* Called only after an ordinary $4212 read. Stay strictly before any
+ * change to HBlank, auto-joy busy or the scanline. The next regular read
+ * handles the edge, including the PPU's visible-to-vblank transition. */
+unsigned snes_skipSameStatusReads(Snes *snes) {
+    const unsigned h = snes->hPos;
+    if (h >= SNES_SCANLINE_MASTER_CYCLES) return 0u;
+    unsigned remaining = (h < SNES_HBLANK_START
+        ? SNES_HBLANK_START : SNES_SCANLINE_MASTER_CYCLES) - h;
+    if (snes->autoJoyTimer && snes->autoJoyTimer < remaining)
+        remaining = snes->autoJoyTimer;
+    const unsigned count = (remaining - 1u) / SNES_STATUS_READ_STEP;
+    if (count)
+        snes_setBeamPosition(snes, (uint16_t)(h + count * SNES_STATUS_READ_STEP), snes->vPos);
+    return count;
+}
+
 void snes_latchPpuCounters(Snes *snes) {
     if (snes == NULL || snes->ppu == NULL) return;
     /* Recompiled instructions do not consume a cycle-exact clock. Advancing

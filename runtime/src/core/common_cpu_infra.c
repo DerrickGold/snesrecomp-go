@@ -646,6 +646,23 @@ void cpu_poll_wait(CpuState *cpu, uint32 resume_pc24,
     g_last_recomp_func = interrupted_name;
 }
 
+/* The emitter proves that repeating the same byte cannot change the
+ * predicate or live CPU state. Never suppress observable loop headers. */
+void cpu_poll_beam(CpuState *cpu) {
+#if SNESRECOMP_COMPACT_SHIPPING && !SNESRECOMP_TRACE && !SNESRECOMP_WATCHDOG && \
+    !SNESRECOMP_TRACE_RECORDER && !SNESRECOMP_COUNT_WATCHDOG_HEADERS && \
+    SNESRECOMP_BLOCK_TRACE_MODE == SNESRECOMP_BLOCK_TRACE_LATEST
+    if (!cpu || !cpu->m_flag || (cpu->DB & 0x40u) || !g_snes ||
+        g_snes_hardware_read_hook || s_execution_checkpoint || s_execution_checkpoint_active ||
+        sr_runner_event_enabled(SR_EVENT_MASK_REGISTER_ACCESS | SR_EVENT_MASK_EXECUTION_BLOCK))
+        return;
+    const unsigned skipped = snes_skipSameStatusReads(g_snes);
+    g_main_cpu_cycles_estimate += skipped * RTL_HARDWARE_ACCESS_CYCLE_ESTIMATE;
+#else
+    (void)cpu;
+#endif
+}
+
 bool cpu_poll_apu_port_zero(CpuState *cpu, uint32 resume_pc24, uint16 address) {
 #if !SNESRECOMP_BATCH_APU_POLLS || SNESRECOMP_TRACE || SNESRECOMP_WATCHDOG || SNESRECOMP_TRACE_RECORDER
     (void)cpu;

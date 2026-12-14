@@ -235,11 +235,13 @@ passes through `--compact-code`.
 | `--bank-chunk-threshold-kib N`, `--bank-chunk-pc-span N` | Set the size threshold and stable PC span for bank splitting. Defaults are 4096 KiB and 2048 address units. |
 | `--prefix TEXT` | Deprecated compatibility argument. |
 | `--share-intersections`, `--share-ir-routines`, `--share-resolved-dispatch` | Share overlapping entry regions, closed routine bodies and resolved jump tables. All three require compact mode and are included in it. |
+| `--optimization-report FILE` | Record final compact shipping sites, guarded helper selection and hardware store decisions in JSON. Requires full regeneration. |
 | `--region-report FILE` | Write JSON describing lowered regions and known paths. |
 | `--region-root GROUP=BB:AAAA`, `--region-selector BB:AAAA`, `--region-dispatch GROUP=SITE,TARGET` | Assign a root, derive groups from a selector, or supply a group-specific dispatch assumption. Repeat as needed with the report. |
 | `--rom-read-hints FILE`, `--rom-read-hints-only` | Report indexed reads that may identify reusable ROM data. The second flag stops before C emission. |
 | `--experimental-parked-waits` | Park closed WAI loops in isolated output. Requires a host adapter that handles `RECOMP_RETURN_PARKED_WAIT` and resumes execution on the correct interrupt. |
 | `--experimental-threaded-targets` | Add candidate handler addresses from threaded scripts and call-through helpers. Use isolated output. |
+| `--experimental-threaded-continuations` | Group ROM-linked indexed jump handlers and guard direct branches with the live target, widths and return owner. Requires `--experimental-threaded-targets` and full compact shipping output. The fast path uses `SNESRECOMP_MINIMAL_ACTIVATION_STACK=1`. [Details](docs/EXPERIMENTAL_STORED_TARGETS.md#threaded-continuations). |
 | `--observed-dispatches FILE` | Supply repeatable, ROM-hashed dispatch observations as candidate roots in isolated output. They do not prove reachability is complete. |
 
 ### Experimental optimizations
@@ -292,8 +294,31 @@ options only help if the output contains eligible packed runs.
 
 The semantic pass names are `fusion`, `summaries`, `calls`, `library`,
 `forward`, `scalars`, `graphs`, `partial`, `live`, `boundaries`, `profit`,
-`nested`, `loops`, `chains`, `entries`, `proofs`, `shared-calls`, `callbacks` and
-`gathers`. The opt-in `gathers` pass groups indirect reads, direct-page
+`nested`, `loops`, `chains`, `entries`, `proofs`, `shared-calls`, `callbacks`,
+`gathers`, `beam-polls`, `ppu-writes`, `interrupt-frames`, `interrupt-dispatch`,
+`interrupt-phases`, `interrupt-calls`, `interrupt-routes`, `interrupt-dma`,
+`interrupt-registers` and `shared-proofs`. The two
+[video passes](docs/ANALYSIS_USAGE.md#experimental-video-passes) coalesce
+unchanged `$4212` status reads and group ordered WRAM-to-PPU byte writes.
+The [interrupt frame pass](docs/ANALYSIS_USAGE.md#experimental-interrupt-frames)
+groups register saves and restores while leaving the handler body available
+to the other passes. [Interrupt routes](docs/ANALYSIS_USAGE.md#experimental-interrupt-routes)
+specialize hardware vector lookup, phase selection and nested calls.
+Select them independently or use `interrupt-routes` for all three.
+Two additional [interrupt passes](docs/ANALYSIS_USAGE.md#experimental-interrupt-register-programming)
+group DMA channel setup (`interrupt-dma`) and ordered PPU or timer writes
+(`interrupt-registers`). Both preserve transfer starts and repeated latch writes.
+Add `shared-proofs` to share checks between adjacent write groups and
+combine limits on reads from the same WRAM base. It does not enable other
+passes. These passes support native and packed code and need the matching runtime.
+
+Use [optimization reports](docs/ANALYSIS_USAGE.md#optimization-effectiveness)
+to see which passes claimed each hardware store and compare site sets.
+`go run ./cmd/optreport -h` shows how to join a report with linked symbol
+sizes and optional external ARM9 execution counts. Reporting adds no guest
+instrumentation.
+
+The opt-in `gathers` pass groups indirect reads, direct-page
 operations and self-contained hardware multiplies. It needs a compact
 shipping runtime with `SNESRECOMP_FAST_BUS=2` and tracing disabled for the
 fast path. The regular instructions remain available if the live bank,

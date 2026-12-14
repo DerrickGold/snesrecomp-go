@@ -14,15 +14,20 @@ import (
 // CompactCatalog is shared by the emit workers in one regeneration pass.
 // Names depend on their definitions, independently of worker ordering.
 type CompactCatalog struct {
-	chainCounts     map[Variant]int
-	ChainOwners     map[Variant]Variant // immutable after the discovery pass
-	chainParents    map[Variant]Variant
-	chainShared     map[Variant]bool
-	SemanticLibrary map[string]bool
-	patterns        map[string]*semanticPattern
-	LeafEffects     map[Variant]*ir.LeafSummary
-	Semantic        SemanticOptions
-	semanticSites   map[string]map[uint32]struct{}
+	Effectiveness     *Effectiveness
+	InterruptRoots    map[uint32]ir.InterruptRoot
+	InterruptPrograms map[uint32]bool // static interrupt reachability, only for register programming
+	InterruptChildren map[uint32]bool // immutable, installed after variant pruning
+	interruptTargets  map[uint32]bool // discovery only
+	chainCounts       map[Variant]int
+	ChainOwners       map[Variant]Variant // immutable after the discovery pass
+	chainParents      map[Variant]Variant
+	chainShared       map[Variant]bool
+	SemanticLibrary   map[string]bool
+	patterns          map[string]*semanticPattern
+	LeafEffects       map[Variant]*ir.LeafSummary
+	Semantic          SemanticOptions
+	semanticSites     map[string]map[uint32]struct{}
 	// NativeShortRuns uses native emission for single-instruction runs.
 	NativeShortRuns bool
 	// NativeSpans caps shared arithmetic and WRAM spans in packed runs.
@@ -426,6 +431,9 @@ func (catalog *CompactCatalog) SourcesWithRunSites(used map[string]bool, registr
 			c.WriteString(leafFastPath + checkedCopySupport + "#endif\n")
 		}
 	}
+	if catalog.Semantic.InterruptDispatch {
+		catalog.writeInterruptVectors(&h, &c, registry)
+	}
 	catalog.writeSemanticCounts(&h)
 	if catalog.PackedLiterals {
 		h.WriteString(literalHelpers)
@@ -455,6 +463,9 @@ func (catalog *CompactCatalog) SourcesWithRunSites(used map[string]bool, registr
 		}
 	}
 	sort.Strings(names)
+	if catalog.Effectiveness != nil {
+		catalog.Effectiveness.emitted = used
+	}
 	var shared map[string]bool
 	if catalog.Semantic.SharedCalls {
 		shared = catalog.writeSharedCalls(&h, &c, names)
@@ -484,7 +495,11 @@ func (catalog *CompactCatalog) SourcesWithRunSites(used map[string]bool, registr
 	catalog.markCompactCallSiteRoutes(used)
 	catalog.writeCompactRoutes(&h, &c, used, registry)
 	catalog.writeCompactCallSites(&h, &c, used)
+	if catalog.Semantic.InterruptCalls {
+		catalog.writeInterruptCalls(&h, &c, used)
+	}
 	catalog.writeCompactDispatches(&h, &c, used)
+
 	catalog.writeRunSites(&h, &c, used, files)
 	h.WriteString("#endif\n")
 	return h.String(), c.String()

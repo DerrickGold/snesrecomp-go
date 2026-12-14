@@ -583,6 +583,307 @@ cmake --build build/callback-tests --target snesrecomp_runtime_cpu_infra_test
 ctest --test-dir build/callback-tests -R '^snesrecomp_runtime_cpu_infra$' --output-on-failure
 ```
 
+### Experimental video passes
+
+Use full regeneration, `--compact-code` and the shipping profile. Add
+either or both names to the existing `--experimental-semantic-ir` list.
+Both default to off. For example, in a configuration with no other passes
+use `--experimental-semantic-ir=beam-polls,ppu-writes`. Rebuild the runtime
+and generated units together. Neither pass needs a game address list or
+a recorded playthrough.
+
+**Beam status polls.** `beam-polls` checks the typed body and the exact
+taken edge of a self-loop. Eligible loops test one absolute byte at
+`$4212` using `BIT` or `LDA`, optionally masking the load with immediate
+`AND` or testing it with immediate `BIT`. The proof includes the fused
+load-and-mask form. Repeating an identical status byte must leave the
+same register and flag effects. The first read and the read that can
+change the result run through the usual bus.
+
+The runtime can combine intermediate reads strictly before HBlank,
+the next line or a change to automatic joypad busy, whichever comes
+first. It advances the shared beam and charges every hardware access.
+It needs `SNESRECOMP_COMPACT_SHIPPING=1`, latest block tracking, no
+tracing or recorder, and both watchdog and header counting off. A
+different bank or accumulator width, a hardware read hook, checkpoints
+or register or block observers leave the original loop in control.
+This relies on the runtime's synthetic beam model.
+
+**Ordered PPU writes.** `ppu-writes` selects straight-line runs of at
+least four accumulator byte loads from low WRAM followed by stores
+to fixed PPU ports in `$2101–$2133`. The loads must share a base and
+index. Zero stores can occur between or after the pairs. The planner
+checks the connections between values, keeps the final accumulator
+and status update and stops at control transfers. Selection precedes
+native macro and packed run formation. The emitter keeps the original
+instructions behind a single guard, using the packed form where possible.
+
+The fast path requires compact shipping, tracing and recorder off,
+native CPU mode, an 8-bit accumulator, a mapped data bank and no
+conflicting observers. It checks the entire address range before any
+write. Every transfer still calls the PPU in program order. Neither
+repeated writes nor zero writes are redundant on latch registers.
+Display control (`$2100`), audio, DMA and reads from arbitrary bus
+locations are excluded.
+
+The `SNESRECOMP_SEMANTIC_BEAM_POLLS` and `SNESRECOMP_SEMANTIC_PPU_WRITES`
+definitions in `compact_v2.h` count distinct selected guest sites.
+A definition is absent when no site matched. Check the linked code and
+benchmark separately to learn whether the guards succeed in practice.
+The [video tests](IR_OPERATION_AUDIT.md#guarded-video-operations) cover
+both passes.
+
+### Experimental interrupt frames
+
+Add `interrupt-frames` to the existing `--experimental-semantic-ir` list
+for a full `--compact-code` regeneration with the shipping profile. Rebuild
+the runtime too. The pass is off by default. For a configuration using
+only the video and interrupt passes, the option is
+`--experimental-semantic-ir=beam-polls,ppu-writes,interrupt-frames`.
+
+The planner starts at native interrupt vectors. It recognizes a direct
+handler, a long jump into another bank and a short wrapper consisting
+of a long call followed by RTI. Bank aliases use the same ownership map
+as code generation. PHK still pushes the live program bank. The planner
+follows local branches and call continuations to compare the register
+order and widths at each normal return. An unresolved jump prevents
+a complete match. A local save or a separate restore ending in RTI
+can still qualify independently.
+
+The emitter groups at least three adjacent stack operations of known
+width. It reserves only those spans in the typed IR so packed runs,
+native helpers, beam polls and ordered PPU writes can use the rest of
+the block. Mode changes stay in place. The pass preserves the real
+stack bytes, including changes made inside the handler. It skips
+intermediate flag writes only when PLP or RTI overwrites them. Calls,
+dispatch, interrupt entry and return bookkeeping remain in effect.
+
+Each group checks the live stack before its first access. It needs
+`SNESRECOMP_COMPACT_SHIPPING=1`, native CPU mode, the entire range in
+the low WRAM mirror, tracing and recording disabled and no conflicting
+observers. The original operations run on a failed check. The save and
+restore checks are independent, so a handler can change the stack pointer.
+
+The following definitions in `compact_v2.h` count distinct guest sites.
+A zero count omits the definition. They describe static selection and
+cannot tell you how often a runtime check succeeds.
+
+| Definition | What it counts |
+| --- | --- |
+| `SNESRECOMP_SEMANTIC_INTERRUPT_WRAPPERS` | Direct long call followed by RTI at a vector |
+| `SNESRECOMP_SEMANTIC_INTERRUPT_PAIRED` | Handler entries whose local normal exits match the saved registers |
+| `SNESRECOMP_SEMANTIC_INTERRUPT_SAVES` | Emitted groups of stack saves |
+| `SNESRECOMP_SEMANTIC_INTERRUPT_RESTORES` | Emitted groups of stack restores |
+
+See the [composition tests](IR_OPERATION_AUDIT.md#interrupt-frames) for
+the guard, return and cross-pass checks.
+
+### Experimental interrupt routes
+
+During a full `--compact-code` regeneration with the shipping profile, add
+any of these passes to `--experimental-semantic-ir` and rebuild the runtime.
+All are off by default. They support both compact route layouts and native
+and packed bodies.
+
+| Pass | What changes |
+| --- | --- |
+| `interrupt-dispatch` | Exposes a guarded vector lookup to the adapter |
+| `interrupt-phases` | Specializes indexed phase tables and fixed low WRAM pointer reads |
+| `interrupt-calls` | Specializes eligible direct JSR and JSL sites in handlers and their children |
+| `interrupt-routes` | Enables all three above, independently of `interrupt-frames` |
+
+For example, `--experimental-semantic-ir=beam-polls,ppu-writes,interrupt-frames,interrupt-routes`
+enables both video passes and all interrupt passes. To reuse existing call
+helpers, replace `interrupt-routes` with `interrupt-dispatch,interrupt-phases`.
+
+For `interrupt-dispatch`, if an adapter currently calls `cpu_dispatch_pc_from`
+to deliver an IRQ or NMI, include `compact_v2.h` and change only that lookup.
+Keep interrupt timing, register setup, stack preparation and return handling in place.
+
+```c
+#if defined(SNESRECOMP_INTERRUPT_ROUTES)
+    return sr_compact_interrupt_from(cpu, vector, stack, source);
+#else
+    return cpu_dispatch_pc_from(cpu, vector, stack, source);
+#endif
+```
+
+An adapter that already calls a fixed handler directly can keep doing so.
+The generated switch binds exact hardware vectors to public rows. The
+runtime rechecks the registry and live M/X slot, respects observers and
+pending continuations, and uses the existing dispatcher on a miss. The
+selected handler still runs through the usual entry and tail-call logic.
+
+The IR walk follows local continuations and recognized phase tables at the
+vector or its wrapper body. One discovery pass also selects direct callees
+and table targets for inspection on the next emission. A child can have
+ordinary callers, so each specialization keeps its own runtime checks.
+Earlier proven call helpers take precedence. An unresolved indirect target
+remains dynamic. A fixed low WRAM pointer only simplifies the word read.
+
+For a resolved `JSR (abs,X)` the selector uses the existing two-byte table
+convention. Direct JSR and JSL sites keep their return owner. Both paths
+check the live width, target slot and stack before writing real return bytes
+in low WRAM. Unsupported states use the original helper. Unwinds, parked
+waits and tail calls keep their original propagation rules.
+
+The `SNESRECOMP_SEMANTIC_IRQ_` definitions in `compact_v2.h` count selected
+guest sites. `VECTOR` counts bound vectors, `PHASE` counts table selectors,
+`POINTER` counts fixed pointer reads, and `JSR` and `JSL` count direct call
+sites. Zero counts are omitted. Measure dynamic hits and costs separately
+before enabling this option on a target.
+
+### Experimental interrupt register programming
+
+Use `--compact-code` with a shipping configuration and the matching runtime.
+Add either name or both to the existing semantic list. For example,
+`--experimental-semantic-ir=ppu-writes,interrupt-frames,interrupt-dma,interrupt-registers`
+keeps dedicated WRAM-to-PPU groups and interrupt saves in place. The new
+passes work independently of `interrupt-routes` and need no adapter changes.
+Both default to off.
+
+| Pass | Eligible span | Counter suffix |
+| --- | --- | --- |
+| `interrupt-dma` | At least two stores with at least two DMA setup bytes in `$43x0` through `$43xA` for channels 0–7. A span can include PPU and timer setup. | `IRQ_DMA` |
+| `interrupt-registers` | A pair to the same address or at least three stores to PPU `$2101–$2133` or timers `$4207–$420A`. | `IRQ_REGISTERS` |
+
+The compiler walks resolved direct calls and phase table edges from interrupt
+roots after variant selection. It can reach a shared subroutine several calls
+deep. This only selects candidates. It makes no assumptions about the
+caller, the active DMA channel or the value of a RAM dispatch pointer.
+The separate interrupt call pass retains its one-child limit.
+
+Within a basic block the matcher accepts immediate values, register stores
+and proven low WRAM sources, including load/store pairs already fused by
+an earlier pass. One generated helper checks the live CPU mode, relevant
+widths, bank, source ranges and observers before any effect. A failed check
+runs the original operations. Native and packed blocks use the same plan.
+When an overlapping `gathers` span requires bank `$7E` or `$7F`, the compiler
+can keep that path and try the contained register group on a guard miss.
+The live bank selects which interpretation is valid.
+The fast path requires `SNESRECOMP_COMPACT_SHIPPING=1` with tracing and the
+trace recorder off.
+
+Adjacent DMA bytes can share a word write. Original access counts still
+drive the runtime clock. PPU latches receive every byte in order, even
+when the value repeats. The pass stops before transfer starts (`$420B`,
+`$420C`), display control, APU and WRAM ports, or any unsupported access.
+A transfer sees the final CPU state and runs through the usual bus path.
+
+Look for `SNESRECOMP_SEMANTIC_IRQ_DMA` and `SNESRECOMP_SEMANTIC_IRQ_REGISTERS`
+in `compact_v2.h`. Each counts distinct guest start addresses. A missing
+counter means no sites. Check linked size, calls during a representative
+run and time per frame before enabling either option. A helper can split
+an existing packed run and still leave its fallback in the binary.
+
+### Shared write proofs
+
+Append `shared-proofs` to the existing `--experimental-semantic-ir` list
+to reuse checks in `interrupt-dma`, `interrupt-registers` and `ppu-writes`.
+The switch enables no other pass. It requires a matching compact shipping
+runtime and defaults to off. Both packed and native lowering use the same
+typed plans.
+
+The compiler groups consecutive plans in a single entry block. It keeps
+the dedicated PPU table, DMA setup, repeated latch writes and timers in
+their original order. For reads with the same direct-page and index base,
+it checks the most restrictive inclusive limit once. For example, byte
+reads from `D+0x20` and `D+0x23` both fit in low WRAM if `D <= 0x1fdc`.
+A word at the second address lowers the limit by one. Width checks stay
+where an instruction updates a register using its live width.
+
+The proof ends at a control edge, another entry, a hook, an unclaimed
+instruction, an incompatible width or a change to an index used by a
+later address. It cannot cover a DMA start. All live checks, including the
+bank, observer and device checks, precede the first write and clock charge.
+A failed check runs the original operations for the group. A full-bank WRAM
+gather can still take precedence over an I/O group when the data bank
+selects WRAM. The proof never persists across handler calls or frames.
+
+`SHARED_WRITE_GUARD` counts guest starts where two or more plans share
+one preflight. `SHARED_SOURCE_BOUNDS` counts starts with fewer dynamic
+source checks. Member passes retain their own site counts. A reduction in
+checks can still increase linked size or cache misses.
+
+### Optimization effectiveness
+
+Full compact shipping regeneration accepts `--optimization-report FILE`.
+Use a separate output path for each build. This writes a versioned JSON
+file without changing the generated code or collecting guest data.
+For example, run these commands in the tool checkout with a shipping
+`compact-code.json` in the configuration directory.
+
+```sh
+go build -o build/v2regen ./cmd/v2regen
+go build -o build/optreport ./cmd/optreport
+passes=interrupt-dma,interrupt-registers,ppu-writes
+build/v2regen regen --rom game.sfc --cfg-dir recomp --compact-code \
+  --out-dir build/base --experimental-semantic-ir "$passes" \
+  --optimization-report build/base.json
+build/v2regen regen --rom game.sfc --cfg-dir recomp --compact-code \
+  --out-dir build/test --experimental-semantic-ir "$passes,shared-proofs" \
+  --optimization-report build/test.json
+build/optreport -report build/base.json -out build/base-static.json
+build/optreport -report build/test.json -baseline build/base-static.json \
+  -out build/test-static.json
+```
+
+The report separates three questions.
+
+1. Which sites were selected? `sites` holds sorted, distinct 24-bit guest
+   addresses for each semantic counter in the last emission. Look at
+   `change.added` and `change.lost` in the comparison even when counts match.
+   `decisions` gives the PC, M/X, lowering context, outcome and any helper for
+   guarded gathers, interrupt saves and restores, and register or PPU writes.
+   `elided` means that the final support set omitted the helper.
+2. What did the compiler pass over? `DMA_STORE` and `REGISTER_STORE` scan
+   absolute-bank stores in the relevant address ranges before run selection.
+   Reasons include an unsafe port or address, an alternate entry, a disabled
+   pass, a missing interrupt path and no eligible span. A store can have both
+   a WRAM and an I/O arm. `stores` in the summary counts each PC, M/X and
+   lowering once, joining the reasons or owners. An absolute offset alone
+   cannot establish the runtime data bank. Packed and native describe the
+   surrounding lowering context. A guarded helper can run native code in both.
+3. How much ran? With a linked symbol file, `linked` lists guarded functions
+   and `unlinked` lists emitted helpers without a matching symbol. Inlining,
+   folding, section removal and separate overlays can affect this list.
+   Execution counts require an external profile. Without one, `window` is
+   absent and zero fields carry no evidence of activity.
+
+For an ARM9 link, keep the exact ELF and its `nm -S` output together.
+Use a runner that supports `--profile-returns` and the ARM9 profile CSV
+format. The compiler and static comparison do not depend on this runner.
+
+```sh
+arm-none-eabi-nm -S build/game.elf > build/game.nm
+build/optreport -report build/test.json -nm build/game.nm \
+  -watch build/guards.txt -out build/link.json
+# Add these options to the existing timed interpreter replay command.
+# --arm9-profile build/run --profile-window 1000:2000 --profile-returns build/guards.txt
+build/optreport -report build/test.json -nm build/game.nm \
+  -profile build/run -out build/measured.json
+```
+
+Repeat for the other executable with a fresh symbol file, watch list and
+profile directory. Use `-baseline` with its measured summary. Choose the
+same input, timing model and guest boundaries. The tool checks matching
+windows, symbol addresses and entry counts, but cannot establish that two
+runs used the same inputs. Compare the guest state history independently.
+Use only an unambiguous address map. Swappable code at one shared address
+needs a profile that identifies the active image.
+
+`families` reports linked bytes, active helpers, calls and costs. A one
+means the guarded operation succeeded, zero means fallback. Unknown and
+unfinished returns remain separate. A helper can serve several sites.
+Do not apportion its calls among those sites or count a shared proof
+again under each member pass. `successful_guards_avoided` and
+`successful_bounds_avoided` multiply proven reductions by completed
+successes. They estimate eliminated predicates. Check the instruction counters separately.
+`exclusive` counts instructions in the symbol's own range. Inclusive
+counts span entry through return and include callees. Adding a guard
+to its caller would count that work twice. Use `overall` for the net change
+in executed instructions, jumps, modeled cycles and cache misses.
+
 ### Experimental cache working set
 
 These experiments are independent. Use full regeneration with
