@@ -45,7 +45,7 @@ func stateInstruction(ins []Op) bool {
 	return valid
 }
 
-func (f RoutineFlow) stateTransfer(i int) (stateTransfer, bool) {
+func (f RoutineFlow) stateTransfer(i int, edits []StateRewrite) (stateTransfer, bool) {
 	b := f.Blocks[i]
 	n, local := f.PackedBody(i)
 	var x stateTransfer
@@ -57,6 +57,9 @@ func (f RoutineFlow) stateTransfer(i int) (stateTransfer, bool) {
 	}
 	for j := n - 1; j >= 0; j-- {
 		ins := b.Instructions[j]
+		if len(ins) == 0 && j < len(edits) && edits[j].Changed {
+			continue
+		}
 		if !stateInstruction(ins) {
 			x.use = stateAll
 			continue
@@ -73,48 +76,37 @@ func (f RoutineFlow) stateTransfer(i int) (stateTransfer, bool) {
 // Solve backwards to a fixed point, including loops. Start with every
 // field observable. A value is dead only if every successor overwrites it
 // before an observation. The fallback at a blocked entry can see everything.
-func (f RoutineFlow) stateExits(blocked []bool) []ContinuationState {
-	n := len(f.Blocks)
-	in, out := make([]ContinuationState, n), make([]ContinuationState, n)
-	prev := make([][]int, n)
-	transfer := make([]stateTransfer, n)
-	local, queued := make([]bool, n), make([]bool, n)
-	var queue []int
+func (f RoutineFlow) scalarGraph(blocked []bool, edits [][]StateRewrite) []StateVertex {
+	v := make([]StateVertex, len(f.Blocks))
 	for i, b := range f.Blocks {
-		in[i], out[i] = stateAll, stateAll
+		v[i].In = stateAll
 		if blocked != nil && blocked[i] {
+			v[i].Observe = stateAll
 			continue
 		}
-		transfer[i], local[i] = f.stateTransfer(i)
-		if local[i] {
+		var steps []StateRewrite
+		if edits != nil {
+			steps = edits[i]
+		}
+		t, local := f.stateTransfer(i, steps)
+		v[i].Use, v[i].Def = t.use, t.kill
+		if local {
 			for _, e := range b.Exit.Edges {
-				prev[e.Target] = append(prev[e.Target], i)
+				v[i].Next = append(v[i].Next, e.Target)
 			}
+		} else {
+			v[i].Observe = stateAll
 		}
-		queued[i] = true
-		queue = append(queue, i)
 	}
-	for len(queue) > 0 {
-		i := queue[len(queue)-1]
-		queue = queue[:len(queue)-1]
-		queued[i] = false
-		if local[i] {
-			out[i] = 0
-			for _, e := range f.Blocks[i].Exit.Edges {
-				out[i] |= in[e.Target]
-			}
-		}
-		x := transfer[i]
-		next := x.use | (out[i] &^ x.kill)
-		if next != in[i] {
-			in[i] = next
-			for _, p := range prev[i] {
-				if !queued[p] {
-					queue = append(queue, p)
-					queued[p] = true
-				}
-			}
-		}
+	SolveState(v)
+	return v
+}
+
+func (f RoutineFlow) stateExits(blocked []bool) []ContinuationState {
+	v := f.scalarGraph(blocked, nil)
+	out := make([]ContinuationState, len(v))
+	for i := range v {
+		out[i] = v[i].Out
 	}
 	return out
 }
@@ -125,13 +117,17 @@ func pruneScalar(ins []Op, live ContinuationState, price bool) (StateRewrite, Co
 	if !stateInstruction(ins) {
 		return StateRewrite{Ops: ins}, stateAll
 	}
+	return pruneWithEffects(ins, live, price, liveEffects)
+}
+
+func pruneWithEffects(ins []Op, live ContinuationState, price bool, effects func(Op) (ContinuationState, ContinuationState)) (StateRewrite, ContinuationState) {
 	var pure = true
 	var needed bool
 	var result StateRewrite
 	result.Ops = ins
 	for k := len(ins) - 1; k >= 0; k-- {
 		raw := ins[k]
-		use, def := liveEffects(raw)
+		use, def := effects(raw)
 		dead := def &^ live
 		if live&def != 0 {
 			needed = true

@@ -248,6 +248,12 @@ func TestUnknownOperationBoundaries(t *testing.T) {
 	unknown := futureOperation{}
 	ops := []ir.Op{unknown}
 	checkGraphPrefix(t, "unknown", ops, 0, 0, false)
+	if _, ok := ir.MemoryInstruction(ops, 0, 0); ok {
+		t.Error("unknown operation passed a memory loop proof")
+	}
+	if _, ok := ir.TraversalInstruction(ops, 0, 0); ok || ir.LookupInstruction(ops) {
+		t.Error("unknown operation passed a region proof")
+	}
 	c := codegen.NewContext()
 	c.Compact = codegen.NewCompactCatalog()
 	if g := ir.AuditInstruction(ops, 0, 0); g != (ir.AuditChecks{}) {

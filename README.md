@@ -235,6 +235,7 @@ passes through `--compact-code`.
 | `--bank-chunk-threshold-kib N`, `--bank-chunk-pc-span N` | Set the size threshold and stable PC span for bank splitting. Defaults are 4096 KiB and 2048 address units. |
 | `--prefix TEXT` | Deprecated compatibility argument. |
 | `--share-intersections`, `--share-ir-routines`, `--share-resolved-dispatch` | Share overlapping entry regions, closed routine bodies and resolved jump tables. All three require compact mode and are included in it. |
+| `--loop-region-report FILE` | Write the [cross-function loop graph](docs/ANALYSIS_USAGE.md#cross-function-loops) as JSON for a full regeneration. Works with native and packed bodies. |
 | `--optimization-report FILE` | Record final compact shipping sites, guarded helper selection and hardware store decisions in JSON. Requires full regeneration. |
 | `--region-report FILE` | Write JSON describing lowered regions and known paths. |
 | `--region-root GROUP=BB:AAAA`, `--region-selector BB:AAAA`, `--region-dispatch GROUP=SITE,TARGET` | Assign a root, derive groups from a selector, or supply a group-specific dispatch assumption. Repeat as needed with the report. |
@@ -297,7 +298,46 @@ The semantic pass names are `fusion`, `summaries`, `calls`, `library`,
 `nested`, `loops`, `chains`, `entries`, `proofs`, `shared-calls`, `callbacks`,
 `gathers`, `beam-polls`, `ppu-writes`, `interrupt-frames`, `interrupt-dispatch`,
 `interrupt-phases`, `interrupt-calls`, `interrupt-routes`, `interrupt-dma`,
-`interrupt-registers` and `shared-proofs`. The two
+`interrupt-registers`, `shared-proofs`, `region-state`, `graph-state`,
+`region-addresses`, `region-exits`, `region-traversal`, `region-lookups`,
+`region-memory`, `algorithm-ir`, `algorithm-loops`, `algorithm-fill` and
+`algorithm-dispatch`.
+
+[Algorithm IR](docs/ANALYSIS_USAGE.md#algorithm-ir) adds typed expressions,
+field layouts, induction variables and transitive function effects to the
+guest graph. Use `algorithm-ir` for analysis only. The opt-in
+`algorithm-loops` pass includes graph state and memory lowering and can
+specialize complete traversals, nested calls, repeated arithmetic and
+record scatter for either compact backend. Two additional choices build
+on that pass. `algorithm-fill` specializes counted strided stores and
+`algorithm-dispatch` recovers closed loops that use computed near returns.
+Both remain experimental and require a matching runtime. See the
+[lowering and guard rules](docs/ANALYSIS_USAGE.md#experimental-algorithm-lowering)
+for runtime settings and fallback behavior.
+
+[Graph state elimination](docs/ANALYSIS_USAGE.md#graph-state-elimination)
+drops dead register and flag definitions in ordinary control flow before
+packed or native placement. It works alone without cloning code. Combining
+`graph-state,region-state` also enables guarded local loops and subgraphs
+with multiple exits. The
+[whole-region state pass](docs/ANALYSIS_USAGE.md#whole-region-state) carries
+registers and flags through loops with nested calls. It adds guarded native
+helpers to compact native and packed builds. The optional
+[region address analysis](docs/ANALYSIS_USAGE.md#region-address-analysis)
+reuses bank and range checks across those helpers’ blocks and nested calls.
+It implies `region-state` and composes with `graph-state`.
+The [region exit pass](docs/ANALYSIS_USAGE.md#region-exits) adds checked index
+steps, shared entry checks and safe continuations to `region-addresses`.
+[Indexed traversals and lookup chains](docs/ANALYSIS_USAGE.md#indexed-traversals-and-lookup-chains)
+can move bounds checks outside nested calls and generate shared code for
+dependent WRAM reads and ordered writes. Both work with packed and native
+compact output and keep the original code available on a guard failure.
+[Complete memory loops](docs/ANALYSIS_USAGE.md#complete-memory-loops)
+extend those passes to local loops with indexed loads, transforms and
+stores. Use `--experimental-semantic-ir=graph-state,region-memory` in a
+compact shipping build to enable the memory passes.
+Measure linked size and replay performance on the target before enabling
+these experiments. The two
 [video passes](docs/ANALYSIS_USAGE.md#experimental-video-passes) coalesce
 unchanged `$4212` status reads and group ordered WRAM-to-PPU byte writes.
 The [interrupt frame pass](docs/ANALYSIS_USAGE.md#experimental-interrupt-frames)

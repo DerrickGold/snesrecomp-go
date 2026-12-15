@@ -242,8 +242,11 @@ static RecompReturn threaded_handler(CpuState *cpu) {
     g_recomp_stack_top = 1;
     g_tailcall_pc24 = 0x123456u;
     check(!sr_try_threaded_jump(cpu, entry, target, site), "no paired driver");
+    check(!sr_command_frame(cpu, cpu->S), "command loop requires a paired driver");
     g_sr_paired_tail_driver = &owner;
     check(!sr_try_threaded_jump(cpu, cpu->S, target, site), "unowned return");
+    check(sr_command_frame(cpu, cpu->S) != NULL &&
+          !sr_command_frame(cpu, cpu->S + 1), "command loop requires the active return scope");
     check(!sr_try_threaded_jump(cpu, entry, target | (1u << 24), site) &&
           !sr_try_threaded_jump(cpu, entry, target | (1u << 25), site), "width mismatch");
     cpu->S += 2;
@@ -251,6 +254,7 @@ static RecompReturn threaded_handler(CpuState *cpu) {
     cpu->S -= 2;
     ++owner.activation_depth;
     check(!sr_try_threaded_jump(cpu, entry, target, site), "different activation");
+    check(!sr_command_frame(cpu, cpu->S), "command loop cannot consume a stale owner");
     --owner.activation_depth;
     g_tailcall_context_valid = true;
     check(!sr_try_threaded_jump(cpu, entry, target, site) && g_tailcall_context_valid,
@@ -258,9 +262,13 @@ static RecompReturn threaded_handler(CpuState *cpu) {
     g_tailcall_context_valid = false;
     g_sr_paired_tail_owner = &owner;
     check(!sr_try_threaded_jump(cpu, entry, target, site), "adoption in progress");
+    check(!sr_command_frame(cpu, cpu->S), "no command loop during adoption");
     g_sr_paired_tail_owner = NULL;
     g_sr_runner_event_mask = SR_EVENT_MASK_DYNAMIC_DISPATCH;
     check(!sr_try_threaded_jump(cpu, entry, target, site), "dispatch observer active");
+    check(!sr_command_frame(cpu, cpu->S), "dispatch observation requires every command");
+    g_sr_runner_event_mask = SR_EVENT_MASK_EXECUTION_BLOCK;
+    check(!sr_command_frame(cpu, cpu->S), "block observation requires every command");
     g_sr_runner_event_mask = 0;
     check(g_tailcall_pc24 == 0x123456u && !cpu->host_return_valid, "no mutation on guard miss");
     check(sr_try_threaded_jump(cpu, entry, target, site) &&

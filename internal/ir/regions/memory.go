@@ -1,0 +1,508 @@
+package regions
+
+import (
+	"slices"
+
+	"github.com/DerrickGold/snesrecomp-go/internal/ir"
+)
+
+// MemoryPlan describes a complete local cycle. Its windows bound all
+// iterations before the first observable operation. In particular there
+// is no speculative prefix to replay after a mapper read or WRAM store.
+type MemoryPlan struct {
+	Reads, Stores int
+	Counter       *MemoryCounter  `json:",omitempty"`
+	Descending    ir.Reg          `json:",omitempty"`
+	Pointers      []PointerWindow `json:",omitempty"`
+}
+
+type PointerWindow struct {
+	Slot  uint32
+	Long  bool
+	Write bool
+	// End is relative to the loaded pointer, plus an optional entry index.
+	Index ir.Reg
+	End   uint32
+}
+
+func (g *Graph) addMemoryLoops() {
+	claimed := make([]bool, len(g.Nodes))
+	for _, p := range g.State {
+		for _, b := range p.Blocks {
+			if b.Depth == 0 {
+				claimed[b.Node] = true
+			}
+		}
+	}
+	// A complete lookup function already owns its inner loops.
+	lookups := map[int]bool{}
+	for _, p := range g.LoweredLookups {
+		lookups[p.Owner] = true
+	}
+	var order []*Loop
+	for i := range g.Loops {
+		l := &g.Loops[i]
+		if len(l.Entries) == 1 && len(l.Calls) == 0 && len(l.Guards) == 0 && len(l.Exits) > 0 && len(l.Members) <= maxStateBlocks {
+			order = append(order, l)
+		}
+	}
+	// Prefer an enclosing cycle when all its paths pass. A rejected
+	// enclosing loop leaves each inner loop available for consideration.
+	slices.SortStableFunc(order, func(a, b *Loop) int { return len(b.Members) - len(a.Members) })
+	for _, l := range order {
+		h := l.Entries[0]
+		if claimed[h] || lookups[g.Nodes[h].Owner] {
+			continue
+		}
+		if p := g.memoryLoop(l, claimed); p != nil {
+			for _, b := range p.Blocks {
+				claimed[b.Node] = true
+			}
+			g.State = append(g.State, p)
+			l.Check.Result = "memory"
+		}
+	}
+}
+
+func (g *Graph) memoryLoop(l *Loop, claimed []bool) *StatePlan {
+	head := l.Entries[0]
+	root := &g.Nodes[head]
+	p := &StatePlan{Owner: root.Owner, Header: head, Root: root.Start, PStack: root.PStack, PDepth: root.PDepth, Kind: "loop",
+		Memory: &MemoryPlan{}, Traversal: &TraversalPlan{}, Recovery: &RecoveryPlan{}}
+	for _, e := range l.Exits {
+		if e.Reason != "branch" {
+			return nil
+		}
+	}
+	ids := map[int]int{head: 0}
+	for _, id := range l.Members {
+		if id != head {
+			ids[id] = len(ids)
+		}
+	}
+	p.Blocks = make([]StateNode, len(ids))
+	seg := segment{g: g, plan: p}
+	size := 0
+	for _, id := range l.Members {
+		n := &g.Nodes[id]
+		if claimed[id] || n.Owner != p.Owner || !sameStatus(root, n, true) || n.Start.M != root.Start.M || n.Start.X != root.Start.X {
+			return nil
+		}
+		b, _, ok := n.localStep(id, true)
+		if !ok {
+			return nil
+		}
+		size += len(b.Body)
+		if size > maxStateInstructions {
+			return nil
+		}
+		for _, e := range b.effects {
+			p.Binary = p.Binary || e.Decimal
+			p.CheckDB = p.CheckDB || e.CheckDB
+		}
+		for k, to := range n.Next {
+			dst, inside := ids[to]
+			if !inside {
+				v := &g.Nodes[to]
+				if v.Owner != p.Owner || !sameStatus(root, v, true) || v.Start.M != root.Start.M || v.Start.X != root.Start.X || v.Start.Address>>16 != root.Start.Address>>16 {
+					return nil
+				}
+				dst = seg.exit(to)
+			}
+			if k == 0 {
+				b.Next = dst
+			} else {
+				b.Taken = dst
+			}
+		}
+		p.Blocks[ids[id]] = b
+	}
+	if len(p.Exits) == 0 {
+		return nil
+	}
+	p.Exit, p.End = p.Exits[0].Node, p.Exits[0].Key
+	// Keep the original latch for proving progress. Dead-state removal
+	// may remove its final flag writes or change operation numbering.
+	facts := p.indexInputs()
+	bounds := p.memoryBounds(facts)
+	p.exitState(g)
+	if !p.solveState() || !p.memoryWindows(bounds, facts) {
+		return nil
+	}
+	return p
+}
+
+// Each bound is either a constant maximum or the live entry index plus
+// a displacement. Unsigned positive increments that wrap only reduce
+// that upper bound. Do not treat a decrement that way without proving
+// termination at zero or a sign change.
+type memoryBound struct {
+	entry ir.Reg
+	extra uint32
+}
+
+func (p *StatePlan) memoryBounds(facts []indexFacts) map[ir.Reg]memoryBound {
+	bounds := map[ir.Reg]memoryBound{}
+	var changes ir.ContinuationState
+	latch := -1
+	for i, b := range p.Blocks {
+		for _, e := range b.effects {
+			changes |= e.Defs
+		}
+		if b.Next == 0 || b.Taken == 0 {
+			if latch != -1 || b.Next == 0 {
+				latch = -2
+			} else {
+				latch = i
+			}
+		}
+	}
+	for _, r := range []ir.Reg{ir.X, ir.Y} {
+		if addressBase(ir.SegRef{Index: &r}).invariant(changes) {
+			bounds[r] = memoryBound{entry: r}
+		}
+	}
+	if latch < 0 {
+		return bounds
+	}
+	b := p.Blocks[latch]
+	if b.Branch == nil || b.Branch.TakeIf != 0 || len(b.Body) == 0 {
+		return bounds
+	}
+	end := len(b.Body) - 1
+	limit := uint32(0xffff) >> (8 * p.Root.X)
+	if count, ok := single[ir.IncMem](b.Body[end]); ok && b.Branch.Flag == ir.ZF && count.Seg.Kind == ir.Direct && count.Seg.Index == nil && len(p.Blocks) == 1 && p.Root.X == 0 {
+		if c := p.directCounter(count); c != nil {
+			p.Memory.Counter = c
+			bounds[ir.X] = memoryBound{entry: ir.X}
+			bounds[ir.Y] = memoryBound{entry: ir.Y}
+		}
+		return bounds
+	}
+	cmp, r, compare := immediateALU(b.Body[end], ir.Compare)
+	if compare {
+		op := b.Body[end][2].(ir.Alu)
+		if cmp == 0 || cmp > limit || op.Width != 2-int(p.Root.X) || op.Omit != 0 {
+			return bounds
+		}
+		end--
+	} else {
+		op, ok := single[ir.IncReg](b.Body[end])
+		if !ok {
+			return bounds
+		}
+		r = op.Reg
+	}
+	if r != ir.X && r != ir.Y || !addressBase(ir.SegRef{Index: &r}).invariant(facts[latch].changed) {
+		return bounds
+	}
+	step := 0
+	for ; end >= 0; end-- {
+		op, ok := single[ir.IncReg](b.Body[end])
+		if !ok || op.Reg != r {
+			break
+		}
+		step += op.Delta
+	}
+	if step == 0 || step > int(limit) || step < -int(limit) || writesIndex(b.Body[:end+1], r) {
+		return bounds
+	}
+	ind := &Induction{Reg: r, Stride: 1}
+	var trips uint32
+	switch {
+	case compare && step > 0:
+		stride := uint32(step)
+		switch b.Branch.Flag {
+		case ir.ZF: // BNE must hit the limit exactly, before wrapping.
+			if stride > cmp || stride&(stride-1) != 0 {
+				return bounds
+			}
+			ind.Min, ind.Max, ind.Stride = cmp%stride, cmp-stride, stride
+		case ir.C: // BCC permits overshoot but not wraparound.
+			if cmp-1+stride > limit {
+				return bounds
+			}
+			ind.Max = cmp - 1
+		default:
+			return bounds
+		}
+		bounds[r] = memoryBound{extra: ind.Max}
+		trips = (ind.Max-ind.Min)/stride + 1
+	case !compare && step < 0 && b.Branch.Flag == ir.N && uint32(-step) <= limit/2+1:
+		ind.Max = limit / 2
+		bounds[r] = memoryBound{entry: r}
+	case !compare && step < 0 && b.Branch.Flag == ir.ZF && (-step)&(-step-1) == 0:
+		ind.Min, ind.Max, ind.Stride = uint32(-step), limit, uint32(-step)
+		bounds[r] = memoryBound{entry: r}
+	default:
+		return bounds
+	}
+	p.Traversal.Index = ind
+	// A second cursor can advance at a different rate on each arm.
+	// Sum over all arms only when the latch cuts every cycle.
+	other := ir.X
+	if r == ir.X {
+		other = ir.Y
+	}
+	if d, ok := p.cursorAdvance(other); ok {
+		switch {
+		case d > 0 && trips > 0 && uint32(d) <= limit/trips:
+			bounds[other] = memoryBound{entry: other, extra: uint32(d) * (trips - 1)}
+		case d < 0 && step < 0 && d >= step:
+			// At most (counter-Min)/(-step) backedges. If the second
+			// index falls no faster, this one guard excludes underflow
+			// at every subsequent header. The final decrement may wrap.
+			bounds[other] = memoryBound{entry: other}
+			p.Memory.Descending = other
+		}
+	}
+	return bounds
+}
+
+func (p *StatePlan) cursorAdvance(r ir.Reg) (int, bool) {
+	seen := make([]uint8, len(p.Blocks))
+	var total int
+	var visit func(int) bool
+	visit = func(i int) bool {
+		if seen[i] != 0 {
+			return seen[i] == 2
+		}
+		seen[i] = 1
+		b := p.Blocks[i]
+		for _, ops := range b.Body {
+			for _, raw := range ops {
+				if addressBase(ir.SegRef{Index: &r}).invariant(ir.RegionIndexWrites(raw)) {
+					continue
+				}
+				op, ok := raw.(ir.IncReg)
+				if !ok || op.Delta < -65535 || op.Delta > 65535 || total < 0 && op.Delta > 0 || total > 0 && op.Delta < 0 {
+					return false
+				}
+				total += op.Delta
+			}
+		}
+		for _, dst := range []int{b.Next, b.Taken} {
+			if dst > 0 && !visit(dst) {
+				return false
+			}
+		}
+		seen[i] = 2
+		return true
+	}
+	ok := visit(0)
+	return total, ok
+}
+
+// Compute windows from the final operation stream, after liveness. Earlier
+// index changes can only invalidate facts. They cannot justify reading an
+// old value on the other side of a join.
+func (p *StatePlan) memoryWindows(bounds map[ir.Reg]memoryBound, facts []indexFacts) bool {
+	a := &AddressPlan{IndependentPB: p.independentPB(), NoRetry: true, ops: map[addressSite]Access{}}
+	t := p.Traversal
+	indexed := false
+	usedDescending := false
+	var pointerReads []addressSite
+	for i, b := range p.Blocks {
+		changed := facts[i].changed
+		for j, ins := range b.Body {
+			for k, raw := range ins {
+				var s ir.SegRef
+				var width int
+				write := false
+				switch op := raw.(type) {
+				case ir.Read:
+					s, width = op.Seg, op.Width
+				case ir.Write:
+					s, width, write = op.Seg, op.Width, true
+				case ir.IncMem:
+					s, width, write = op.Seg, op.Width, true
+				default:
+					changed |= ir.RegionIndexWrites(raw)
+					continue
+				}
+				if write {
+					p.Memory.Stores++
+				} else {
+					p.Memory.Reads++
+				}
+				var v memoryBound
+				if s.Index != nil {
+					indexed = true
+					r := *s.Index
+					x, ok := bounds[r]
+					switch {
+					case ok && addressBase(s).invariant(changed):
+						v = x
+						usedDescending = usedDescending || r == p.Memory.Descending
+					case p.Root.X != 0:
+						v.extra = 255
+					default:
+						v.extra = 65535
+						if lim, ok := indexLimit(b, j, r); ok && k == 0 {
+							v.extra = lim
+						}
+					}
+				}
+				site := addressSite{i, j, k}
+				a.Checks++
+				if s.Kind == ir.DPIndirect || s.Kind == ir.DPIndirectLong {
+					indexed = true
+					w := PointerWindow{Slot: s.Offset, Long: s.Kind == ir.DPIndirectLong, Index: v.entry, End: v.extra + uint32(width), Write: write}
+					if w.End > 0x10000 || !p.Memory.addPointer(w) {
+						return false
+					}
+					a.ops[site] = Access{Covered: true, Preloaded: true}
+					if !write {
+						pointerReads = append(pointerReads, site)
+					}
+					continue
+				}
+				w := TraversalWindow{Kind: s.Kind, Index: v.entry, First: s.Offset, End: s.Offset + uint32(width) + v.extra, Write: write}
+				switch s.Kind {
+				case ir.Long:
+					switch *s.Bank {
+					case 0x7e, 0x7f:
+						w.Kind = ir.WorkRAM
+						if *s.Bank == 0x7f {
+							w.First += 0x10000
+							w.End += 0x10000
+						}
+					default:
+						if write || !highTable(s) {
+							return false
+						}
+						w.High = true
+					}
+				case ir.AbsoluteBank:
+					// Do not clone register programming loops. Only the WRAM
+					// banks can take the direct high store path.
+					if s.Offset >= 0x2000 && s.Offset < 0x8000 {
+						return false
+					}
+					w.High = !write && highTable(s)
+				case ir.Direct, ir.WorkRAM:
+				default:
+					return false
+				}
+				if w.Kind == ir.WorkRAM {
+					if w.End > 0x20000 {
+						return false
+					}
+				} else if w.End > 0x10000 || w.Kind == ir.Direct && w.End > 0x2000 {
+					return false
+				}
+				if w.High {
+					t.TableReads++
+				}
+				a.ops[site] = Access{Covered: true, BusRead: w.High}
+				mergeWindow(&t.Entry, w)
+			}
+		}
+	}
+	if !usedDescending {
+		p.Memory.Descending = ""
+	}
+	for _, v := range p.Memory.Pointers {
+		size := uint32(2)
+		if v.Long {
+			size++
+		}
+		for _, w := range t.Entry {
+			// This alias test would unconditionally reject at runtime.
+			if w.Write && w.Kind == ir.Direct && w.Index == "" && w.First < v.Slot+size && w.End > v.Slot {
+				return false
+			}
+		}
+		if v.Write {
+			continue
+		}
+		for _, site := range pointerReads {
+			s := p.Blocks[site.block].Body[site.ins][site.op].(ir.Read).Seg
+			if s.Offset == v.Slot && (s.Kind == ir.DPIndirectLong) == v.Long {
+				access := a.ops[site]
+				access.BusRead = true
+				a.ops[site] = access
+			}
+		}
+	}
+	if !indexed || p.Memory.Stores == 0 {
+		return false
+	}
+	p.Addresses = a
+	return true
+}
+
+func (m *MemoryPlan) addPointer(w PointerWindow) bool {
+	for i := range m.Pointers {
+		v := &m.Pointers[i]
+		if v.Slot == w.Slot && v.Long == w.Long {
+			if v.Index != w.Index {
+				return false
+			}
+			v.Write = v.Write || w.Write
+			v.End = max(v.End, w.End)
+			return true
+		}
+	}
+	m.Pointers = append(m.Pointers, w)
+	return true
+}
+
+// MemoryCounter is the last instruction before BNE. Each visit changes
+// one direct-page counter, including the initial zero (a full wrap).
+type MemoryCounter struct {
+	Offset       uint32
+	Width, Delta int
+	StepX, StepY uint32
+}
+
+// A memory bound is valid only if no other store can change its value.
+// Limit this proof to a single latch with monotonically advancing cursors.
+// Every cursor use must precede its increments. The preflight verifies
+// disjoint physical addresses and the final in-range access of each array.
+func (p *StatePlan) directCounter(count ir.IncMem) *MemoryCounter {
+	b := p.Blocks[0]
+	c := &MemoryCounter{Offset: count.Seg.Offset, Width: count.Width, Delta: count.Delta}
+	var changed ir.ContinuationState
+	stores := 0
+	for _, ops := range b.Body[:len(b.Body)-1] {
+		for _, op := range ops {
+			var s ir.SegRef
+			switch v := op.(type) {
+			case ir.Write:
+				if v.Seg.Kind != ir.AbsoluteBank || v.Seg.Index == nil {
+					return nil
+				}
+				stores++
+				s = v.Seg
+			case ir.IncMem:
+				return nil
+			case ir.Read:
+				s = v.Seg
+			default:
+				changes := ir.RegionIndexWrites(op)
+				if changes == 0 {
+					continue
+				}
+				step, ok := op.(ir.IncReg)
+				if !ok || step.Delta < 0 || step.Delta > 65535 {
+					return nil
+				}
+				if step.Reg == ir.X {
+					c.StepX += uint32(step.Delta)
+				} else {
+					c.StepY += uint32(step.Delta)
+				}
+				changed |= changes
+				continue
+			}
+			if !addressBase(s).invariant(changed) {
+				return nil
+			}
+		}
+	}
+	if stores == 0 || c.StepX > 65535 || c.StepY > 65535 || c.StepX+c.StepY == 0 {
+		return nil
+	}
+	return c
+}

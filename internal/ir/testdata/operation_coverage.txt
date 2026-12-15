@@ -1,4 +1,4 @@
-# 3132 forms, 37 operation types, 110 functions with explicit IR type checks
+# 3132 forms, 37 operation types, 120 functions with explicit IR type checks
 # See docs/IR_OPERATION_AUDIT.md for the probes, operands and limitations.
 # All (+), some (~), or no (-) sampled instruction forms containing the operation.
 Operation                 Forms  EPHTDWCLSQABFXMNGR
@@ -395,9 +395,14 @@ codegen/decision.go decisionInstruction = Alu BitTest ConstI IncMem IncReg Read 
 codegen/dsp1_projection.go emitGuardedProjection = ReadReg Write
 codegen/dsp1_projection.go emitProjection = Write
 codegen/emitter.go EmitOperation = Alu BitClearMem BitSetMem BitTest BlockMove Break Call CondBranch ConstI DSP1Projection DSP1ProjectionRead ExchangeAccumulatorBytes ExchangeCarryEmulation Goto IncMem IncReg IndirectGoto Nop Pull PullReg Push PushEffectiveAddress PushReg Read ReadParameter ReadReg RepFlags Return SepFlags SetFlag SetNZ Shift ShiftRun Stop Transfer Write WriteReg
+codegen/high_dispatch.go dispatchMemory = Read Write
+codegen/lookup.go lookupOp = ExchangeAccumulatorBytes IncMem Nop Read RepFlags SepFlags Write
+codegen/lookup_locals.go beginLookupLocals = IncMem Read Write
 codegen/native_span.go spanOperation = IncMem Read ReadParameter ShiftRun Write WriteReg
 codegen/packed_families.go addressOperation = Read Write
 codegen/packed_flow.go PackedGraphEntries = CondBranch
+codegen/region_state.go algorithmMemory = BitClearMem BitSetMem IncMem Read Write
+codegen/region_state.go regionInstruction = ExchangeAccumulatorBytes IncMem Nop Read RepFlags SepFlags Write
 codegen/whole_locals.go wholeLocalBody = Alu IncMem Read Write
 codegen/wram_gather.go WRAMGatherHelper = IncMem Read Write
 emitter/call_widths.go markCalls = Call
@@ -440,6 +445,7 @@ ir/dsp1_projection.go GuardedProjection = Read Write
 ir/dsp1_projection.go ProjectionPayloadSafe = Alu BitTest ConstI IncReg Nop Read ReadReg RepFlags SepFlags SetFlag SetNZ Shift Write WriteReg
 ir/effects.go LocalRegisterEffect = Alu IncReg Shift ShiftRun Transfer
 ir/effects.go OperationEffects = BitClearMem BitSetMem BlockMove ConstI IncMem Nop Pull PullReg Push PushEffectiveAddress PushReg Read ReadParameter ReadReg SetNZ Write WriteReg
+ir/graph_state.go EliminateState = CondBranch
 ir/interrupt.go InterruptCall = Call
 ir/interrupt.go interruptReturn = Return
 ir/interrupt.go interruptSaves = RepFlags SepFlags
@@ -459,6 +465,10 @@ ir/priority_select.go selectHead = ConstI
 ir/priority_select.go selectLoad = SetNZ WriteReg
 ir/priority_select.go selectRead = Read
 ir/read_sites.go AnnotateRdnmiReads = Read
+ir/region_scalar.go LookupInstruction = ExchangeAccumulatorBytes Nop RepFlags SepFlags
+ir/region_scalar.go RegionStep = ExchangeAccumulatorBytes Nop RepFlags SepFlags
+ir/region_scalar.go regionEffects = ExchangeAccumulatorBytes IncMem Nop PullReg PushReg Read RepFlags SepFlags Write
+ir/region_scalar.go regionInstruction = Alu ExchangeAccumulatorBytes IncMem Nop Read RepFlags SepFlags Write WriteReg
 ir/regions.go regionFingerprint = Return
 ir/register_fusion.go accumulatorShift = ReadReg Shift WriteReg
 ir/register_fusion.go asShiftRun = ShiftRun
@@ -476,7 +486,7 @@ ir/shared_calls.go BindInstruction = ConstI IncMem Read Write
 ir/shared_continuation.go SharedContinuations = CondBranch IncReg Transfer WriteReg
 ir/state_liveness.go PruneState = CondBranch
 ir/state_liveness.go liveEffects = SetFlag SetNZ Transfer Write
-ir/state_liveness.go pruneScalar = Alu BitTest IncMem Read SetFlag SetNZ Write WriteReg
+ir/state_liveness.go pruneWithEffects = Alu BitTest IncMem Read SetFlag SetNZ Write WriteReg
 ir/state_liveness.go stateTransfer = CondBranch
 ir/state_region.go DeferredStack = IncMem Read Write
 ir/template.go bindTemplate = Alu BitTest ConstI IncReg Nop Read ReadReg SetFlag SetNZ Shift ShiftRun Transfer Write WriteReg

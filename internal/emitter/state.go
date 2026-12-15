@@ -107,3 +107,40 @@ func joinStatePairs(c *codegen.CompactCatalog, block []instructionIR, packed boo
 	}
 	return out
 }
+
+// Run before packed/native selection. Keep decoder metadata and instruction
+// boundaries intact for every surviving operation, including runtime calls.
+func eliminateGraphState(c *codegen.CompactCatalog, order []decoder.DecodeKey, g *cfg.Graph, lowered map[decoder.DecodeKey][]instructionIR, shuttles map[decoder.DecodeKey]*returnWordShuttle, opt FunctionOptions) []ir.StateFacts {
+	f := lowerFlow(order, g, lowered, shuttles)
+	// A rejected template still reads its inputs. Make the selection here
+	// so the next round can see only the rewrites that actually survived.
+	var accept func(int, int, []ir.Op) bool
+	if c.Semantic.Profit {
+		accept = func(i, j int, ops []ir.Op) bool {
+			key, cost := ir.StateTemplate(ops)
+			return key != "" && c.UsePattern(key, cost, lowered[order[i]][j].decoded.Instruction.Address)
+		}
+	}
+	edits, facts := f.EliminateState(stateBarriers(f, order, g, shuttles, opt), accept)
+	for i, steps := range edits {
+		if len(steps) == 0 {
+			continue
+		}
+		key := order[i]
+		code := lowered[key]
+		out := code[:0]
+		for j, ins := range code {
+			if j < len(steps) && steps[j].Changed {
+				step := steps[j]
+				c.NoteSemantic("GRAPH_STATE", ins.decoded.Instruction.Address)
+				if len(step.Ops) == 0 {
+					continue
+				}
+				ins.ops = step.Ops
+			}
+			out = append(out, ins)
+		}
+		lowered[key] = out
+	}
+	return facts
+}

@@ -26,7 +26,9 @@ uint16_t sr_platform_rom_read16(uint32_t offset) {
     return low | ((uint16_t)sr_platform_rom_read8(offset + 1u) << 8);
 }
 #endif
+static unsigned span_copies;
 void sr_platform_rom_copy(uint32_t offset,void *dest,size_t size) {
+    ++span_copies;
     for(size_t i=0;i<size;++i) ((uint8_t *)dest)[i]=sr_platform_rom_read8(offset+i);
 }
 uint8 RtlReadRomByteAt(uint32 offset) { return g_rom ? g_rom[offset] : sr_platform_rom_read8(offset); }
@@ -52,6 +54,65 @@ static void chip_write(Dsp1 *d,bool status,uint8_t value) {
     (void)d;
     unsigned i=chip_access++;
     if(i<2) {chip_bytes[i]=value;chip_status[i]=status;}
+}
+
+static void test_rom_span(Cart *cart) {
+    uint8_t data[8];
+    const uint32_t size = cart->romSize;
+#if !SNESRECOMP_ROM_SHADOW
+    /* Both mappers wrap the bank number. Include an unaligned word,
+     * a cache-page crossing, and an exact end-of-bank read. */
+    for (unsigned hi = 0; hi < 2; ++hi) {
+        cart->type = hi ? SR_CART_MAPPING_HIROM : SR_CART_MAPPING_LOROM;
+        const uint32_t base = hi ? 0x38000u : 0x18000u;
+        const uint16_t sites[] = {0x8000u, 0x801du, 0xfff8u};
+        for (unsigned i = 0; i < sizeof sites / sizeof sites[0]; ++i) {
+#if SNESRECOMP_ROM_PAGING
+            span_copies = 0;
+#endif
+            check(sr_bus_read_rom_span(0x83, sites[i], data, sizeof data) &&
+                  memcmp(data, rom + base + (sites[i] & 0x7fffu), sizeof data) == 0,
+                  "mapped record differs from image");
+#if SNESRECOMP_ROM_PAGING
+            check(span_copies == (g_rom == NULL), "expected a single paged copy");
+#endif
+        }
+    }
+    cart->romSize = 0x8006;
+    check(sr_bus_read_rom_span(0, 0x8000, data, 6), "exact physical bound");
+#else
+    check(!sr_bus_read_rom_span(0, 0x8000, data, sizeof data), "shadow bypass");
+#endif
+    memset(data, 0xa5, sizeof data);
+    const uint16_t reg = last_register;
+    const uint64_t cycles = g_main_cpu_cycles_estimate;
+#if SNESRECOMP_ROM_PAGING
+    span_copies = 0;
+#endif
+    cart->romSize = 0x8006;
+    check(!sr_bus_read_rom_span(0, 0x8000, data, 7), "physical wrap");
+    cart->romSize = size;
+    cart->type = 0xff;
+    check(!sr_bus_read_rom_span(0, 0x8000, data, 2), "unsupported mapper");
+    cart->type = SR_CART_MAPPING_HIROM;
+    check(!sr_bus_read_rom_span(0, 0xfff9, data, 8) &&
+          !sr_bus_read_rom_span(0, 0x8000, data, UINT32_MAX) &&
+          !sr_bus_read_rom_span(0, 0x8000, NULL, 2) &&
+          !sr_bus_read_rom_span(0, 0x8000, data, 0), "invalid span");
+    g_sr_runner_event_mask = SR_EVENT_MASK_REGISTER_ACCESS;
+    check(!sr_bus_read_rom_span(0x7e, 0x8000, data, 2) &&
+          !sr_bus_read_rom_span(0x7f, 0x8000, data, 2) &&
+          !sr_bus_read_rom_span(0, 0x4210, data, 2) &&
+          !sr_bus_read_rom_span(0x80, 0x2140, data, 2) &&
+          !sr_bus_read_rom_span(0x80, 0x7fff, data, 2), "non-ROM span");
+    g_sr_runner_event_mask = 0;
+    check(last_register == reg && g_main_cpu_cycles_estimate == cycles,
+          "failed span touched a hardware register");
+    for (unsigned i = 0; i < sizeof data; ++i)
+        check(data[i] == 0xa5, "failed span altered destination");
+#if SNESRECOMP_ROM_PAGING
+    check(!span_copies, "failed span visited pager");
+#endif
 }
 
 int main(void) {
@@ -93,6 +154,7 @@ int main(void) {
         if(paged) continue;
 #endif
         g_rom=paged?NULL:rom;
+        test_rom_span(&cart);
         for(unsigned bank=0;bank<256;++bank) {
             for(unsigned address=0x8000;address<0xffff;++address) {
                 uint8_t b=(cpu_read8)(&cpu,bank,address);

@@ -3,17 +3,21 @@ package codegen
 import (
 	"crypto/sha256"
 	"fmt"
+	"maps"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
 
 	"github.com/DerrickGold/snesrecomp-go/internal/ir"
+	"github.com/DerrickGold/snesrecomp-go/internal/ir/regions"
 )
 
 // CompactCatalog is shared by the emit workers in one regeneration pass.
 // Names depend on their definitions, independently of worker ordering.
 type CompactCatalog struct {
+	LookupPlans       map[ir.HandlerKey]*regions.LookupPlan
+	RegionState       map[ir.HandlerKey][]*regions.StatePlan
 	Effectiveness     *Effectiveness
 	InterruptRoots    map[uint32]ir.InterruptRoot
 	InterruptPrograms map[uint32]bool // static interrupt reachability, only for register programming
@@ -95,6 +99,7 @@ type CompactCatalog struct {
 }
 
 type compactDefinition struct {
+	requires    []string
 	attribute   string
 	declaration string
 	body        string
@@ -133,16 +138,16 @@ func compactSymbol(prefix, body string) string {
 	return fmt.Sprintf("sr_compact_%s_%x", prefix, sum[:12])
 }
 
-func (catalog *CompactCatalog) helper(prefix, result, params, body string) string {
+func (catalog *CompactCatalog) helper(prefix, result, params, body string, requires ...string) string {
 	name := compactSymbol(prefix, result+"("+params+")\n"+body)
-	return catalog.defineHelper(name, result, params, body, "")
+	return catalog.defineHelper(name, result, params, body, "", requires...)
 }
 
-func (catalog *CompactCatalog) defineHelper(name, result, params, body, attribute string) string {
+func (catalog *CompactCatalog) defineHelper(name, result, params, body, attribute string, requires ...string) string {
 	declaration := fmt.Sprintf("%s %s(%s)", result, name, params)
 	catalog.mu.Lock()
 	defer catalog.mu.Unlock()
-	catalog.helpers[name] = compactDefinition{declaration: declaration, body: body, attribute: attribute}
+	catalog.helpers[name] = compactDefinition{declaration: declaration, body: body, attribute: attribute, requires: requires}
 	return name
 }
 
@@ -410,7 +415,7 @@ func (catalog *CompactCatalog) SourcesWithRunSites(used map[string]bool, registr
 	var h, c strings.Builder
 	h.WriteString("#ifndef SR_GENERATED_COMPACT_V2_H\n#define SR_GENERATED_COMPACT_V2_H\n#include \"snesrecomp/game/cpu.h\"\n#include \"snesrecomp/game/trace.h\"\n")
 	c.WriteString("/* Auto-generated compact opcode and dispatch helpers. */\n#include <stddef.h>\n#include \"snesrecomp/game/trace.h\"\n#include \"snesrecomp/game/generated_support.h\"\n#include \"compact_v2.h\"\n")
-	if catalog.Semantic.Loops {
+	if catalog.Semantic.Loops || catalog.Semantic.RegionState {
 		c.WriteString("#include <string.h>\n")
 	}
 	if catalog.Semantic.Proofs {
@@ -455,6 +460,26 @@ func (catalog *CompactCatalog) SourcesWithRunSites(used map[string]bool, registr
 	}
 	if catalog.ShareNZ {
 		writeCompactNZ(&c)
+	}
+	// The final caller scan sees only public roots. Keep their transitive
+	// support even when every use is inside another compact helper.
+	if used != nil {
+		reachable := maps.Clone(used)
+		var visit func(string)
+		visit = func(name string) {
+			for _, next := range catalog.helpers[name].requires {
+				if !reachable[next] {
+					reachable[next] = true
+					visit(next)
+				}
+			}
+		}
+		for name, live := range used {
+			if live {
+				visit(name)
+			}
+		}
+		used = reachable
 	}
 	names := make([]string, 0, len(catalog.helpers))
 	for name := range catalog.helpers {

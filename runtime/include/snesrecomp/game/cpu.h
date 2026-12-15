@@ -377,6 +377,17 @@ static inline void cpu_mirrors_to_p(CpuState *cpu) {
 
 uint8 cpu_read8(CpuState *cpu, uint8 bank, uint16 address);
 uint16 cpu_read16(CpuState *cpu, uint8 bank, uint16 address);
+/* Copy a nonempty, contiguous upper-bank ROM span into caller-owned
+ * scratch. Failure leaves the destination untouched and never visits the
+ * register, SRAM, coprocessor or shadow read paths. Older adapters may
+ * expose only the ordinary word API. */
+/* -DSNESRECOMP_HAS_ROM_SPAN=1 lets generated scatter loops request
+ * one checked ROM span from a pager. Individual reads remain the default
+ * because mapper and page-copy overhead vary between targets. */
+#ifndef SNESRECOMP_HAS_ROM_SPAN
+#define SNESRECOMP_HAS_ROM_SPAN 0
+#endif
+int sr_bus_read_rom_span(uint8 bank, uint16 address, void *dest, uint32 length);
 /* Carry the issuing guest PC to a possible RDNMI side effect. Other addresses
  * use the normal bus path, including live bank decoding. */
 uint8 cpu_read8_at(CpuState *cpu, uint8 bank, uint16 address, uint32 read_site_pc24);
@@ -496,6 +507,7 @@ static inline void sr_bus_write16(CpuState *cpu, uint8 bank, uint16 address, uin
  * requires a live register file. Commit the final latches and the same
  * number of hardware accesses as the slow bus path. */
 int sr_unobserved_wram(unsigned math);
+uint32 *sr_command_frame(CpuState *cpu, uint16 entry_s);
 void sr_commit_multiply(uint8 multiplicand, uint16 product, unsigned accesses);
 
 // Generated code may use these only for fully proven WRAM transfers.

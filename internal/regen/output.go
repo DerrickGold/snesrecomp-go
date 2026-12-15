@@ -18,7 +18,7 @@ var (
 	topLevelFunctionRE      = regexp.MustCompile(`(?m)^(?:RecompReturn|void)\s+([A-Za-z_]\w*)\(CpuState \*cpu\) \{`)
 	variantSuffixRE         = regexp.MustCompile(`_M[01]X[01]$`)
 	syntheticNameRE         = regexp.MustCompile(`^bank_([0-9A-Fa-f]{2})_([0-9A-Fa-f]{4})$`)
-	compactSupportReference = regexp.MustCompile(`\bsr_compact_(?:op|macro|gather|ppu_writes|irq_dma|irq_registers|proof|interrupt|counted_loop|callback|chain|decimal|route|sequence|dispatch|callsite)_[0-9a-f]{24}\b`)
+	compactSupportReference = regexp.MustCompile(`\bsr_compact_(?:op|macro|gather|ppu_writes|irq_dma|irq_registers|proof|interrupt|counted_loop|region_state|scatter|lookup_chain|callback|chain|decimal|route|sequence|dispatch|callsite)_[0-9a-f]{24}\b`)
 	regionOwnerPCRE         = regexp.MustCompile(`/\*\s*resumable-region owner_pc:\$([0-9A-Fa-f]{4})\s*\*/`)
 )
 

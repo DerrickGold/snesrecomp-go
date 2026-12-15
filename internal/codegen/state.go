@@ -11,6 +11,10 @@ import (
 // real CPU loads. The guarding branch has established fixed widths and
 // binary mode for any arithmetic in the region.
 func BeginState(inputs ir.ContinuationState, m, x string) string {
+	return beginState(inputs, m, x, false)
+}
+
+func beginState(inputs ir.ContinuationState, m, x string, checkpoint bool) string {
 	var init []string
 	for _, r := range wholeFields {
 		if inputs.Has(r) {
@@ -19,7 +23,11 @@ func BeginState(inputs ir.ContinuationState, m, x string) string {
 		}
 	}
 	init = append(init, ".m_flag = "+m, ".x_flag = "+x)
-	return fmt.Sprintf("      { struct { uint16 A, X, Y; uint8 P, _flag_N, _flag_Z, _flag_C, _flag_V, m_flag, x_flag, _flag_D; } state = { %s }, *cpu = &state;\n", strings.Join(init, ", "))
+	extra := ""
+	if checkpoint {
+		extra = ", saved"
+	}
+	return fmt.Sprintf("      { struct { uint16 A, X, Y; uint8 P, _flag_N, _flag_Z, _flag_C, _flag_V, m_flag, x_flag, _flag_D; } state = { %s }%s, *cpu = &state;\n", strings.Join(init, ", "), extra)
 }
 
 func CommitState(outputs ir.ContinuationState) string {

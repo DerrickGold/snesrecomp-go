@@ -839,7 +839,7 @@ func regenerate(args []string) error {
 	provenAnalysis := flags.Bool("experimental-proven-analysis", false, "apply closed static dispatch facts and exact continuation regions in memory, retaining live direct-call M/X (requires an isolated --out-dir)")
 	compactCode := flags.Bool("compact-code", false, "opt in to size-oriented native code generation")
 	packedLineBytes := flags.Int("experimental-packed-line-bytes", 0, "fit PC-ordered record groups to a target cache line without padding")
-	semanticIR := flags.String("experimental-semantic-ir", "", "experimental compact shipping IR passes, comma separated (fusion,summaries,calls,library,forward,scalars,graphs,partial,live,boundaries,profit,nested,loops,chains,entries,proofs,shared-calls,callbacks,gathers,beam-polls,ppu-writes,interrupt-frames,interrupt-dispatch,interrupt-phases,interrupt-calls,interrupt-routes,interrupt-dma,interrupt-registers,shared-proofs). entries requires latest block tracking without watchdogs. calls, nested, proofs, shared-calls and callbacks require --experimental-direct-routes")
+	semanticIR := flags.String("experimental-semantic-ir", "", "experimental compact shipping IR passes, comma separated (fusion,summaries,calls,library,forward,scalars,graphs,partial,live,boundaries,profit,nested,loops,chains,entries,proofs,shared-calls,callbacks,gathers,beam-polls,ppu-writes,interrupt-frames,interrupt-dispatch,interrupt-phases,interrupt-calls,interrupt-routes,interrupt-dma,interrupt-registers,shared-proofs,region-state,graph-state,region-addresses,region-exits,region-traversal,region-lookups,region-memory,algorithm-ir,algorithm-loops,algorithm-fill,algorithm-dispatch). entries requires latest block tracking without watchdogs. calls, nested, proofs, shared-calls and callbacks require --experimental-direct-routes")
 	packedTickets := flags.Bool("experimental-packed-tickets", false, "combine constant block PCs and resident record offsets into one argument")
 	packedNarrow := flags.Bool("experimental-packed-narrow", false, "shorten proven packed branches, handler IDs and shared address operands")
 	packedFamilies := flags.Bool("experimental-packed-families", false, "parameterize related packed memory operations")
@@ -886,6 +886,7 @@ func regenerate(args []string) error {
 	romReadHints := flags.String("rom-read-hints", "", "write indexed ROM read candidates from the discovered graphs to JSON")
 	romReadHintsOnly := flags.Bool("rom-read-hints-only", false, "stop before C emission after writing --rom-read-hints")
 	optimizationReport := flags.String("optimization-report", "", "write final compact optimization sites, proof decisions and helper bindings to JSON")
+	loopRegionReport := flags.String("loop-region-report", "", "write interprocedural loop coverage and continuation boundaries to JSON")
 	regionReport := flags.String("region-report", "", "write a report of lowered IR regions and known paths to this JSON file")
 	var regionRoots []regen.RegionRoot
 	flags.Func("region-root", "group and hexadecimal guest entry GROUP=BB:AAAA (repeatable, requires --region-report)", func(value string) error {
@@ -1060,6 +1061,7 @@ func regenerate(args []string) error {
 		ROMReadHintsOnly:              *romReadHintsOnly,
 		OptimizationReport:            *optimizationReport,
 		RegionReport:                  *regionReport,
+		LoopRegionReport:              *loopRegionReport,
 		RegionRoots:                   regionRoots,
 		RegionSelectors:               regionSelectors,
 		RegionDispatch:                regionDispatch,

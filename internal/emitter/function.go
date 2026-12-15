@@ -12,6 +12,7 @@ import (
 	"github.com/DerrickGold/snesrecomp-go/internal/cpu65816"
 	"github.com/DerrickGold/snesrecomp-go/internal/decoder"
 	"github.com/DerrickGold/snesrecomp-go/internal/ir"
+	"github.com/DerrickGold/snesrecomp-go/internal/ir/regions"
 	"github.com/DerrickGold/snesrecomp-go/internal/lowering"
 	"github.com/DerrickGold/snesrecomp-go/internal/rom"
 )
@@ -42,6 +43,7 @@ type FunctionOptions struct {
 	ShareReturnBlocks    bool
 	OutlineFunctionEntry bool
 	InventoryRegions     bool
+	InventoryLoops       bool
 	ShareIRRoutines      bool
 	// ParkClosedWaits opts into the runner's non-returning WAI contract.
 	ParkClosedWaits   bool
@@ -90,6 +92,7 @@ type RegionCall struct {
 }
 
 type FunctionResult struct {
+	LoopUnit                  *regions.Unit
 	InterruptCallees          []uint32 // local, statically resolved edges during discovery
 	ThreadedRoutine           *ir.ThreadedRoutine
 	threaded                  *threadedBody
@@ -428,8 +431,14 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 			}
 		}
 	}
-	if compact && context.Compact.Semantic.Live && options.RegionBody == nil && options.RegionWrapper == nil && options.HLEFunction == "" && options.HLEFunctionIf.Function == "" && options.TailCallPC == nil && !options.HLESPCUpload {
-		pruneCPUState(context.Compact, order, controlFlow, lowered, shuttles, options)
+	var stateFacts []ir.StateFacts
+	if compact && (context.Compact.Semantic.Live || context.Compact.Semantic.GraphState) && options.RegionBody == nil && options.RegionWrapper == nil && options.HLEFunction == "" && options.HLEFunctionIf.Function == "" && options.TailCallPC == nil && !options.HLESPCUpload {
+		if context.Compact.Semantic.Live {
+			pruneCPUState(context.Compact, order, controlFlow, lowered, shuttles, options)
+		}
+		if context.Compact.Semantic.GraphState && options.StripEntryNames && result.GarbageBRK == nil {
+			stateFacts = eliminateGraphState(context.Compact, order, controlFlow, lowered, shuttles, options)
+		}
 	}
 	context.ROMMapper = image.Mapper()
 	context.CurrentName = name
@@ -477,8 +486,15 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 	routes := irqEligible && context.Compact.Semantic.NeedsInterruptFlow() &&
 		(context.Compact.InterruptRoots[entryPC] != ir.NoInterrupt || context.Compact.InterruptChildren[entryPC])
 	var irq map[decoder.DecodeKey][]ir.InterruptRun
-	if planSharing || inventory || shareRoutine || wholeRuns || summarize || frames || routes || collectIO {
+	captureLoops := options.InventoryLoops && options.HLEFunction == "" && result.GarbageBRK == nil
+	if captureLoops || planSharing || inventory || shareRoutine || wholeRuns || summarize || frames || routes || collectIO {
 		flow = lowerFlow(order, controlFlow, lowered, shuttles)
+		if captureLoops {
+			result.LoopUnit = loopUnit(flow, order, controlFlow, options)
+			for i := range stateFacts {
+				result.LoopUnit.Blocks[i].State = &stateFacts[i]
+			}
+		}
 		if frames {
 			irq = interruptRuns(context, flow, order, lowered, options)
 		}
@@ -990,14 +1006,21 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 		result.compactFlowRegions = verifyCompactIRRegions(flowRegions, flow, order, blockLines)
 	}
 
+	var pending []statePlacement
+	if context.Compact != nil && len(context.Compact.RegionState) > 0 && options.StripEntryNames &&
+		options.RegionWrapper == nil && options.HLEFunction == "" && options.EntrySOffset == 0 && options.TailCallPC == nil &&
+		!options.HLESPCUpload && result.GarbageBRK == nil {
+		pending = statePlacements(context.Compact, ir.HandlerKey{Address: entryPC, M: entryM, X: entryX}, order)
+	}
 	var suppressed map[decoder.DecodeKey]bool
 	if planSharing {
 		var skip []bool
 		var loops []counterPlan
 		var blocked []bool
 		passes := context.Compact.Semantic
-		if (passes.Loops || passes.Chains || passes.Entries || passes.Callbacks) && options.StripEntryNames && options.TailCallPC == nil && !options.HLESPCUpload && len(shuttles) == 0 {
+		if (passes.Loops || passes.Chains || passes.Entries || passes.Callbacks || len(pending) > 0) && options.StripEntryNames && options.TailCallPC == nil && !options.HLESPCUpload && len(shuttles) == 0 {
 			barriers := stateBarriers(flow, order, controlFlow, shuttles, options)
+			pinState(pending, barriers)
 			if passes.Callbacks && summarize && emitCallbacks(context.Compact, flow, order, blockLines, barriers) {
 				blocked = barriers
 			}
@@ -1024,6 +1047,12 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 				skip, suppressed = planBlockEntries(flow, order, blockLines, barriers)
 			}
 		}
+		if len(pending) > 0 {
+			if blocked == nil {
+				blocked = make([]bool, len(order))
+			}
+			pinState(pending, blocked)
+		}
 		order = compactBreakRuns(flow, order, blockLines)
 		if context.Compact.PackedFlow && options.StripEntryNames && options.TailCallPC == nil {
 			order = packFlowChecked(context.Compact, flow, order, blockLines, blocked, skip)
@@ -1031,6 +1060,9 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 		if len(loops) > 0 {
 			emitCounters(context.Compact, loops, order, blockLines)
 		}
+	}
+	if err := emitRegionState(context.Compact, pending, order, blockLines); err != nil {
+		return result, fmt.Errorf("%s: %w", name, err)
 	}
 	if context.Compact != nil && context.Compact.Semantic.Entries {
 		result.entryHeads = collectEntryHeads(context.Compact, order, blockLines, suppressed)
@@ -1106,6 +1138,27 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 		result.Source = strings.Join(source, "\n") + "\n"
 	default:
 		source := emitFunctionEntry(name, entryPC, entryM, entryX, options, result.GarbageBRK, true)
+		// Insert after the normal entry and before either packed or native
+		// lowering. Keep every original label and the full RTS contract.
+		if c := context.Compact; c != nil && options.StripEntryNames && options.HLEFunction == "" && options.HLEFunctionIf.Function == "" && options.TailCallPC == nil && options.EntrySOffset == 0 && !options.HLESPCUpload && result.GarbageBRK == nil {
+			key := ir.HandlerKey{Address: entryPC, M: entryM, X: entryX}
+			if p := c.LookupPlans[key]; p != nil {
+				helper, err := c.LookupHelper(p)
+				if err != nil {
+					return result, fmt.Errorf("%s: %w", name, err)
+				}
+				ret, err := codegen.EmitOperation(context, p.Return)
+				if err != nil {
+					return result, err
+				}
+				source = append(source, fmt.Sprintf("  if (cpu->m_flag == %du && cpu->x_flag == %du && %s(cpu)) {", entryM, entryX, helper))
+				for _, line := range ret {
+					source = append(source, "    "+line)
+				}
+				source = append(source, "  }")
+				c.NoteSemantic("LOOKUP_CHAIN", entryPC)
+			}
+		}
 		source = append(source, decodedBody...)
 		source = append(source, "  RecompStackPop();", "  return RECOMP_RETURN_NORMAL;")
 		if options.HLEFunctionIf.Family != "" {
@@ -1270,8 +1323,8 @@ func emitDecodedBody(order []decoder.DecodeKey, blockLines map[decoder.DecodeKey
 func emitBlockStatements(key decoder.DecodeKey, lines []string) []string {
 	var statements []string
 	first := 0
-	if len(lines) > 1 && (strings.HasPrefix(lines[0], "if (sr_compact_counted_loop_") || strings.HasPrefix(lines[0], "{ int _cb = sr_compact_callback_")) {
-		first = 1
+	for first+1 < len(lines) && (strings.HasPrefix(lines[first], "if (sr_compact_region_state_") || strings.HasPrefix(lines[first], "if (sr_compact_scatter_") || strings.HasPrefix(lines[first], "if (sr_compact_counted_loop_") || strings.HasPrefix(lines[first], "{ int _cb = sr_compact_callback_")) {
+		first++
 	}
 	if len(lines) == 0 || !(strings.HasPrefix(lines[first], "sr_compact_run_block(cpu, ") || strings.HasPrefix(lines[first], "for (uint32 _brk_pc = ")) {
 		statements = []string{fmt.Sprintf("    cpu_trace_block(cpu, 0x%06X);", key.PC&0xffffff), "    WatchdogCheck();"}

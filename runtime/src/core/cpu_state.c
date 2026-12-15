@@ -56,6 +56,25 @@ int sr_unobserved_wram(unsigned math) {
            !sr_runner_event_enabled(SR_EVENT_MASK_MEMORY_WRITE | SR_EVENT_MASK_REGISTER_ACCESS);
 }
 
+/* A closed command component can replace the active dispatch row only
+ * while one ordinary paired-tail driver owns it. Keep dynamic tracing,
+ * deep recursion and observed transfers on the original dispatch path. */
+uint32 *sr_command_frame(CpuState *cpu, uint16 entry_s) {
+#if SNESRECOMP_MINIMAL_ACTIVATION_STACK && !SNESRECOMP_SEMANTIC_DISPATCH_TRACE && !SNESRECOMP_TRACE && !SNESRECOMP_TRACE_RECORDER
+    const PairedTailDriver *driver = g_sr_paired_tail_driver;
+    const unsigned depth = g_dispatch_depth_count;
+    if (driver && driver->cpu == cpu && driver->entry_stack == entry_s &&
+        driver->activation_depth == g_recomp_stack_top - 1 &&
+        depth > 0 && depth <= kDispatchRepeatLimit && !g_sr_paired_tail_owner &&
+        !sr_runner_event_enabled(SR_EVENT_MASK_DYNAMIC_DISPATCH | SR_EVENT_MASK_EXECUTION_BLOCK))
+        return &g_dispatch_depth[depth - 1];
+#else
+    (void)cpu;
+    (void)entry_s;
+#endif
+    return NULL;
+}
+
 void sr_commit_multiply(uint8 multiplicand, uint16 product, unsigned accesses) {
     g_snes->multiplyA = multiplicand;
     g_snes->multiplyResult = product;
@@ -134,6 +153,24 @@ static inline int32 rom_half_offset(uint8 bank, uint16 address) {
     else if (cart->type == SR_CART_MAPPING_LOROM) raw = ((uint32)(bank & 0x7fu) << 15) | (address & 0x7fffu);
     else return -1;
     return (int32)sr_cart_wrap_offset(raw, size);
+#endif
+}
+
+int sr_bus_read_rom_span(uint8 bank, uint16 address, void *dest, uint32 length) {
+    /* Check both boundaries. A mapped offset can wrap in the middle of
+     * a guest bank on a cartridge whose size is not a power of two. */
+    const int32 offset = rom_half_offset(bank, address);
+    if (offset < 0 || !dest || !length || length > 0x10000u - address ||
+        length > g_snes->cart->romSize - (uint32)offset) return 0;
+    if (g_rom) {
+        memcpy(dest, g_rom + offset, length);
+        return 1;
+    }
+#if SNESRECOMP_ROM_PAGING
+    sr_platform_rom_copy((uint32)offset, dest, length);
+    return 1;
+#else
+    return 0;
 #endif
 }
 

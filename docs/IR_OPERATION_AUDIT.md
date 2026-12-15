@@ -101,7 +101,51 @@ The first table counts whole instruction forms containing a given operation, onc
 
 The [fixtures](../internal/ir/operation_coverage_test.go) lower all 256 opcodes at all four M/X combinations. They use the low operand bytes of $7E0024, $802100 and $81FFFF as appropriate for the addressing mode. This gives 3,072 cases plus 60 transformed or synthetic forms. These include physical WRAM, a read with an observer, DSP projection, template parameters, stack operations and fused bodies.
 
-The [source inventory](../internal/ir/operation_inventory_test.go) lists functions with explicit IR type switches or assertions in the top-level Go files of ir, lowering, codegen, emitter and regen. It uses the repository's conventional ir import name. A reference can also be a rejection. A function which delegates its checks can have no direct reference. The 70 functions are a review index. Only the probes above test behavior. No single instruction test can prove a complete graph, a single-copy return frame, an alias condition or profitability after linking.
+The [source inventory](../internal/ir/operation_inventory_test.go) lists functions with explicit IR type switches or assertions in the top-level Go files of ir, lowering, codegen, emitter and regen. It uses the repository's conventional ir import name. A reference can also be a rejection. A function which delegates its checks can have no direct reference. The snapshot header records the current number of direct consumers. Use that list as a review index and the probes above to check behavior. No single instruction test can prove a complete graph, a single-copy return frame, an alias condition or profitability after linking.
+
+## Higher-level graph checks
+
+The inventory scans top-level Go files. The [region analysis](../internal/ir/regions/high.go)
+lives in a subpackage and constructs expressions, data views, induction variables and
+function effects from existing operations. The single-instruction matrix cannot tell
+whether a whole loop, a sequence of calls or a computed return is safe to lower.
+
+Run the graph tests together with the corresponding host C and regeneration fixtures.
+
+```sh
+go test -count=1 ./internal/ir/regions
+go test -count=1 ./internal/codegen ./internal/regen \
+  -run '^Test(Algorithm|Lookup|MemoryLoop|RepeatedProducts|Scatter|Fill|Dispatch)'
+```
+
+`algorithm-ir` adds the graph report. The regeneration fixture compares its compact
+source with the same build without reporting, then checks whether `algorithm-loops`
+places the same repeated-product helper in native and packed builds. The
+`algorithm-fill` and `algorithm-dispatch` options enable additional recognizers.
+
+Review these consumers when changing an operation or a memory proof.
+
+- [Lookup locals](../internal/codegen/lookup_locals.go) track reads, writes and
+  `IncMem` together. A partial write can invalidate a wider direct-page local.
+  [Lookup emission](../internal/codegen/lookup.go) keeps stores visible to indirect
+  reads and updates the live N/Z flags on increments and decrements. Check pointer
+  overlap, bank carry, and rejection before the first write.
+- [Algorithm memory operations](../internal/codegen/region_state.go) handle
+  `Read`, `Write`, `IncMem`, `BitSetMem` and `BitClearMem` after region guards.
+  Test word boundaries and the flags computed from the original memory value
+  for TSB and TRB. The multiplication path also has to preserve the final
+  hardware latches, access count and guest stack image.
+- [Dispatch memory operations](../internal/codegen/high_dispatch.go) distinguish
+  stream reads through the mapper from guarded WRAM reads and writes.
+  [Computed-return analysis](../internal/ir/regions/high_targets.go) enumerates
+  candidate low bytes and requires a unique complete target page. The high byte
+  still needs a live check. Verify the program bank, widths, saved status,
+  aliases and return-stack bytes before relying on a recovered edge.
+
+Check both exits of a scatter helper. A retry after an accepted prefix must
+resume at the first unconsumed record. Compare the final CPU and memory state
+and check that the generated helper definition survives compact dependency
+collection. A recognized plan alone does not demonstrate that a caller used it.
 
 ## Composition results
 

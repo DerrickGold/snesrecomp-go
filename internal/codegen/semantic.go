@@ -10,6 +10,10 @@ import (
 
 // SemanticOptions is immutable once the parallel bank workers start.
 type SemanticOptions struct {
+	AlgorithmFill, AlgorithmDispatch                                    bool
+	AlgorithmIR, AlgorithmLoops                                         bool
+	RegionTraversal, RegionLookups, RegionMemory                        bool
+	GraphState, RegionState, RegionAddresses, RegionExits               bool
 	SharedProofs                                                        bool
 	InterruptDMA, InterruptRegisters                                    bool
 	InterruptFrames, InterruptDispatch, InterruptPhases, InterruptCalls bool
@@ -39,6 +43,37 @@ func ParseSemanticOptions(value string) (SemanticOptions, error) {
 	}
 	for _, s := range strings.Split(value, ",") {
 		switch s {
+		case "algorithm-ir":
+			o.AlgorithmIR = true
+		case "algorithm-dispatch", "algorithm-fill":
+			if s == "algorithm-dispatch" {
+				o.AlgorithmDispatch = true
+			} else {
+				o.AlgorithmFill = true
+			}
+			fallthrough
+		case "algorithm-loops":
+			o.AlgorithmLoops, o.AlgorithmIR, o.GraphState = true, true, true
+			fallthrough
+		case "region-memory":
+			o.RegionMemory = true
+			fallthrough
+		case "region-lookups":
+			o.RegionLookups = true
+			fallthrough
+		case "region-traversal":
+			o.RegionTraversal = true
+			fallthrough
+		case "region-exits":
+			o.RegionExits = true
+			fallthrough
+		case "region-addresses":
+			o.RegionAddresses = true
+			fallthrough
+		case "region-state":
+			o.RegionState = true
+		case "graph-state":
+			o.GraphState = true
 		case "shared-proofs":
 			o.SharedProofs = true
 		case "interrupt-dma":

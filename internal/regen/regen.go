@@ -22,6 +22,7 @@ import (
 	"github.com/DerrickGold/snesrecomp-go/internal/decoder"
 	"github.com/DerrickGold/snesrecomp-go/internal/emitter"
 	"github.com/DerrickGold/snesrecomp-go/internal/ir"
+	"github.com/DerrickGold/snesrecomp-go/internal/ir/regions"
 	"github.com/DerrickGold/snesrecomp-go/internal/rom"
 	"github.com/DerrickGold/snesrecomp-go/internal/tooling"
 )
@@ -98,6 +99,7 @@ type Options struct {
 	ROMReadHintsOnly            bool
 	OptimizationReport          string
 	RegionReport                string
+	LoopRegionReport            string
 	RegionRoots                 []RegionRoot
 	RegionSelectors             []uint32
 	RegionDispatch              []RegionDispatch
@@ -221,6 +223,9 @@ type repository struct {
 	compactShipping             bool
 	compactCode                 bool
 	inventoryRegions            bool
+	inventoryLoops              bool
+	lookupPlans                 map[ir.HandlerKey]*regions.LookupPlan
+	regionState                 map[ir.HandlerKey][]*regions.StatePlan
 	shareIRRoutines             bool
 	shareResolvedDispatch       bool
 	sharedIRRoutineStats        emitter.CompactIRFunctionStats
@@ -282,6 +287,16 @@ func Run(options Options) (Report, error) {
 	}
 	if options.ROMReadHints != "" && options.OnlyBanks != nil {
 		return Report{}, fmt.Errorf("--rom-read-hints requires whole-ROM discovery")
+	}
+	if options.LoopRegionReport != "" {
+		for _, path := range []string{options.RegionReport, options.OptimizationReport, options.ROMReadHints} {
+			if path != "" && filepath.Clean(path) == filepath.Clean(options.LoopRegionReport) {
+				return Report{}, fmt.Errorf("--loop-region-report needs its own output path")
+			}
+		}
+	}
+	if options.LoopRegionReport != "" && (options.OnlyBanks != nil || options.ROMReadHintsOnly) {
+		return Report{}, fmt.Errorf("--loop-region-report requires full regeneration")
 	}
 	if options.RegionReport != "" && options.OnlyBanks != nil {
 		return Report{}, fmt.Errorf("--region-report requires whole-ROM regeneration")
@@ -513,6 +528,7 @@ func Run(options Options) (Report, error) {
 	repo.exactDirectCallMX = options.ExperimentalExactDirectCallMX
 	repo.compactCode = options.CompactCode
 	repo.inventoryRegions = options.RegionReport != ""
+	repo.inventoryLoops = options.LoopRegionReport != "" || semantic.RegionState || semantic.AlgorithmIR
 	repo.shareIRRoutines = options.ShareIRRoutines
 	repo.shareResolvedDispatch = options.ShareResolvedDispatch
 	repo.compactShipping = options.compactShipping
@@ -675,6 +691,46 @@ func Run(options Options) (Report, error) {
 				variantPrunePassLimit)
 		}
 	}
+	loops, err := repo.loopRegions(results)
+	if err != nil {
+		return report, err
+	}
+	if semantic.AlgorithmIR {
+		loops.Algorithms = loops.Lift()
+	}
+	if semantic.RegionLookups {
+		repo.lookupPlans = loops.LookupPlans()
+	}
+	if semantic.AlgorithmLoops {
+		repo.regionState = loops.AlgorithmPlans()
+		if semantic.AlgorithmFill {
+			loops.FillPlans()
+		}
+		if semantic.AlgorithmDispatch {
+			loops.DispatchPlans(repo.regionState)
+			for _, plan := range loops.State {
+				if dp := plan.Dispatch; dp != nil {
+					bank := byte(plan.Root.Address >> 16)
+					dp.MirrorPB = canonicalBank(repo.byBank, bank^0x80) == bank
+				}
+			}
+		}
+	} else if semantic.RegionMemory {
+		repo.regionState = loops.MemoryPlans(semantic.GraphState)
+	} else if semantic.RegionTraversal {
+		repo.regionState = loops.TraversalPlans(semantic.GraphState)
+	} else if semantic.RegionExits {
+		repo.regionState = loops.ResumePlans(semantic.GraphState)
+	} else if semantic.GraphState && semantic.RegionState {
+		repo.regionState = loops.GraphPlans()
+	} else if semantic.RegionState {
+		repo.regionState = loops.StatePlans()
+	}
+	if semantic.RegionAddresses {
+		for _, p := range loops.State {
+			p.PlanAddresses()
+		}
+	}
 	if repo.compactCatalog != nil {
 		if repo.collectThreaded {
 			links := repo.planThreaded(results, options.Jobs)
@@ -752,7 +808,7 @@ func Run(options Options) (Report, error) {
 				repo.interruptChildren[owner] = true
 			}
 		}
-		if repo.semantic.NeedsInterruptFlow() || len(repo.threadedPlans) > 0 || len(repo.compactMacroSelection) > 0 || repo.semantic.Summaries || repo.semantic.Library || repo.semantic.Boundaries || repo.semantic.Chains {
+		if len(repo.lookupPlans) > 0 || len(repo.regionState) > 0 || repo.semantic.NeedsInterruptFlow() || len(repo.threadedPlans) > 0 || len(repo.compactMacroSelection) > 0 || repo.semantic.Summaries || repo.semantic.Library || repo.semantic.Boundaries || repo.semantic.Chains {
 			logf("compact code: selected %d macros with recurring guest sites", len(repo.compactMacroSelection))
 			// This uses the final variant registry. A macro replaces only
 			// straight-line effects, so it cannot change dispatch demands.
@@ -835,6 +891,11 @@ func Run(options Options) (Report, error) {
 		return report, err
 	}
 	report.Files, report.ChangedFiles = files, changed
+	if options.LoopRegionReport != "" {
+		if err := writeLoopRegions(options.LoopRegionReport, report.SemanticSourceSHA256, loops); err != nil {
+			return report, err
+		}
+	}
 	if options.OptimizationReport != "" {
 		data, e := json.Marshal(repo.compactCatalog.OptimizationReport(report.SemanticSourceSHA256, options.ExperimentalSemanticIR))
 		if e != nil {
@@ -1729,6 +1790,8 @@ func (repo *repository) parallelEntries(jobs int, only map[byte]struct{}, fn fun
 func (repo *repository) emitFunctions(jobs int, only map[byte]struct{}) (map[byte][]*emitter.FunctionResult, []*codegen.Context, error) {
 	if repo.compactCode {
 		repo.compactCatalog = codegen.NewProfiledCompactCatalog(repo.compactHotBlocks)
+		repo.compactCatalog.RegionState = repo.regionState
+		repo.compactCatalog.LookupPlans = repo.lookupPlans
 		repo.compactCatalog.NativeShortRuns = repo.nativeShortRuns
 		repo.compactCatalog.WholeRuns = repo.wholeRuns
 		repo.compactCatalog.Placement = repo.packedPlacement
@@ -1906,6 +1969,7 @@ func (repo *repository) functionOptions(bank *bankState, entry config.Entry) emi
 		ShareReturnBlocks:    repo.shareReturnBlocks,
 		OutlineFunctionEntry: repo.outlineFunctionEntry,
 		InventoryRegions:     repo.inventoryRegions,
+		InventoryLoops:       repo.inventoryLoops,
 		ShareIRRoutines:      repo.shareIRRoutines,
 		PruneProvenCallMX:    repo.pruneProvenCallMX,
 		ExcludeRanges:        excludes, TailCallPC: entry.TailCallPC, HLESPCUpload: hleSPC,

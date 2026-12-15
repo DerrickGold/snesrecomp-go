@@ -173,6 +173,533 @@ v2regen regen --rom game.sfc --cfg-dir recomp --out-dir build/gen \
 The report requires whole-ROM regeneration and is independent of
 `--compact-code`. It makes no changes to generated C or the runtime.
 
+## Cross-function loops
+
+Use this report to find loops whose iterations span calls, and to inspect
+where execution may leave a candidate region. It works in a full regeneration
+with ordinary native, compact native, or packed output.
+
+```sh
+v2regen regen --rom game.sfc --cfg-dir recomp --out-dir build/gen \
+  --loop-region-report build/loops.json
+```
+
+The optional pass takes the typed guest operations after local transforms,
+keeps the original guest PCs, and joins the surviving variants once width
+pruning converges. It runs before final compact selection. It has no profile
+input of its own. Any dispatch observations supplied to regeneration can
+change which variants the decoder finds. Omit them for a static census.
+
+In version 1, IDs are zero-based indices into `Nodes` or `Fragments`.
+A missing reference is `-1`. The in-memory graph retains the operations.
+The JSON records the control flow, the guest PCs and the final
+`SemanticSourceSHA256` for pairing it with the generated build.
+
+* A node's `Owner` identifies the entry of its decoded variant. Use node
+  IDs to distinguish identical addresses with different owners, M/X widths,
+  or saved processor status. `Next` records ordinary successors. On a
+  `Tail` node it records candidate same-frame targets of an indexed jump.
+  Check the live target and widths and preserve the fallback even if all
+  listed targets resolve. `External` retains open or excluded edges.
+* A `Site` describes a guest call. Each `Resume` needs the exact guest
+  continuation PC in the caller bank. A direct match requires a path to
+  RTS for JSR or RTL for JSL, at the continuation's M/X. A fixed point
+  propagates these facts from actual returns through nested calls.
+  Recursion without a returning base case supplies no evidence.
+* Each loop or fragment has local `Members`, nested `Calls` and `Exits`.
+  On a call, visit its fragment and push that site's `Resume`. Pop only
+  at a listed `Returns` node. Two callers can use one fragment and resume
+  at different addresses. Fragments can be recursive. To count covered
+  blocks, visit each fragment once and deduplicate by node ID.
+* `Loops` includes nested cycles. `Entries` lists structural entrances
+  within the linked graph. An empty list can describe an interior cycle
+  with no established incoming edge. `Guards` marks conditional rejoins
+  after opaque indexed calls. A guard requires a live successful return,
+  matching frame, PC and widths. No callback body is inferred. An exit's
+  `At` identifies the transfer. Its `To` is a possible destination and
+  gives no permission to skip the transfer.
+* `Stats.Matched` counts direct call sites with at least one matching
+  structural return. `CallingLoops` counts loops containing such a call
+  edge and `GuardedLoops` counts loops with indexed callback rejoins.
+  These sets may overlap. `ExpandedBlocks` and `ExpandedInstructions`
+  count the union of the loop and its transitive fragments across all
+  represented alternatives. Two contexts at one guest PC count separately.
+  `IndexedTailSites` counts open table jumps in that union.
+
+Discovery alone leaves the generated program unchanged. A structural path
+can still be infeasible at run time or encounter a live hardware access.
+
+### Lookup chains and indexed calls
+
+Two optional arrays in the loop report describe whole patterns in the
+typed graph. They use the same node IDs as `Nodes`. Both arrays are absent
+when empty. A match alone does not select an optimization. The optional
+[traversal and lookup passes](#indexed-traversals-and-lookup-chains)
+apply additional checks before emitting a helper.
+
+* `Lookups` follows a saved-status routine that loads a data bank with
+  PEA and PLB. `Bank` and `ExitDB` are the low and high bytes of that
+  immediate. The second PLB consumes the high byte. `DPBytes` is the
+  exclusive upper end of direct-page accesses, including both bytes of
+  each indirect pointer. For a low WRAM window of size `0x2000`, a
+  nonwrapping direct page requires `D + DPBytes <= 0x2000`.
+* `InputNode` reads through `InputDP`. The word table at `TableNode` uses
+  the index `(input & Mask) * Scale + offset`, with the three parameters
+  in `TableIndex` and `0 <= offset <= OffsetMax`. This is a bound for
+  the first traversal under binary arithmetic, the decoded widths and
+  disjoint scratch storage. Include the second byte of the table read
+  when checking the address range. `Pointers` lists the direct-page
+  slots used for the dependent reads.
+* A scalar lookup ends in A. When `Loop` is present, `Outer` and `Inner`
+  identify the two backedges' destinations. `CounterDP`, `Width` in
+  bytes and `Seed` describe the countdown. `Step` and `Mask` describe
+  the inner index update and test. Keep `Stores` in order. Each source
+  displacement is relative to the final pointer and each destination
+  includes the index displacement since the inner header. Actual bank
+  crossing, index wrap and aliases still need checks.
+* `IndexedLoops` links a `Loop` index to its literal seed, stepping
+  register, signed step, optional comparison and repeat condition.
+  `IndexWrites` lists explicit writes outside the latch update in
+  the local loop. `WritingCalls` and `OpenCalls` list call nodes whose
+  return fragments transitively write the register or have open paths.
+  `StackPairs` records matching-width pushes and pulls immediately
+  around a call and its specific resume. A call may appear in several
+  lists. A saved register can still alias a store. Implicit truncation
+  on a width change also needs a separate check.
+
+A candidate provides no trip count or general memory-safety guarantee.
+Preserve observer hooks, the stack image, live flags, index truncation
+and exact fallback continuations when testing a lowering. Compare the
+same guest variants across backend selections before attributing any
+change in generated size or runtime to these patterns.
+
+## Whole-region state
+
+The experimental `region-state` pass can keep A, X, Y, packed P and the
+N/Z/C/V mirrors in locals across a complete loop and its direct calls.
+Use a full compact shipping regeneration. For example, with a shipping
+configuration in `recomp/compact-code.json`, run
+
+```sh
+v2regen regen --rom game.sfc --cfg-dir recomp --out-dir build/gen \
+  --compact-code --experimental-semantic-ir=region-state \
+  --loop-region-report build/loops.json
+```
+
+The report is optional. Append `region-state` to the existing comma-separated
+pass list to compose it with the other transforms. The compiler uses the
+surviving lowered IR before packed or native placement. Both backends call
+the same native helper at the loop header. The original code and public
+entry points remain available. Each specialized direct call has its own
+return continuation, including two calls to the same routine. A backward
+liveness analysis tracks the packed status bits separately from their
+mirrors. It preserves branch inputs and exit state, including the values
+needed if the next iteration has to restart.
+
+The first implementation requires a single loop entry, one normal branch
+exit, balanced native-mode stack use and a matching returning call on a
+backedge. It supports checked low WRAM, including indirect Y access, and
+reads from physical WRAM and banks `$7E` and `$7F`. Changes to M alone are
+allowed inside a wide-index path with the original width restored at call,
+return and loop boundaries. Live I/O, polls, unknown targets, hooks, other
+width changes and excessive expansion stop that path.
+
+The helper checks for unobserved WRAM, a low stack, matching CPU state and
+binary arithmetic where needed. It writes guest return images and ordinary
+memory in program order. A failed guard reverses only this iteration's
+writes and restores its stack bytes. The previous completed iteration's
+register state is then published and execution resumes at the ordinary
+header. Normal completion publishes the registers once at the loop exit.
+
+Use the matching runtime with `SNESRECOMP_FAST_BUS=2`,
+`SNESRECOMP_FAST_WRAM_CALLS=1`, minimal activation stack and entry diagnostics,
+latest-only block tracing, and watchdogs, call statistics, tracing and reverse
+debugging disabled. Otherwise the guard uses the original path. Additional
+passes can impose their own runtime requirements.
+
+With the pass enabled, `State` in the loop report lists specialized graphs.
+`Owner`, `Header`, `Exit` and each block's `Node` refer to the guest graph.
+`Next` and branch-only `Taken` index the private block array. Zero starts
+the next iteration, `-1` retries the current iteration and `-2` exits normally.
+`Helper` identifies the emitted guard. `StackBytes` and `UndoWords` bound
+guest stack bytes and logged stores per iteration before address analysis. `LocalWrites`
+counts original scalar field definitions, `RemovedWrites` counts definitions
+dropped by liveness, and `CrossBlockWrites` is the subset that needed
+information from other blocks. Counts include alternate paths and are
+independent of host instruction selection. Check final symbol sizes and
+runtime coverage before treating a static match as a performance gain.
+
+## Region address analysis
+
+Add `region-addresses` to `--experimental-semantic-ir`. It enables
+`region-state` with the same compact shipping requirements. Add
+`graph-state` to include local graphs as well. Both packed and native
+entry points use the same proof after dead state writes are removed.
+
+```sh
+v2regen regen --rom game.sfc --cfg-dir recomp --out-dir gen \
+  --compact-code --experimental-semantic-ir=graph-state,region-addresses \
+  --loop-region-report regions.json
+```
+
+The pass checks the selected graph, including callees and continuation
+labels. It can omit the program bank comparison when all blocks and
+exits stay in one bank and no call pushes PB. It preserves the caller's
+actual PB. It makes no assumption about cartridge bank aliases.
+
+The pass distinguishes 8 KiB mirrors from the two full WRAM banks.
+It keeps address sums wide until the last byte has been checked. A
+successful bound on D, D+X, D+Y, DB-relative X or DB-relative Y can
+cover later accesses to the same base. Joins retain the range common
+to every predecessor. Index writes invalidate dependent bounds.
+Indirect addressing always reloads and checks the referent, even if
+the location of the pointer was already checked.
+
+For a graph with invariant addresses and no possible retry after entry,
+the helper can validate all arms before the first write and omit the
+undo log. A read-only indexed window wholly in the upper ROM half can
+then use the normal bus reader, including the platform's ROM pager.
+Shadowed ROMs, I/O, SRAM, mixed windows and bank crossings retain the
+ordinary path. A conservative entry check can reject a graph because
+of an arm the guest would not take. Graphs with speculative effects keep
+their per-iteration recovery and stack overlap checks.
+
+With `--loop-region-report`, each selected plan's `Addresses` reports
+`IndependentPB`, the original address tests (`Checks`), in-body tests
+(`Remaining`) and hoisted windows (`Entry`, with exclusive `End`).
+`NoRetry` means zero undo words. `WideUndo` uses two 32-bit words per
+logged store to retain all 17 WRAM address bits, width and old value.
+Otherwise the log uses one word per store. These are static IR counts
+before helper sharing and host optimization. Compare actual helper
+outcomes, code size and frame time separately.
+
+## Region exits
+
+Use `--experimental-semantic-ir=graph-state,region-exits` in a compact
+shipping build to include both local graphs and loops spanning calls.
+`region-exits` implies `region-addresses` and `region-state`. Omit
+`graph-state` to use only the cross-call plans. Packed and native callers
+use the same plan and pin the same guest labels.
+
+The pass shares checks for the machine state and bank contract separately
+from each region's address constants. It tracks the minimum and maximum
+X and Y displacements along all paths in one iteration. The pass
+recognizes unit increments and decrements. It also recognizes a transfer
+through A with a constant add or subtract when the transfer widths, binary
+mode and incoming carry match the arithmetic. A load or store
+can use a prechecked window only if all predecessors prove its range.
+Preflight checks include the index width, underflow, overflow and the
+last byte of the access. An unproved definition invalidates the displacement.
+When only an upper bound is known, adding one consumes one byte of that
+bound. Subtracting one can wrap upwards and invalidates it.
+
+A closed iteration checks mutable windows before its first effect.
+Failure on a later iteration preserves the earlier iterations. Only an
+iteration that cannot fail after these checks may omit its undo log
+or use the normal mapper for a proven read-only ROM window.
+
+A balanced branch out of a private loop can resume at an existing label
+in the same function, program bank, M/X variant and status-stack context.
+An incomplete nested call must first restore its registers, writes and
+stack image. Where the caller has a safe checkpoint, the generated code
+keeps the completed prefix and resumes at the caller block containing the
+call. Liveness includes the saved state even when the successful path
+would overwrite it. Without a checkpoint the last loop header remains
+the fallback. A zero result can follow multiple completed iterations.
+A nonzero result selects a continuation and can include a resumed call.
+
+In `--loop-region-report`, `State[].Recovery.Cuts` records the source
+block, branch arm, target and disposition of each speculative branch.
+`Restarts` maps a private block index to a one-based index into `Exits`.
+`Addresses.Affine` identifies plans using index displacements.
+`Iteration` lists the windows checked on each pass. For a biased
+window the bounds are relative to the index minus `Bias`. A bounded
+window requires the original index to be at most `Upper`. These fields
+describe static plans. Count dynamic retries separately from entry
+failures and nonzero continuations when profiling.
+
+## Indexed traversals and lookup chains
+
+In a compact shipping build, start with
+`--experimental-semantic-ir=graph-state,region-traversal` for indexed
+loops with direct calls. Replace `region-traversal` with `region-lookups`
+to add whole-routine table lookups. The latter implies the former, which
+implies `region-exits`. Both can run without `graph-state`. Neither changes
+the default compact preset. Add `--loop-region-report loops.json` to
+inspect decisions, with or without `--experimental-packed-flow`.
+
+### Cross-call loops
+
+The compiler follows straight setup blocks and the actual call and
+return edges. It accepts a saved status context only at matching local
+labels. A callee can temporarily reuse an index if all paths restore
+the same bytes. The check includes stack depth and writes that might
+alias saved registers or return addresses.
+
+`State[].Traversal` describes plans that can avoid rollback. `Index`
+holds the checked header range and stride, when available. A live entry
+must satisfy both even when it skips the original setup. Each interval
+in `Entry` or `Iteration` has an exclusive `End`. The latter is checked
+before the first operation of **each** iteration. A failed check resumes
+at the header with earlier iterations committed. If a nested loop needs
+rollback or a mapper read could be repeated on failure, this path is
+ineligible. Existing regional or ordinary code remains available.
+
+`TableReads` counts high-address read sites, including accesses that
+resolve to WRAM in banks `$7E` and `$7F`. Other admitted high reads
+use the normal mapper at their original execution point. The compiler
+does not hold pointers across paged reads. `InnerCycle` marks nested
+backedges covered by the same proof.
+
+### Dependent reads and ordered writes
+
+`region-lookups` handles a narrower class of saved-status routines with
+a fixed WRAM bank, a bounded word table, direct-page pointer spills
+and a scalar result or a nested scatter loop. It tracks possible bits
+in registers and individual direct-page bytes to a fixed point. Both
+backedges must preserve the proof. A word may cross from `$7F:FFFF`
+into the low WRAM mirror only when both bytes are in WRAM.
+
+`LoweredLookups` lists proven variants by `Owner`. `Guards` contains
+direct-page byte offsets whose upper three bits must be clear on entry.
+`Helper` identifies the emitted symbol. Several variants can share it.
+The runtime also checks native mode, binary arithmetic, direct-page
+bounds, the stack and observers before writing anything. The helper
+keeps each read and store in guest order, preserves the stack image,
+restores status and uses the original return machinery. A guard failure
+continues into the original function. Count successful calls separately
+from candidates and linked symbols when evaluating a workload.
+
+### Complete memory loops
+
+Select `--experimental-semantic-ir=region-memory` to include
+`region-lookups` and its prerequisites. Add `graph-state` for ordinary
+graph rewrites and smaller local regions. This experiment is opt-in.
+Both compact backends use the same IR proof and helper. No profile
+or game-specific addresses enter the analysis.
+
+The compiler first preserves complete lookup functions and loops that
+span calls. For each remaining local cycle it tries the outer loop before
+its inner loops. It needs one entry, matching register widths and saved
+status at every label, explicit local branches and at least one indexed
+or indirect access and one store. Every reachable arm must qualify.
+The helper keeps the program's branches, byte and word accesses, and
+exit labels. For example, it can load a word from a table, conditionally
+transform it, scatter to two arrays and advance the source and destination
+by different strides. Overlapping arrays retain their original semantics.
+
+The proof can use the full index width, a local masked value, an invariant
+index or a checked counter. It recognizes positive steps ending in an
+immediate compare and BNE or BCC, and countdowns ending in BPL or BNE.
+The entry checks validate the live index, including alignment where
+required. A straight loop ending in INC or DEC on a direct-page
+counter followed by BNE can use its initial byte or word to bound
+forward cursors. An initial zero means a full wrap. Stores must be
+disjoint from the counter and the address checks exclude early wrap.
+The generated code still executes the counter update and branch. A
+second index can advance by a bounded amount on each arm, or count down
+no faster than the controlling index. A missing proof leaves the existing
+lowering available.
+
+Direct-page pointers must reside in low WRAM. For `(dp)`, `[dp]` and
+their Y-indexed forms, the helper checks the entire target range and
+excludes stores that could overwrite the address bytes, including the
+bank of a long pointer. A read-only pointer can also reference a high
+table. For a long pointer, the supported cartridge mappings expose a
+full address range in banks `$40–$7D` and `$C0–$FF`. A read may carry
+once if the next bank is entirely cartridge space. Carry into WRAM, a
+register mirror or past `$FF` declines the helper before any effect.
+The original mapper handles every cartridge read in order, including
+save data and paged ROM. The helper never retains a host pointer into
+a paged ROM. Writes must resolve to WRAM.
+
+A local loop and its exits in one decoded program bank can keep the
+actual incoming PB when a ROM mirror is used. The compiler shares this
+proof with the region address pass. A long call that must push PB or a
+cross-bank continuation cannot use it.
+
+The pass excludes hardware register programming, guest
+stack operations and unproven bank crossings. It checks observers and
+all address ranges before any store or mapper read. If a check fails,
+execution immediately enters the original code. A successful entry
+needs neither a per-iteration snapshot nor a store rollback log.
+
+With `--loop-region-report loops.json`, inspect `State[].Memory` for
+selected local loops. `Reads` counts explicit read operations and `Stores`
+includes read-modify-write operations. `Pointers` lists the direct-page
+slots, with an exclusive upper displacement in `End` plus any entry
+`Index`. `Descending` identifies a checked second countdown index. `Counter`
+gives the optional direct-page counter, change per iteration and
+cursor strides.
+`Traversal.Entry` records address ranges and `Traversal.Index` the
+counter check. `Addresses.NoRetry` records the absence of rollback.
+These are static counts per context. In a runtime profile a zero return
+from a memory helper means it declined at entry. Positive results choose
+the corresponding ordinary exit. Compare successful entries, linked
+size, and frame time separately before adopting this pass.
+
+## Algorithm IR
+
+Use `--experimental-semantic-ir=algorithm-ir --loop-region-report loops.json`
+on a complete compact shipping regeneration to inspect the graph before
+selecting helpers. Add `algorithm-ir` to the existing comma-separated pass
+list to retain an existing control. By itself it changes no emitted code.
+
+The optional `Algorithms` section contains two related views.
+
+* `Functions` is keyed by the entry node of each decoder context. `Local`
+  summarizes the function body and `Effects` includes transitive callees.
+  These are possible reads and writes, including implicit stack effects.
+  An unknown transfer can have additional effects. A summary alone cannot
+  justify replacing a call or deleting a store.
+* `Loops[i]` corresponds to the same index in the outer `Loops` array.
+  Header and latch IDs are negative when ambiguous. `Step` describes a
+  candidate update. Only `Induction` establishes a recurrence, subject
+  to its entry check. `Views` groups related memory operands into fields
+  with relative offsets and widths. These layouts may overlap. Pattern
+  names identify opportunities and do not establish safety.
+
+Compiler clients can call `Graph.Lift()`, `Program.FunctionViews(owner)`
+and `Program.Block(node)`. The latter builds an arithmetic expression DAG
+on demand. It keeps widths, carry, accumulator high bytes and ordered bus
+effects. The graph retains the original instructions and continuations.
+
+### Experimental algorithm lowering
+
+Use `--experimental-semantic-ir=algorithm-loops` to enable this analysis,
+graph state elimination, complete memory loops and their prerequisites.
+Keep any unrelated passes in the same option. Selection uses decoded
+operations and control flow only. Both native and packed entries invoke
+the same guarded implementation. The original path remains available.
+
+The compiler can form a complete indexed loop, consecutive calls inside
+one loop, a closed table transformation in a child, or repeated direct
+calls to a common arithmetic routine. It follows each call to its own
+resume and preserves the guest stack bytes. Status changes must agree
+with the next block. The generated helper checks the machine mode,
+observers, data bank when relevant, direct-page bounds and possible
+stack overlaps before committing. High table reads use the mapper.
+Closed multiply sequences can forward their product when every use
+has a complete definition on every incoming path. The final latch,
+product and hardware access count stay visible. A divide or an incomplete
+definition retains the ordinary bus operations.
+
+A separate scatter plan can consume a sequence of fixed-size records
+terminated by a sentinel. It preserves ordered overlapping writes, the
+saved index bytes and the secondary output cursor. On a failed record
+guard the original header resumes at that record. Earlier records stay
+committed. A zero result here can include such partial progress.
+
+For targets where the mapper can copy a contiguous record more cheaply
+than individual word reads, compile the generated `compact_v2.c` with
+`-DSNESRECOMP_HAS_ROM_SPAN=1` against the matching runtime. The default
+is 0. The span reader checks the mapper, ROM shadowing, guest bank end
+and physical extent before copying. Otherwise the helper keeps its
+ordinary reads. Measure both choices with identical generated sources.
+
+Two additional passes imply `algorithm-loops` and can be combined.
+
+* `algorithm-fill` lowers an invariant store in a counted traversal.
+  The proof includes the initial index, stride, terminal flags and the
+  full write window. A little-endian host can select aligned halfword
+  stores for an even stride. Odd addresses, other byte orders and
+  unsupported targets retain byte stores. Define
+  `SNESRECOMP_DISABLE_ALIGNED_FILLS` to force that path.
+* `algorithm-dispatch` recovers a finite set of computed near returns
+  from masked accumulator arithmetic followed by a direct-page store,
+  PEI and RTS. Every command needs a typed destination. The component
+  needs one common exit with the original local continuation available
+  at the selected entry. The pass verifies stack depth at joins,
+  proves that stores cannot clobber guard bytes and enumerates all byte
+  values through the mask, shifts and optional binary addition. Entry
+  checks validate pointer pages, status, the active paired driver and
+  dispatch observers. Only an absent mirror bank with the same canonical
+  owner can share its table. Execution keeps the live program bank,
+  ordered memory accesses, stack bytes and final dispatch row. Ordinary
+  dispatch handles unproved cases. The runtime and generated code must
+  be rebuilt together to provide `sr_command_frame`.
+
+The new passes do not turn profiling data into entry lists or
+specialization rules. The caller still supplies the ordinary decode
+configuration. Existing activation, tracing and observer guards apply.
+
+In `State`, inspect `Kind`, `Algorithm`, `Scatter`, `Fill` or `Dispatch`, the owner, header
+and continuation, and the linked `Helper`. A candidate count can include
+several decoder contexts sharing one body. Check both link results and
+actual entries before interpreting a count as work saved. For a timing
+comparison, freeze the inputs, compiler options, hardware model, replay
+window and validation criteria. Compare cost per completed update, and
+report code size and displayed frame rate separately.
+
+## Graph state elimination
+
+Use `--experimental-semantic-ir=graph-state` with a full compact shipping
+regeneration. The pass applies to ordinary routines, including straight
+lines, forks, joins and cycles. It needs neither a loop match nor a
+profile. It runs after any requested `live` and `boundaries` rewrites and
+before the choice of a packed record or native body. If `profit` is enabled,
+the template policy also applies to subsequent rewrites.
+
+The shared IR solver unions the requirements of all successors. Each block
+adds its own reads and removes only fields it definitely overwrites. The
+analysis distinguishes N/Z/C/V mirrors from the corresponding packed P
+bits, preserves the high byte of A on narrow writes and keeps the flag
+that decides a branch. Unknown instructions, unverified edges, ordinary
+calls and observable accesses require the full incoming state at that
+point. Polls, hooks and special entries retain conservative boundaries.
+
+Deleting a pure instruction can remove the last read of another value.
+The ordinary pass solves again until no further definition disappears.
+A rejected rewrite retains its inputs. The pass never erases a memory
+access or a public entry label.
+
+To try guarded state localization as well, enable both passes.
+
+```sh
+v2regen regen --rom game.sfc --cfg-dir recomp --out-dir build/gen \
+  --compact-code --experimental-semantic-ir=region-state,graph-state \
+  --loop-region-report build/state.json
+```
+
+Cross-call loops have first choice. The remaining graph can form
+stack-neutral local segments, including call-free loops and multiple
+continuations. Each segment stops before an unsupported block and can
+resume ordinary execution at that block's original label. Later segments
+can start after the observer. Internal cycles that would make the write
+log unbounded return through public labels. For each normal exit the
+compiler intersects the fields possibly written on incoming paths with
+the state needed at the destination. Failed memory checks still roll back
+the current iteration and publish the last complete snapshot. The runtime
+guards and build requirements in [whole-region state](#whole-region-state)
+apply to these helpers as well.
+
+The compiler charges straight-line and branching candidates for guard
+setup, field transfers, duplicate instructions and rollback work. This
+heuristic does not enforce a memory budget. Guarded code coexists with
+the ordinary fallback. Check linked size before deployment.
+
+### Reading the graph report
+
+* `Nodes[].State.In` and `Out` are IR field masks for the ordinary graph.
+  `Removed` counts eliminated field definitions, with a packed P update
+  counted once and its mirrors separately. `Cross` counts the subset that
+  needed successor information. `Cascade` counts removals in later rounds.
+  `Erased` counts complete instruction records. Zero counters are omitted.
+  These facts describe the discovery graph after variant pruning, before
+  final template selection, folding and linking.
+* `Loops[].Check.Result` explains the cross-call decision. `Cut` and
+  `CutPC` record the first stopped arm and its block address. A sibling
+  can still succeed. A `no-call` loop can still get a local helper.
+* `Segments` counts local root decisions, including cost rejections.
+  Local plans have `Kind` set to `linear`, `branch` or `loop`. For these
+  plans the edge value `-2-i` selects `Exits[i]`. Each exit has a node,
+  typed key and `Dirty` mask. Helper result zero uses the entry fallback,
+  while result `i+1` resumes at that exit.
+* Count distinct original node IDs across ordinary rewrites and guarded
+  bodies. Adding their field counts can double-count the same guest work.
+  Check final definitions and guard sites separately. Static coverage
+  alone cannot establish which paths run or how often they complete.
+
 ## Reducing repeated generated code
 
 Use `--compact-code` with either `v2regen regen` or `snesbuild regen` to
