@@ -258,3 +258,20 @@ func (g *Graph) addSegments() {
 		try(i)
 	}
 }
+
+// WorthCloning costs an alternate guarded implementation of an acyclic
+// segment. The ordinary graph has already eliminated dead writes. Only
+// additional work saved across blocks can pay for this second copy.
+func (p *StatePlan) WorthCloning() bool {
+	if p.Kind != "linear" && p.Kind != "branch" {
+		return true
+	}
+	// If all memory accesses were proved up front, there is no
+	// rollback log. Require one extra dead write per cloned block.
+	if p.Addresses != nil && p.Addresses.NoRetry {
+		return p.CrossBlockWrites >= len(p.Blocks)
+	}
+	// Otherwise charge both sides of the state snapshot and the
+	// control transfer through each possible continuation.
+	return p.CrossBlockWrites > 2*(len(p.Blocks)+len(p.Exits))
+}

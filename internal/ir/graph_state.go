@@ -70,64 +70,110 @@ func StateDefinitions(ins []Op) int {
 	return n
 }
 
-// EliminateState runs on the entire ordinary CFG. No loop, single-entry or
-// call proof is required. Opaque effects cut the analysis at the instruction
-// that observes the CPU. Once that effect returns, the next instruction is
-// free to start a new chain. Re-solve when a dead consumer disappears: its
-// inputs can now die arbitrarily far back, including around a loop.
+// PruneState preserves the single-round liveness policy.
+func (f RoutineFlow) PruneState(blocked []bool, price bool) [][]StateRewrite {
+	return f.PruneStateOnce(blocked, price, nil)
+}
+
+// PruneStateOnce applies the first round, including the optional template
+// selection used when accounting for the live pass alone.
+func (f RoutineFlow) PruneStateOnce(blocked []bool, price bool, accept func(block, instruction int, ops []Op) bool) [][]StateRewrite {
+	edits, _ := f.rewriteState(blocked, price, accept, false)
+	return edits
+}
+
+// EliminateState preserves the original convention that a selection hook
+// also enables the local minimum-saving check.
 func (f RoutineFlow) EliminateState(blocked []bool, accept func(block, instruction int, ops []Op) bool) ([][]StateRewrite, []StateFacts) {
+	return f.OptimizeState(blocked, accept != nil, accept)
+}
+
+// OptimizeState iterates over the ordinary CFG until no accepted edit
+// exposes another dead consumer. The price check and the template policy
+// are independent. Whole instruction erasure needs no new template.
+func (f RoutineFlow) OptimizeState(blocked []bool, price bool, accept func(block, instruction int, ops []Op) bool) ([][]StateRewrite, []StateFacts) {
+	return f.rewriteState(blocked, price, accept, true)
+}
+
+func (f RoutineFlow) rewriteState(blocked []bool, price bool, accept func(int, int, []Op) bool, iterate bool) ([][]StateRewrite, []StateFacts) {
 	if blocked != nil && len(blocked) != len(f.Blocks) {
 		return nil, nil
 	}
-	copyFlow := f
-	copyFlow.Blocks = append([]FlowBlock(nil), f.Blocks...)
-	facts := make([]StateFacts, len(f.Blocks))
+	var facts []StateFacts
+	if iterate {
+		facts = make([]StateFacts, len(f.Blocks))
+	}
 	edits := make([][]StateRewrite, len(f.Blocks))
 	for pass := 0; ; pass++ {
-		v := copyFlow.scalarGraph(blocked, edits)
+		v := f.scalarGraph(blocked, edits)
 		changed := false
-		for i, b := range copyFlow.Blocks {
+		for i, b := range f.Blocks {
+			if iterate {
+				facts[i].In, facts[i].Out = v[i].In, v[i].Out
+			}
 			if blocked != nil && blocked[i] {
-				facts[i].In, facts[i].Out = stateAll, stateAll
 				continue
 			}
-			info := &facts[i]
-			info.In, info.Out = v[i].In, v[i].Out
-			n, local := copyFlow.PackedBody(i)
+			n, local := f.PackedBody(i)
 			live, isolated := v[i].Out, stateAll
 			if !local {
 				n = len(b.Instructions)
 			} else if len(b.Exit.Edges) == 2 {
 				live |= changedField(b.Instructions[n][0].(CondBranch).Flag)
 			}
+			if !iterate {
+				// Existing one-round callers also inspect unchanged instructions.
+				edits[i] = make([]StateRewrite, n)
+			}
 			for j := n - 1; j >= 0; j-- {
-				ins := b.Instructions[j]
-				if len(ins) == 0 && edits[i] != nil && edits[i][j].Changed {
+				ins, erased := currentStateOps(b.Instructions[j], edits[i], j)
+				if erased {
 					continue
 				}
-				step, before := pruneScalar(ins, live, accept != nil)
+				step, before := pruneScalar(ins, live, price)
 				standalone, prior := step, before
-				if live != isolated {
-					standalone, prior = pruneScalar(ins, isolated, accept != nil)
+				different := live != isolated
+				if different {
+					standalone, prior = pruneScalar(ins, isolated, price)
 				}
 				live, isolated = before, prior
-				if !step.Changed || (accept != nil && len(step.Ops) > 0 && !accept(i, j, step.Ops)) {
+				if step.Changed && accept != nil && len(step.Ops) > 0 && !accept(i, j, step.Ops) {
+					// A declined rewrite still consumes all its original inputs.
+					step.Changed, step.Ops = false, ins
+				}
+				if !iterate {
+					step.First = step.Changed
+					step.Cross = different && step.Changed && (!standalone.Changed || len(standalone.Ops) != len(step.Ops) || OperationKey(standalone.Ops) != OperationKey(step.Ops))
+					edits[i][j] = step
 					continue
 				}
-				removed := StateDefinitions(ins) - StateDefinitions(step.Ops)
-				if removed <= 0 {
+				if !step.Changed && !step.Rejected {
 					continue
 				}
 				if edits[i] == nil {
 					edits[i] = make([]StateRewrite, n)
-					copyFlow.Blocks[i].Instructions = append([][]Op(nil), b.Instructions...)
 				}
-				copyFlow.Blocks[i].Instructions[j] = step.Ops
-				cross := max(0, StateDefinitions(standalone.Ops)-StateDefinitions(step.Ops))
-				step.Cross = cross > 0 || edits[i][j].Cross
-				edits[i][j] = step
+				dst := &edits[i][j]
+				dst.Rejected = dst.Rejected || step.Rejected
+				if !step.Changed {
+					continue
+				}
+
+				// Charge only the improvement over the last accepted form.
+				// Each edit must reduce the number of definitions or operations.
+				left := StateDefinitions(step.Ops)
+				removed := StateDefinitions(ins) - left
+				if removed < 0 || removed == 0 && len(ins) <= len(step.Ops) {
+					continue
+				}
+				cross := min(removed, max(0, StateDefinitions(standalone.Ops)-left))
+				dst.Ops, dst.Changed = step.Ops, true
+				dst.First = dst.First || pass == 0
+				dst.Cascade = dst.Cascade || pass > 0
+				dst.Cross = dst.Cross || cross > 0
+				info := &facts[i]
 				info.Removed += removed
-				info.Cross += min(cross, removed)
+				info.Cross += cross
 				if pass > 0 {
 					info.Cascade += removed
 				}
@@ -137,7 +183,7 @@ func (f RoutineFlow) EliminateState(blocked []bool, accept func(block, instructi
 				changed = true
 			}
 		}
-		if !changed {
+		if !iterate || !changed {
 			return edits, facts
 		}
 	}

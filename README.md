@@ -175,6 +175,65 @@ to inspect just the upper-half mirror visible in CPU bank `00`.
 
 ## Build and optimization flags
 
+### Guest optimization levels
+
+`snesbuild regen`, `snesbuild all` and `v2regen regen` use the same guest
+optimization levels. Omitting the level preserves the previous generator
+settings. The C compiler has its own options. For example,
+`snesbuild all -O1 --optimize=-O2` selects guest level 1 and host level 2
+when using the hermetic build.
+
+| Level | Generation policy |
+| --- | --- |
+| `-O0` | Reference output. Adds no passes. Explicit flags and project settings still apply. |
+| `-O1` | Prove direct-call M/X widths locally, outline function entry bookkeeping, share matching return blocks and eliminate overwritten N/Z writes. |
+| `-O2` | Level 1 plus graph state elimination, guarded memory and lookup loops, exit and address optimizations, region sharing and a cost check on duplicate paths in compact shipping builds. Shares exceptional returns when direct routes are active. |
+| `-O3` | Level 2 plus higher-level loop recognition, nested lookup and scatter, and guarded fills. Additional helpers can increase code size. Command dispatch remains a separate experiment. |
+| `-Os` | Select the existing `--compact-code` policy. Includes level 1 passes and shares helpers, paired tails, IR routines, intersections and resolved dispatch. |
+| `-Oz` | Size-first alternative to `-Os`. Pack eligible runs even without a native exception list. Shipping also enables narrower operands, handler families, literal sharing and packed flow. Measure final size and speed on the target. |
+
+Choose one level. The last `-O` option wins. To combine speed passes with
+compact code, use `-O2 --compact-code` or `-O3 --compact-code`.
+Numeric levels leave the output representation and runtime contract alone.
+Use `--compact-code --profile=shipping` to opt into whole-region passes.
+Ordinary diagnostic builds at levels 2 and 3 retain the level 1 passes and
+report which additional passes were skipped. All compact generation requires
+a full rebuild. Compact already includes the level 1 passes, so
+`-O0 --compact-code`, `-O1 --compact-code` and `-Os` share a policy.
+For a plain reference build, omit compact mode and use a clean output folder.
+
+```sh
+snesbuild regen -O1
+snesbuild regen -O2 --compact-code --profile=shipping
+snesbuild regen -O3 --compact-code --profile=shipping -fprofit
+v2regen regen -O3 --compact-code --profile=shipping -fno-algorithm-fill \
+  --out-dir build/test --funcs-out build/funcs.h \
+  --optimization-manifest build/passes.json --optimization-report build/sites.json
+v2regen regen -Oz --profile=shipping --out-dir build/small --funcs-out build/small.h
+```
+
+`--profile=shipping` requires compact generation and matching runtime
+definitions. It removes diagnostic state and enables guarded WRAM access.
+Even with `snesbuild all`, supply the matching shipping runtime settings
+listed [below](#compact-representation).
+`--profile=diagnostic` overrides a shipping setting in `compact-code.json`.
+Without a profile argument, compact mode reads the project setting as before.
+Use `-fNAME` and `-fno-NAME` for individual overrides, also spelled
+`--f=NAME` and `--f=no-NAME`. The last setting for a name wins.
+A disabled prerequisite blocks dependent passes. An explicit positive
+override with unsatisfied prerequisites produces an error.
+
+Run `snesbuild regen -h` or `v2regen regen -h` for the current pass names.
+Both accept the same `-f` options. Older scripts can keep using the
+[compatibility switches](docs/BUILD_FLAGS.md#compatibility-switches).
+
+Full regeneration writes `optimization-manifest.json` in the output
+directory when a level, profile or override is supplied. Select a path with
+`--optimization-manifest FILE`. See [the override list and coverage guide](docs/BUILD_FLAGS.md#guest-pass-overrides-and-evidence)
+for dependencies and measured fast-path use.
+
+### Compact representation
+
 `--compact-code` is **opt-in**. Start with normal generation, then compare
 the same inputs in an isolated output directory. From the game directory run
 
@@ -210,9 +269,10 @@ are relative to `--root`. The low-level CLI uses the current directory.
 | `--jobs N`, `--max-unit-kib N` | Select parallel generation workers and split large C units between functions. The default split threshold is 4096 KiB. Zero disables it. |
 | `--allow-stubs` | Let generation succeed with unresolved traps for investigation. |
 | `--compact-code` | Enable the full-bank sharing and proof passes above. |
-| `--prune-proven-call-mx` | Eliminate impossible direct-call width cases using block-local proofs. Enabled by compact mode. |
-| `--outline-function-entry`, `--share-return-blocks` | Share entry bookkeeping and equivalent terminal blocks. Both are enabled by compact mode. |
-| `--outline-tail-transfers` | Share paired tail transfers. Requires compact mode and is included in it. |
+| `-fprune-proven-call-mx` | Eliminate impossible direct-call width cases using block-local proofs. Enabled by compact mode. |
+| `-foutline-function-entry`, `-fshare-return-blocks` | Share entry bookkeeping and equivalent terminal blocks. Both are enabled by compact mode. |
+| `-foutline-tail-transfers` | Share paired tail transfers. Requires compact mode and is included in it. |
+| `-fshare-intersections`, `-fshare-ir-routines`, `-fshare-resolved-dispatch` | Share overlapping entry regions, closed routine bodies and resolved jump tables. All three require compact mode and are included in it. |
 | `--rdnmi-read-sites` | Pass guest PCs for fixed RDNMI reads to the runtime. |
 | `--ship-hooks` | Strip optional RTS diagnostics. Requires compact mode and is automatic with the shipping profile. |
 | `--analysis-db FILE`, `--experimental-proven-analysis` | Apply a ROM-bound database or derive closed dispatch and continuation facts during generation. Choose one. |
@@ -226,15 +286,13 @@ configuration reduction, ROM identity and proof boundaries.
 
 ### Low-level generation and reports
 
-These flags belong to `v2regen regen`. The driver enables the three sharing
-passes through `--compact-code`.
+These flags are available in `v2regen regen`. The project driver also accepts
+`--optimization-report` on `snesbuild regen` and `snesbuild all`.
 
 | Flags | Use |
 | --- | --- |
 | `--banks LIST` | Limit regular generation to comma-separated hexadecimal banks. Incompatible with compact generation. |
 | `--bank-chunk-threshold-kib N`, `--bank-chunk-pc-span N` | Set the size threshold and stable PC span for bank splitting. Defaults are 4096 KiB and 2048 address units. |
-| `--prefix TEXT` | Deprecated compatibility argument. |
-| `--share-intersections`, `--share-ir-routines`, `--share-resolved-dispatch` | Share overlapping entry regions, closed routine bodies and resolved jump tables. All three require compact mode and are included in it. |
 | `--loop-region-report FILE` | Write the [cross-function loop graph](docs/ANALYSIS_USAGE.md#cross-function-loops) as JSON for a full regeneration. Works with native and packed bodies. |
 | `--optimization-report FILE` | Record final compact shipping sites, guarded helper selection and hardware store decisions in JSON. Requires full regeneration. |
 | `--region-report FILE` | Write JSON describing lowered regions and known paths. |
@@ -247,15 +305,16 @@ passes through `--compact-code`.
 
 ### Experimental optimizations
 
-The following tables use `v2regen regen`. Pass `--compact-code` and regenerate
-all banks. A positive count sets a budget. Zero leaves a budgeted pass off.
+Both regeneration drivers accept the `-f` options. The remaining
+`--experimental-*` switches in these tables belong to `v2regen regen`.
+Pass `--compact-code` and regenerate all banks. A positive count sets a budget. Zero leaves a budgeted pass off.
 For ordering and proof requirements see [IR before packing](docs/IR_BEFORE_PACKING.md)
 and [operation coverage](docs/IR_OPERATION_AUDIT.md).
 
 | IR and native code | Use |
 | --- | --- |
-| `--experimental-tuned-ir` | Specialize width-proven register writes and WRAM accesses, then fuse eligible register operations before choosing native or packed output. |
-| `--experimental-composed-ir` | Implies tuned IR. Propagate register and flag facts through intermediate rewrites before fusion. |
+| `-ftuned-ir` | Specialize width-proven register writes and WRAM accesses, then fuse eligible register operations before choosing native or packed output. |
+| `-fcomposed-ir` | Implies tuned IR. Propagate register and flag facts through intermediate rewrites before fusion. |
 | `--experimental-dsp1-projection-ir` | Recognize guarded DSP-1 projection transactions before packing. Requires a matching DSP runtime and program. |
 | `--experimental-native-hotpaths` | Specialize native blocks and outline indirect tails. |
 | `--experimental-native-regions N` | Compile up to N recurring straight-line templates as native regions before packing. |
@@ -273,22 +332,24 @@ and [operation coverage](docs/IR_OPERATION_AUDIT.md).
 | `--experimental-packed-secondary-split N` | Separate the first 1–65534 secondary pointers. Requires secondary calls. |
 
 The next group additionally requires the **shipping profile**. Packed
-options only help if the output contains eligible packed runs.
+overrides such as `-fpacked-flow` require `-Oz`, `-fpacked-runs` or a
+`compact-hot-pcs.txt` selection. Use `-fno-packed-runs` to compare with
+native output.
 
 | Shipping experiment | Use |
 | --- | --- |
-| `--experimental-direct-routes` | Let calls use exact dispatch rows directly. |
-| `--experimental-semantic-ir LIST` | Select comma-separated semantic passes from the list below. |
+| `-fdirect-routes` | Let calls use exact dispatch rows directly. |
+| `-fNAME` | Select one semantic pass from the list below. Repeat to compose passes, e.g. `-fgraph-state -fregion-memory`. |
 | `--experimental-decision-graphs N` | Compile bounded native decision graphs. |
 | `--experimental-wram-regions MODE` | Extend a positive graph budget to checked `stores`, bounded `loops` or local scalar `continuations`. |
 | `--experimental-native-select` | Specialize proven two-cursor selections. |
 | `--experimental-shared-continuations N` | Share native helpers with multiple local exits. |
 | `--experimental-native-spans N` | Compile shared arithmetic and WRAM spans within packed runs. |
 | `--experimental-whole-runs N`, `--experimental-whole-run-locals` | Compile whole runs as direct native helpers. The locals pass needs a positive run budget and keeps proven CPU state local. |
-| `--experimental-packed-flow` | Chain closed local branches and loops within one stream. |
-| `--experimental-packed-narrow` | Shorten proven branches, handler IDs and shared address operands. |
-| `--experimental-packed-families` | Parameterize related memory operations. |
-| `--experimental-packed-literals` | Share high bits of literals and record pointers. |
+| `-fpacked-flow` | Chain closed local branches and loops within one stream. |
+| `-fpacked-narrow` | Shorten proven branches, handler IDs and shared address operands. |
+| `-fpacked-families` | Parameterize related memory operations. |
+| `-fpacked-literals` | Share high bits of literals and record pointers. |
 | `--experimental-packed-tickets` | Combine a constant guest PC and a resident record offset in one argument. |
 | `--experimental-packed-line-bytes N` | Group records by cache line. Requires a power of two from 2 through 4096 and layout `records` or `both`. |
 | `--experimental-packed-placement FILE` | Read a JSON native budget, preferred block PCs and direct handler exchanges. |
@@ -299,26 +360,32 @@ The semantic pass names are `fusion`, `summaries`, `calls`, `library`,
 `gathers`, `beam-polls`, `ppu-writes`, `interrupt-frames`, `interrupt-dispatch`,
 `interrupt-phases`, `interrupt-calls`, `interrupt-routes`, `interrupt-dma`,
 `interrupt-registers`, `shared-proofs`, `region-state`, `graph-state`,
+`region-profit`, `share-region-bodies`, `share-call-exits`,
 `region-addresses`, `region-exits`, `region-traversal`, `region-lookups`,
 `region-memory`, `algorithm-ir`, `algorithm-loops`, `algorithm-fill` and
 `algorithm-dispatch`.
 
 [Algorithm IR](docs/ANALYSIS_USAGE.md#algorithm-ir) adds typed expressions,
 field layouts, induction variables and transitive function effects to the
-guest graph. Use `algorithm-ir` for analysis only. The opt-in
+guest graph. Use `algorithm-ir` for analysis only. The
 `algorithm-loops` pass includes graph state and memory lowering and can
 specialize complete traversals, nested calls, repeated arithmetic and
 record scatter for either compact backend. Two additional choices build
 on that pass. `algorithm-fill` specializes counted strided stores and
 `algorithm-dispatch` recovers closed loops that use computed near returns.
-Both remain experimental and require a matching runtime. See the
+Compact shipping at `-O3` selects loops and fills. Dispatch requires
+`-falgorithm-dispatch`. Both need a matching runtime. See the
 [lowering and guard rules](docs/ANALYSIS_USAGE.md#experimental-algorithm-lowering)
 for runtime settings and fallback behavior.
 
 [Graph state elimination](docs/ANALYSIS_USAGE.md#graph-state-elimination)
 drops dead register and flag definitions in ordinary control flow before
-packed or native placement. It works alone without cloning code. Combining
-`graph-state,region-state` also enables guarded local loops and subgraphs
+packed or native placement. When combined with `live`, both passes use
+one solver. The compiler keeps block edges until the rewrites stabilize,
+then pairs instructions. Use [`ir_operations`](docs/BUILD_FLAGS.md)
+to compare combined savings across builds without adding overlapping pass
+counts. Graph state elimination works alone without cloning code. Combining
+`-fgraph-state -fregion-state` also enables guarded local loops and subgraphs
 with multiple exits. The
 [whole-region state pass](docs/ANALYSIS_USAGE.md#whole-region-state) carries
 registers and flags through loops with nested calls. It adds guarded native
@@ -334,7 +401,7 @@ dependent WRAM reads and ordered writes. Both work with packed and native
 compact output and keep the original code available on a guard failure.
 [Complete memory loops](docs/ANALYSIS_USAGE.md#complete-memory-loops)
 extend those passes to local loops with indexed loads, transforms and
-stores. Use `--experimental-semantic-ir=graph-state,region-memory` in a
+stores. Use `-fgraph-state -fregion-memory` in a
 compact shipping build to enable the memory passes.
 Measure linked size and replay performance on the target before enabling
 these experiments. The two
@@ -362,9 +429,11 @@ The opt-in `gathers` pass groups indirect reads, direct-page
 operations and self-contained hardware multiplies. It needs a compact
 shipping runtime with `SNESRECOMP_FAST_BUS=2` and tracing disabled for the
 fast path. The regular instructions remain available if the live bank,
-indices, flags, direct page or observers make a group unsafe. Enable `--experimental-direct-routes` for call-related passes
-(`calls`, `nested`, `proofs`, `shared-calls` and `callbacks`). `entries`
-requires latest-block tracking with watchdogs off. Read the
+indices, flags, direct page or observers make a group unsafe.
+
+Selecting `calls`, `nested`, `proofs`, `share-call-exits`, `shared-calls` or
+`callbacks` via `-fNAME` requests direct routes automatically. The `entries`
+pass requires latest-block tracking with watchdogs off. Read the
 [pass-specific prerequisites](docs/ANALYSIS_USAGE.md#experimental-direct-call-graphs)
 before combining them.
 

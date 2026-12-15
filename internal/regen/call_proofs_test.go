@@ -52,6 +52,10 @@ func TestProofPipeline(t *testing.T) {
 			t.Errorf("missing or leaked %q: %.730s", marker, after)
 		}
 	}
+	exits := emit("share-call-exits", 1)
+	if !bytes.Equal(exits, emit("share-call-exits", 3)) || !bytes.Contains(exits, []byte("return sr_compact_propagate(_k);")) || bytes.Contains(exits, []byte("sr_shared_leaf_frame(")) {
+		t.Fatal("exceptional exits require neither call specialization nor a particular worker count")
+	}
 	shared := emit("shared-calls", 1)
 	if !bytes.Equal(shared, emit("shared-calls", 3)) || !bytes.Equal(after, emit("proofs", 3)) {
 		t.Fatal("shared calls leaked or varied by worker count")

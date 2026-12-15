@@ -10,7 +10,7 @@ fallback uses non-inlined helpers. Platforms may define
 off by default. Run `go test ./internal/codegen -run CompactNZ` to check
 both native and packed output.
 
-`--compact-code --experimental-tuned-ir` applies the existing proven register-width
+`--compact-code -ftuned-ir` applies the existing proven register-width
 writes, direct WRAM specialization, and register-only sequence fusion to the IR
 before native/packed emission. The legacy `--experimental-native-hotpaths` retains
 its native-only behavior. Neither new option is a compact-code default.
@@ -169,8 +169,8 @@ see the counts.
 
 ## Reusing intermediate results
 
-Enable `--compact-code --experimental-composed-ir` to try the composed
-passes. This implies `--experimental-tuned-ir`. Using the earlier flag
+Enable `--compact-code -fcomposed-ir` to try the composed
+passes. This implies `-ftuned-ir` and `-fdead-nz`. Using `-ftuned-ir`
 alone keeps the four-instruction grouping and its existing call proofs.
 The additional rules can increase the number of distinct handlers and
 change cache behavior even when they eliminate operations.

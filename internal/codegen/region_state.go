@@ -163,6 +163,12 @@ func (c *CompactCatalog) RegionHelper(p *regions.StatePlan) (string, error) {
 			if p.Algorithm != nil {
 				x = n.XWidths[index]
 			}
+			// Each instruction gets a private C scope. Value IDs from the
+			// decoder are local names, not part of the region's identity.
+			// Keep operation indices for all address proofs and recovery edges.
+			if c.Semantic.ShareRegionBodies {
+				ins = ir.CanonicalValues(ins)
+			}
 			if err := regionInstruction(&b, ins, n.Widths[index], x, p.StackBytes != 0, p.Addresses, i, index, p.Algorithm != nil, false); err != nil {
 				return "", err
 			}

@@ -1,6 +1,7 @@
 package codegen
 
 import (
+	"maps"
 	"sort"
 	"strings"
 )
@@ -13,7 +14,7 @@ type semanticPattern struct {
 // Select during the same final-registry pass as recurring macros. A site
 // duplicated across multiple decode widths contributes only once per shape.
 func (c *CompactCatalog) UsePattern(key string, cost int, pc uint32) bool {
-	if c.SemanticLibrary != nil {
+	if c.SemanticLibrary != nil && !c.recountPatterns {
 		return c.SemanticLibrary[key]
 	}
 	c.mu.Lock()
@@ -27,7 +28,41 @@ func (c *CompactCatalog) UsePattern(key string, cost int, pc uint32) bool {
 		c.patterns[key] = p
 	}
 	p.sites[pc] = struct{}{}
-	return false
+	return c.SemanticLibrary[key]
+}
+
+const patternLimit = 8
+
+// ResolvePatterns re-prices surviving and newly exposed sites using only
+// typed IR. The first census cannot see pairs made possible by a selected
+// write template. Keep trial counters separate from emission counters.
+func (c *CompactCatalog) ResolvePatterns(recount func(*CompactCatalog)) (map[string]bool, int) {
+	selected := c.SelectPatterns()
+	rounds := 0
+	if !c.Semantic.Boundaries || !(c.Semantic.Library || c.Semantic.Profit) {
+		return selected, rounds
+	}
+	for len(selected) > 0 {
+		trial := &CompactCatalog{Semantic: c.Semantic, SemanticLibrary: selected, recountPatterns: true}
+		recount(trial)
+		rounds++
+		next := trial.SelectPatterns()
+		// Overlapping templates can expose each other in alternating
+		// inventories. Bound re-ranking by the size of the library, then
+		// only drop unprofitable keys until the survivors are stable.
+		if rounds >= patternLimit {
+			for key := range next {
+				if !selected[key] {
+					delete(next, key)
+				}
+			}
+		}
+		if maps.Equal(selected, next) {
+			break
+		}
+		selected = next
+	}
+	return selected, rounds
 }
 
 // Rank by distinct sites per unit of estimated handler work. No execution
@@ -55,19 +90,17 @@ func (c *CompactCatalog) SelectPatterns() map[string]bool {
 	budget := 88
 	counts := make(map[string]int)
 	for _, k := range keys {
-		if c.Semantic.Profit {
-			prefix, _, _ := strings.Cut(k, "/")
-			if (prefix == "state" || prefix == "write") && counts[prefix] >= 3 {
-				continue
-			}
-			counts[prefix]++
+		prefix, _, _ := strings.Cut(k, "/")
+		if c.Semantic.Profit && (prefix == "state" || prefix == "write") && counts[prefix] >= 3 {
+			continue
 		}
-		if len(selected) == 8 {
+		if len(selected) == patternLimit {
 			break
 		}
 		if cost := c.patterns[k].cost; cost <= budget {
 			budget -= cost
 			selected[k] = true
+			counts[prefix]++
 		}
 	}
 	return selected

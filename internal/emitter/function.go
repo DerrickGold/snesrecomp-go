@@ -18,33 +18,35 @@ import (
 )
 
 type FunctionOptions struct {
-	CollectThreaded      bool
-	Threaded             *ir.ThreadedPlan
-	Name                 string
-	End                  *uint16
-	EntrySOffset         int
-	Decode               decoder.Options
-	Codegen              *codegen.Context
-	ExcludeRanges        [][2]uint16
-	TailCallPC           *uint16
-	TailCallTarget       string
-	SPCUploadReturn      config.SPCUploadReturn
-	HLESPCUpload         bool
-	HLEFunction          string
-	HLEFunctionIf        config.HLEFunctionIf
-	HLEDispatch          map[uint16]string
-	ExitMX               *decoder.MX
-	UnresolvedAllowed    bool
-	PruneProvenCallMX    bool
-	StripEntryNames      bool
-	DirectWRAM           bool
-	RdnmiReadSites       bool
-	ShipHooks            bool
-	ShareReturnBlocks    bool
-	OutlineFunctionEntry bool
-	InventoryRegions     bool
-	InventoryLoops       bool
-	ShareIRRoutines      bool
+	DisableCompactNZPruning bool // disables the standalone compact pass
+	EliminateDeadNZ         bool // native-only option, compact lowering already does this
+	CollectThreaded         bool
+	Threaded                *ir.ThreadedPlan
+	Name                    string
+	End                     *uint16
+	EntrySOffset            int
+	Decode                  decoder.Options
+	Codegen                 *codegen.Context
+	ExcludeRanges           [][2]uint16
+	TailCallPC              *uint16
+	TailCallTarget          string
+	SPCUploadReturn         config.SPCUploadReturn
+	HLESPCUpload            bool
+	HLEFunction             string
+	HLEFunctionIf           config.HLEFunctionIf
+	HLEDispatch             map[uint16]string
+	ExitMX                  *decoder.MX
+	UnresolvedAllowed       bool
+	PruneProvenCallMX       bool
+	StripEntryNames         bool
+	DirectWRAM              bool
+	RdnmiReadSites          bool
+	ShipHooks               bool
+	ShareReturnBlocks       bool
+	OutlineFunctionEntry    bool
+	InventoryRegions        bool
+	InventoryLoops          bool
+	ShareIRRoutines         bool
 	// ParkClosedWaits opts into the runner's non-returning WAI contract.
 	ParkClosedWaits   bool
 	RegionBody        *RegionBodyOptions
@@ -92,6 +94,10 @@ type RegionCall struct {
 }
 
 type FunctionResult struct {
+	patterns                  *patternInput
+	IROps                     codegen.IROperations
+	DirectWRAMTransfers       int
+	RemovedNZ                 int // explicit SetNZ removals from the standalone pass
 	LoopUnit                  *regions.Unit
 	InterruptCallees          []uint32 // local, statically resolved edges during discovery
 	ThreadedRoutine           *ir.ThreadedRoutine
@@ -379,7 +385,7 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 		for _, instruction := range controlFlow.Blocks[key].Instructions {
 			ops := lowering.Lower(instruction.Instruction, valueFactory)
 			if options.DirectWRAM {
-				ir.ResolveLongWRAM(ops)
+				result.DirectWRAMTransfers += ir.ResolveLongWRAM(ops)
 			}
 			if options.RdnmiReadSites {
 				ir.AnnotateRdnmiReads(ops, instruction.Instruction.Address)
@@ -408,14 +414,14 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 			if options.Codegen.TuneCompactIR {
 				lowered[key] = fuseRegisterInstructions(lowered[key])
 			}
-			ops := make([][]ir.Op, 0, len(lowered[key]))
-			for _, instruction := range lowered[key] {
-				ops = append(ops, instruction.ops)
+			if !options.DisableCompactNZPruning {
+				result.RemovedNZ += removeBlockNZ(lowered[key])
 			}
-			ir.RemoveOverwrittenNZ(ops)
-			for i, operations := range ops {
-				lowered[key][i].ops = operations
-			}
+		} else if options.EliminateDeadNZ && !compact && shuttles[key] == nil && options.HLEFunction == "" && options.RegionWrapper == nil &&
+			!spanBoundary(lowered[key], options) {
+			// A block checkpoint, hook or return shuttle can inspect P.
+			// Keep every such boundary observable in diagnostic builds.
+			result.RemovedNZ += removeBlockNZ(lowered[key])
 		}
 	}
 
@@ -424,20 +430,32 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 		context = codegen.NewContext()
 	}
 
-	if compact && context.Compact.Semantic != (codegen.SemanticOptions{}) {
-		for _, key := range order {
-			if shuttles[key] == nil {
-				lowered[key] = optimizeSemanticBlock(context.Compact, lowered[key])
-			}
-		}
-	}
 	var stateFacts []ir.StateFacts
-	if compact && (context.Compact.Semantic.Live || context.Compact.Semantic.GraphState) && options.RegionBody == nil && options.RegionWrapper == nil && options.HLEFunction == "" && options.HLEFunctionIf.Function == "" && options.TailCallPC == nil && !options.HLESPCUpload {
-		if context.Compact.Semantic.Live {
-			pruneCPUState(context.Compact, order, controlFlow, lowered, shuttles, options)
+	if compact {
+		c := context.Compact
+		counted := options.RegionWrapper == nil && options.HLEFunction == ""
+		if counted {
+			result.IROps.Before = operationCount(lowered)
+			result.IROps.After = result.IROps.Before
 		}
-		if context.Compact.Semantic.GraphState && options.StripEntryNames && result.GarbageBRK == nil {
-			stateFacts = eliminateGraphState(context.Compact, order, controlFlow, lowered, shuttles, options)
+		if c.Semantic != (codegen.SemanticOptions{}) {
+			graph := c.Semantic.GraphState && options.StripEntryNames && result.GarbageBRK == nil
+			state := (c.Semantic.Live || graph) && counted && options.RegionBody == nil && options.HLEFunctionIf.Function == "" && options.TailCallPC == nil && !options.HLESPCUpload
+			if c.SemanticLibrary == nil && c.Semantic.Boundaries && (c.Semantic.Library || (c.Semantic.Profit && state)) {
+				result.patterns = capturePatterns(order, lowered, shuttles, graph)
+			}
+			applyBlockPasses(c, order, lowered, shuttles)
+			if state {
+				f := lowerFlow(order, controlFlow, lowered, shuttles)
+				blocked := stateBarriers(f, order, controlFlow, shuttles, options)
+				if result.patterns != nil {
+					result.patterns.blocked = blocked
+				}
+				stateFacts = applyState(c, f, order, lowered, blocked, graph)
+			}
+			if counted {
+				result.IROps.After = operationCount(lowered)
+			}
 		}
 	}
 	context.ROMMapper = image.Mapper()
@@ -1175,6 +1193,23 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 	}
 	result.RegionCallsEmitted = regionCallsEmitted
 	return result, nil
+}
+
+// Remove only redundant explicit updates to both the mirrors and packed P.
+// The IR treats bus and unknown effects as barriers. The final update is
+// always live, even when the next block immediately overwrites it.
+func removeBlockNZ(code []instructionIR) int {
+	ops := make([][]ir.Op, len(code))
+	for i := range code {
+		ops[i] = code[i].ops
+	}
+	ir.RemoveOverwrittenNZ(ops)
+	removed := 0
+	for i, kept := range ops {
+		removed += len(code[i].ops) - len(kept)
+		code[i].ops = kept
+	}
+	return removed
 }
 
 func emitFunctionEntry(name string, entryPC uint32, entryM, entryX uint8, options FunctionOptions, garbageBRK *uint16, includePending bool) []string {

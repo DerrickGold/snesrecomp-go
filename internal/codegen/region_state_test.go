@@ -109,3 +109,51 @@ int main(void){
 		compileLocality(t, c, src, threaded)
 	}
 }
+
+func TestRegionHelperCanonicalValues(t *testing.T) {
+	c := NewCompactCatalog()
+	c.Semantic.RegionState = true
+	key := ir.HandlerKey{Address: 0x8000}
+	plan := func(id int, offset uint32) *regions.StatePlan {
+		v := ir.Value{ID: id}
+		return &regions.StatePlan{Root: key, Outputs: ir.ChangedA, Blocks: []regions.StateNode{{
+			PC: key.Address, Last: key.Address + 2, Next: regions.Leave, Widths: []uint8{0},
+			Body: [][]ir.Op{{ir.Read{Out: v, Width: 2, Seg: ir.SegRef{Kind: ir.Direct, Offset: offset}}, ir.WriteReg{Reg: ir.A, Width: 2, Src: v}}},
+		}}}
+	}
+	emit := func(p *regions.StatePlan) string {
+		name, err := c.RegionHelper(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return name
+	}
+	first, second := plan(27, 0x10), plan(135, 0x10)
+	if emit(first) == emit(second) {
+		t.Fatal("fixture has no distinct temporary IDs")
+	}
+	c.Semantic.ShareRegionBodies = true
+	name := emit(first)
+	if name != emit(second) {
+		t.Fatal("missed identical region body")
+	}
+	if first.Blocks[0].Body[0][0].(ir.Read).Out.ID != 27 {
+		t.Fatal("mutated the borrowed graph")
+	}
+	if name == emit(plan(27, 0x11)) {
+		t.Fatal("merged distinct addresses")
+	}
+	moved := plan(27, 0x10)
+	moved.Root.Address++
+	if name == emit(moved) {
+		t.Fatal("merged distinct observer roots")
+	}
+	c.RegionState = map[ir.HandlerKey][]*regions.StatePlan{key: {first, second, moved}}
+	counts := c.regionCounts(map[string]bool{name: true})
+	if counts["share-region-bodies"] != 1 {
+		t.Fatalf("wrong shared plan count %v", counts)
+	}
+	if c.regionCounts(map[string]bool{})["share-region-bodies"] != 0 {
+		t.Fatal("counted an unused helper")
+	}
+}

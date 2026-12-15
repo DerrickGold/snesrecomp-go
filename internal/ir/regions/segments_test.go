@@ -82,3 +82,40 @@ func TestGraphStateInnerCycleIsBounded(t *testing.T) {
 		}
 	}
 }
+
+func TestWorthCloningLocalRegions(t *testing.T) {
+	for _, kind := range []string{"", "loop", "scatter", "dispatch"} {
+		p := StatePlan{Kind: kind}
+		if !p.WorthCloning() {
+			t.Fatalf("filtered %q", kind)
+		}
+	}
+	for _, kind := range []string{"linear", "branch"} {
+		p := StatePlan{Kind: kind, Blocks: make([]StateNode, 2), Exits: make([]StateExit, 2), RemovedWrites: 100, LocalWrites: 128}
+		// Local writes alone are already handled by the fallback graph.
+		if p.WorthCloning() {
+			t.Fatal("cloned for local writes alone")
+		}
+		p.CrossBlockWrites = 8
+		if p.WorthCloning() {
+			t.Fatal("did not charge the exits")
+		}
+		p.CrossBlockWrites++
+		if !p.WorthCloning() {
+			t.Fatal("discarded a profitable region")
+		}
+		p.CrossBlockWrites = 2
+		p.Addresses = &AddressPlan{}
+		if p.WorthCloning() {
+			t.Fatal("ignored rollback")
+		}
+		p.Addresses.NoRetry = true
+		if !p.WorthCloning() {
+			t.Fatal("charged rollback on a proved region")
+		}
+		p.CrossBlockWrites = 1
+		if p.WorthCloning() {
+			t.Fatal("did not charge the blocks")
+		}
+	}
+}

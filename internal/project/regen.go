@@ -12,12 +12,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/DerrickGold/snesrecomp-go/internal/optimization"
 	"github.com/DerrickGold/snesrecomp-go/internal/regen"
 	"github.com/DerrickGold/snesrecomp-go/internal/subprocess"
 	"github.com/DerrickGold/snesrecomp-go/internal/tooling"
 )
 
 type RegenOptions struct {
+	OptimizationReport string
+	Optimization       optimization.Request
 	Paths
 	AnalysisDBPath             string
 	ExperimentalProvenAnalysis bool
@@ -116,19 +119,15 @@ func Regenerate(options RegenOptions) (RegenReport, error) {
 			len(database.DispatchFacts), len(database.EntryFacts), displayPath(paths.Root, analysisPath))
 	}
 
-	if options.CompactCode {
-		fmt.Fprintln(stdout, "compact code enabled (opcode helpers, shared dispatch and operand records)")
-	}
-	if options.ExperimentalExactDirectCallMX {
-		fmt.Fprintln(stdout, "direct-call M/X: experimental global inference (not per-site proof)")
-	} else if options.PruneProvenCallMX {
-		fmt.Fprintln(stdout, "direct-call M/X: block-local status proofs with live-state fallback")
-	} else {
-		fmt.Fprintln(stdout, "direct-call M/X: live-state dispatch (authored force_variant_at overrides retained)")
+	if options.Optimization.Manifest != "" {
+		options.Optimization.Manifest = resolveUnder(paths.Root, options.Optimization.Manifest)
 	}
 	step(stdout, fmt.Sprintf("Regenerating banks (%d workers)", options.Jobs))
 	generation, err := regen.Run(regen.Options{
-		ROMPath: paths.ROM, ConfigDir: paths.ConfigDir, OutputDir: paths.GeneratedDir,
+		ReservedPaths:      []string{resolveUnder(paths.Root, options.AnalysisDBPath), paths.FuncsHeader, paths.Metadata, paths.RTSReport, paths.RTSPrevious},
+		OptimizationReport: resolveUnder(paths.Root, options.OptimizationReport),
+		Optimization:       options.Optimization,
+		ROMPath:            paths.ROM, ConfigDir: paths.ConfigDir, OutputDir: paths.GeneratedDir,
 		Jobs: options.Jobs, AllowStubs: true, MaxUnitBytes: options.MaxUnitBytes,
 		ProvenDispatchFacts: database.DispatchFacts, ProvenEntryFacts: database.EntryFacts,
 		ProvenEntryTemplates:          database.EntryTemplates,

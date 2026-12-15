@@ -9,12 +9,6 @@ import (
 
 // Inspect the original guest records, including PCs hidden by composition.
 // Leave every dispatch, poll and hook boundary fully observable.
-func pruneCPUState(c *codegen.CompactCatalog, order []decoder.DecodeKey, g *cfg.Graph, lowered map[decoder.DecodeKey][]instructionIR, shuttles map[decoder.DecodeKey]*returnWordShuttle, opt FunctionOptions) {
-	f := lowerFlow(order, g, lowered, shuttles)
-	blocked := stateBarriers(f, order, g, shuttles, opt)
-	applyState(c, f, order, lowered, blocked)
-}
-
 func stateBarriers(f ir.RoutineFlow, order []decoder.DecodeKey, g *cfg.Graph, shuttles map[decoder.DecodeKey]*returnWordShuttle, opt FunctionOptions) []bool {
 	blocked := make([]bool, len(order))
 	for i, key := range order {
@@ -37,9 +31,31 @@ func stateBarriers(f ir.RoutineFlow, order []decoder.DecodeKey, g *cfg.Graph, sh
 	return blocked
 }
 
-func applyState(c *codegen.CompactCatalog, f ir.RoutineFlow, order []decoder.DecodeKey, lowered map[decoder.DecodeKey][]instructionIR, blocked []bool) {
-	for i, steps := range f.PruneState(blocked, c.Semantic.Profit) {
-		if len(steps) == 0 {
+// Keep instruction slots and block exits intact through the last liveness
+// round. Compacting an erased fallthrough early turns it into an opaque
+// empty block for PackedBody and hides dead producers from its predecessors.
+func applyState(c *codegen.CompactCatalog, f ir.RoutineFlow, order []decoder.DecodeKey, lowered map[decoder.DecodeKey][]instructionIR, blocked []bool, graph bool) []ir.StateFacts {
+	var accept func(int, int, []ir.Op) bool
+	if c.Semantic.Profit {
+		accept = func(i, j int, ops []ir.Op) bool {
+			key, cost := ir.StateTemplate(ops)
+			pc := lowered[order[i]][j].decoded.Instruction.Address
+			if key != "" && c.UsePattern(key, cost, pc) {
+				return true
+			}
+			c.NoteSemantic("STATE_TEMPLATE_REJECT", pc)
+			return false
+		}
+	}
+	var edits [][]ir.StateRewrite
+	var facts []ir.StateFacts
+	if graph {
+		edits, facts = f.OptimizeState(blocked, c.Semantic.Profit, accept)
+	} else {
+		edits = f.PruneStateOnce(blocked, c.Semantic.Profit, accept)
+	}
+	for i, steps := range edits {
+		if blocked[i] || (len(steps) == 0 && !c.Semantic.Boundaries) {
 			continue
 		}
 		key := order[i]
@@ -52,19 +68,17 @@ func applyState(c *codegen.CompactCatalog, f ir.RoutineFlow, order []decoder.Dec
 				if step.Rejected {
 					c.NoteSemantic("STATE_REJECT", pc)
 				}
-				if c.Semantic.Profit && step.Changed && len(step.Ops) > 0 {
-					key, cost := ir.StateTemplate(step.Ops)
-					if key == "" || !c.UsePattern(key, cost, pc) {
-						c.NoteSemantic("STATE_TEMPLATE_REJECT", pc)
-						step.Changed = false
-					}
-				}
 				if step.Changed {
-					kind := "STATE_NATIVE"
-					if c.PackBlock(key.PC) {
-						kind = "STATE_PACKABLE"
+					if c.Semantic.Live && step.First {
+						kind := "STATE_NATIVE"
+						if c.PackBlock(key.PC) {
+							kind = "STATE_PACKABLE"
+						}
+						c.NoteSemantic(kind, pc)
 					}
-					c.NoteSemantic(kind, pc)
+					if graph && (!c.Semantic.Live || step.Cascade) {
+						c.NoteSemantic("GRAPH_STATE", pc)
+					}
 					if step.Cross {
 						c.NoteSemantic("STATE_CROSS", pc)
 					}
@@ -77,11 +91,14 @@ func applyState(c *codegen.CompactCatalog, f ir.RoutineFlow, order []decoder.Dec
 			}
 			out = append(out, ins)
 		}
+		// State pairing is a lowering choice. Do not feed fused records
+		// back into the liveness proof or let them hide observer boundaries.
 		if c.Semantic.Boundaries {
 			out = joinStatePairs(c, out, c.PackBlock(key.PC))
 		}
 		lowered[key] = out
 	}
+	return facts
 }
 
 // Keep the original ownership and block entry metadata. Pair selection
@@ -108,39 +125,12 @@ func joinStatePairs(c *codegen.CompactCatalog, block []instructionIR, packed boo
 	return out
 }
 
-// Run before packed/native selection. Keep decoder metadata and instruction
-// boundaries intact for every surviving operation, including runtime calls.
-func eliminateGraphState(c *codegen.CompactCatalog, order []decoder.DecodeKey, g *cfg.Graph, lowered map[decoder.DecodeKey][]instructionIR, shuttles map[decoder.DecodeKey]*returnWordShuttle, opt FunctionOptions) []ir.StateFacts {
-	f := lowerFlow(order, g, lowered, shuttles)
-	// A rejected template still reads its inputs. Make the selection here
-	// so the next round can see only the rewrites that actually survived.
-	var accept func(int, int, []ir.Op) bool
-	if c.Semantic.Profit {
-		accept = func(i, j int, ops []ir.Op) bool {
-			key, cost := ir.StateTemplate(ops)
-			return key != "" && c.UsePattern(key, cost, lowered[order[i]][j].decoded.Instruction.Address)
+func operationCount(lowered map[decoder.DecodeKey][]instructionIR) int {
+	total := 0
+	for _, block := range lowered {
+		for _, ins := range block {
+			total += len(ins.ops)
 		}
 	}
-	edits, facts := f.EliminateState(stateBarriers(f, order, g, shuttles, opt), accept)
-	for i, steps := range edits {
-		if len(steps) == 0 {
-			continue
-		}
-		key := order[i]
-		code := lowered[key]
-		out := code[:0]
-		for j, ins := range code {
-			if j < len(steps) && steps[j].Changed {
-				step := steps[j]
-				c.NoteSemantic("GRAPH_STATE", ins.decoded.Instruction.Address)
-				if len(step.Ops) == 0 {
-					continue
-				}
-				ins.ops = step.Ops
-			}
-			out = append(out, ins)
-		}
-		lowered[key] = out
-	}
-	return facts
+	return total
 }

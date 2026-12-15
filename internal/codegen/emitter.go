@@ -31,6 +31,7 @@ type Context struct {
 	TailTransferSites     int
 	ShareResolvedDispatch bool
 	SharedDispatchSites   int
+	ProvenCallSites       int
 	ExactDirectCallMX     bool
 	Demands               map[Variant]struct{}
 	Rejected              map[uint32]struct{}

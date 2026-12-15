@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/DerrickGold/snesrecomp-go/internal/optimization"
 )
 
 // The compiler records facts about the final emission only. Runtime data
@@ -33,6 +35,9 @@ type Decision struct {
 }
 
 type OptimizationReport struct {
+	IROps *optimization.IROperationTotals `json:"ir_operations,omitempty"`
+
+	Generated string              `json:"generated_sha256,omitempty"`
 	Version   int                 `json:"version"`
 	Source    string              `json:"semantic_sha256"`
 	Enabled   []string            `json:"enabled"`
@@ -59,6 +64,29 @@ func (c *CompactCatalog) OptimizationReport(source, flags string) OptimizationRe
 		r.Enabled = strings.Split(flags, ",")
 		slices.Sort(r.Enabled)
 		r.Enabled = slices.Compact(r.Enabled)
+	}
+	// Only expose surviving out-of-line regions with a known nonzero
+	// completion convention. Do not attribute a shared helper to one guest PC.
+	for _, plans := range c.RegionState {
+		for _, p := range plans {
+			if p.Helper == "" || !c.Effectiveness.emitted[p.Helper] {
+				continue
+			}
+			pass := "region-state"
+			switch {
+			case p.Dispatch != nil:
+				pass = "algorithm-dispatch"
+			case p.Fill != nil:
+				pass = "algorithm-fill"
+			case p.Scatter != nil || p.Algorithm != nil:
+				pass = "algorithm-loops"
+			case p.Memory != nil:
+				pass = "region-memory"
+			case p.Traversal != nil:
+				pass = "region-traversal"
+			}
+			r.Helpers[p.Helper] = pass
+		}
 	}
 	for k, sites := range c.semanticSites {
 		for pc := range sites {

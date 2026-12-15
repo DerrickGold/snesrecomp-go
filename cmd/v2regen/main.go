@@ -22,6 +22,7 @@ import (
 	"github.com/DerrickGold/snesrecomp-go/internal/decoder"
 	"github.com/DerrickGold/snesrecomp-go/internal/emitter"
 	"github.com/DerrickGold/snesrecomp-go/internal/materialize"
+	"github.com/DerrickGold/snesrecomp-go/internal/optimization"
 	"github.com/DerrickGold/snesrecomp-go/internal/regen"
 	romimage "github.com/DerrickGold/snesrecomp-go/internal/rom"
 	"github.com/DerrickGold/snesrecomp-go/internal/tooling"
@@ -839,7 +840,7 @@ func regenerate(args []string) error {
 	provenAnalysis := flags.Bool("experimental-proven-analysis", false, "apply closed static dispatch facts and exact continuation regions in memory, retaining live direct-call M/X (requires an isolated --out-dir)")
 	compactCode := flags.Bool("compact-code", false, "opt in to size-oriented native code generation")
 	packedLineBytes := flags.Int("experimental-packed-line-bytes", 0, "fit PC-ordered record groups to a target cache line without padding")
-	semanticIR := flags.String("experimental-semantic-ir", "", "experimental compact shipping IR passes, comma separated (fusion,summaries,calls,library,forward,scalars,graphs,partial,live,boundaries,profit,nested,loops,chains,entries,proofs,shared-calls,callbacks,gathers,beam-polls,ppu-writes,interrupt-frames,interrupt-dispatch,interrupt-phases,interrupt-calls,interrupt-routes,interrupt-dma,interrupt-registers,shared-proofs,region-state,graph-state,region-addresses,region-exits,region-traversal,region-lookups,region-memory,algorithm-ir,algorithm-loops,algorithm-fill,algorithm-dispatch). entries requires latest block tracking without watchdogs. calls, nested, proofs, shared-calls and callbacks require --experimental-direct-routes")
+	semanticIR := flags.String("experimental-semantic-ir", "", "legacy list of semantic passes, use repeated -fNAME")
 	packedTickets := flags.Bool("experimental-packed-tickets", false, "combine constant block PCs and resident record offsets into one argument")
 	packedNarrow := flags.Bool("experimental-packed-narrow", false, "shorten proven packed branches, handler IDs and shared address operands")
 	packedFamilies := flags.Bool("experimental-packed-families", false, "parameterize related packed memory operations")
@@ -931,7 +932,9 @@ func regenerate(args []string) error {
 	})
 	analysisDB := flags.String("analysis-db", "", "apply a deterministic ROM-hashed proven-fact database")
 	_ = flags.String("prefix", "", "deprecated compatibility option")
-	if err := flags.Parse(args); err != nil {
+	var request optimization.Request
+	optimization.Register(flags, &request)
+	if err := optimization.Parse(flags, args); err != nil {
 		return err
 	}
 	var only map[byte]struct{}
@@ -993,18 +996,10 @@ func regenerate(args []string) error {
 	if *maxUnit > 0 {
 		maxUnitBytes = *maxUnit * 1024
 	}
-	if *compactCode {
-		fmt.Println("v2regen: compact code enabled (opcode helpers, shared dispatch and operand records)")
-	}
-	if *exactDirectCallMX {
-		fmt.Println("v2regen: direct-call M/X: experimental global inference (not per-site proof)")
-	} else if *pruneProvenCallMX || *compactCode {
-		fmt.Println("v2regen: direct-call M/X: block-local status proofs with live-state fallback")
-	} else {
-		fmt.Println("v2regen: direct-call M/X: live-state dispatch (authored force_variant_at overrides retained)")
-	}
 	report, err := regen.Run(regen.Options{
-		ROMPath: *romPath, ConfigDir: *cfgDir, OutputDir: *outDir, Jobs: *jobs,
+		ReservedPaths: []string{*analysisDB, *funcsOut},
+		Optimization:  request,
+		ROMPath:       *romPath, ConfigDir: *cfgDir, OutputDir: *outDir, Jobs: *jobs,
 		ChunkThresholdBytes: max(0, *chunkThreshold) * 1024, ChunkPCSpan: max(0, *chunkSpan), OnlyBanks: only,
 		MaxUnitBytes:                  maxUnitBytes,
 		AllowStubs:                    *allowStubs,
@@ -1073,16 +1068,16 @@ func regenerate(args []string) error {
 	if *romReadHintsOnly {
 		return err
 	}
-	if *compactCode && err == nil {
+	if report.CompactCode && err == nil {
 		stats := report.SharedIntersections
 		fmt.Printf("v2regen: shared %d intersecting regions in %d helpers, replacing %d repeated block bodies across %d owner occurrences\n",
 			stats.Regions, stats.Helpers, stats.Blocks, stats.Owners)
 		fmt.Printf("v2regen: found %d exact guest states that start a block in one owner and fall inside a block in another\n", stats.InteriorLandings)
 	}
-	if *compactCode && err == nil {
+	if report.CompactCode && err == nil {
 		fmt.Printf("v2regen: shared dispatch at %d emitted sites\n", report.SharedDispatchSites)
 	}
-	if *compactCode && err == nil {
+	if report.CompactCode && err == nil {
 		fmt.Printf("v2regen: shared %d IR routine entries in %d relocated bodies\n", report.SharedIRRoutineEntries, report.SharedIRRoutineBodies)
 	}
 	fmt.Printf("v2regen: %d banks, %d -> %d variants, %d files (%d changed), %s\n", report.Banks, report.InitialEntries, report.FinalEntries, report.Files, report.ChangedFiles, report.Elapsed.Round(time.Millisecond))

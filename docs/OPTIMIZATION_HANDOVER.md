@@ -29,6 +29,30 @@ check CPU state, flags, return frames and the order of observable bus
 accesses. Exercise both paths of every runtime guard. A missing entry in a
 replay does not establish that it can be removed.
 
+### Comparing guest optimization levels
+
+To isolate the effect of a speed preset, use the same output representation,
+runtime profile, host compiler settings and native exception list on both
+sides. For a port with a compatible shipping runtime, run the following in
+the game project.
+
+```sh
+for level in O0 O2 O3; do
+  dir="build/compact-$level"
+  mkdir -p "$dir"
+  v2regen regen --rom game.sfc --cfg-dir recomp --compact-code --profile=shipping \
+    "-$level" --out-dir "$dir/gen" --funcs-out "$dir/funcs.h" \
+    --optimization-manifest "$dir/passes.json" --optimization-report "$dir/sites.json"
+done
+```
+
+Label the control **compact shipping at -O0**. It retains compact sharing
+and any project packing selection. Record changes such as `-fprofit` as
+separate comparisons. Compare `generated_sha256`, `ir_operations` and
+individual skip reasons in the [manifests](BUILD_FLAGS.md#guest-pass-overrides-and-evidence)
+before timing builds. Use the same replay and record active work separately
+from display cadence. Distinguish a measured zero from a missing counter.
+
 ## 2. Identify repeated work
 
 - Inspect lowered [regions](ANALYSIS_USAGE.md#inventorying-code-regions-before-paging)

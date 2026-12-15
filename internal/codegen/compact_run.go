@@ -109,6 +109,13 @@ func (catalog *CompactCatalog) writeCompactRuns(h, c *strings.Builder, used map[
 }
 
 func (catalog *CompactCatalog) writeRunSites(h, c *strings.Builder, used map[string]bool, files map[string]string) {
+	evidence := catalog.regionCounts(used)
+	defer func() {
+		catalog.mu.Lock()
+		catalog.emissionCounts = evidence
+		catalog.mu.Unlock()
+	}()
+
 	var names []string
 	operations := make(map[string]CompactRunOp)
 	counts := make(map[string]int)
@@ -121,7 +128,7 @@ func (catalog *CompactCatalog) writeRunSites(h, c *strings.Builder, used map[str
 	}
 	runs := catalog.runs
 	if catalog.PackedFamilies {
-		runs = catalog.groupAddressForms(names, runs, h, c)
+		runs, evidence["packed-families"] = catalog.groupAddressForms(names, runs, h, c)
 	}
 	if catalog.SharePackedALU && !catalog.ShareNativeALU {
 		writePackedALU(nil, c, catalog.PackedFastCount > 0)
@@ -250,12 +257,14 @@ func (catalog *CompactCatalog) writeRunSites(h, c *strings.Builder, used map[str
 	if catalog.PackedNarrow && catalog.PackedFlow {
 		narrowBranches(names, runs, ids, operandWidths, spans, escapeBytes)
 	}
+	evidence["packed-runs"] = len(names)
 	records := make(map[string]string, len(names))
 	for i, name := range names {
 		run := runs[name]
 		var bytes []byte
 		var starts []int
 		if catalog.PackedFlow && linkedRun(run.ops) {
+			evidence["packed-flow"]++
 			starts = make([]int, len(run.ops)+1)
 		}
 		for j, operation := range run.ops {
@@ -264,6 +273,9 @@ func (catalog *CompactCatalog) writeRunSites(h, c *strings.Builder, used map[str
 			}
 			if spans.prefixes != nil {
 				bytes = spans.prefix(bytes, i, j)
+			}
+			if catalog.PackedNarrow && narrowedRecord(operation, ids[operation.key], operandWidths[operation.key], escapeBytes) {
+				evidence["packed-narrow"]++
 			}
 			bytes = appendRunInstruction(bytes, operation, ids[operation.key], operandWidths[operation.key], escapeBytes)
 		}

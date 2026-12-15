@@ -195,6 +195,9 @@ func emitCall(context *Context, op ir.Call) ([]string, error) {
 			}
 		}
 	}
+	if exact && locallyProven {
+		context.ProvenCallSites++
+	}
 	if exact && !locallyProven {
 		context.Demands[Variant{address, target[0], target[1]}] = struct{}{}
 	} else {

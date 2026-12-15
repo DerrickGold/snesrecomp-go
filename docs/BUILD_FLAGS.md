@@ -6,6 +6,165 @@ This guide covers the companion commands, runtime build settings and
 target-specific compiler hooks. Check `COMMAND -h` for the local defaults.
 Paths for `snesbuild` are relative to `--root` unless stated otherwise.
 
+## Guest pass overrides and evidence
+
+Both regeneration drivers support the [guest presets](../README.md#guest-optimization-levels).
+Existing standalone switches still work. Use `-fNAME` or `-fno-NAME`
+to change one pass independently of the selected level. Repeat for more
+overrides. Use the diagnostic profile if a port observes WRAM writes,
+names or block history.
+
+| Pass names | Requirements |
+| --- | --- |
+| `prune-proven-call-mx`, `outline-function-entry`, `share-return-blocks`, `dead-nz` | Available in ordinary or compact output. `dead-nz` controls the standalone block pass. |
+| `outline-tail-transfers`, `share-intersections`, `share-ir-routines`, `share-resolved-dispatch`, `tuned-ir`, `composed-ir` | Compact output. `share-ir-routines` requires `outline-function-entry`. Composed tuning needs `tuned-ir` and `dead-nz`. |
+| `packed-runs` | Compact output. Preserve native exceptions in `compact-hot-pcs.txt` if supplied. With no list this opts all eligible blocks into packing. Use `-fno-packed-runs` to force native emission. |
+| `packed-flow`, `packed-narrow`, `packed-families`, `packed-literals` | Packed runs and the shipping profile. `packed-flow` also requires `outline-function-entry`. |
+| `region-profit` | Requires `graph-state` and `region-state`. Check whether the extra work saved across blocks justifies an additional guarded copy of a local path. |
+| `share-region-bodies` | Requires `region-state`. Normalize instruction-local names before sharing otherwise identical implementations. |
+| `share-call-exits` | Requires `direct-routes`. Share the activation pop and return on exceptional call exits. Also part of `shared-calls`. |
+| `direct-wram` | Enabled by compact shipping. Replace provably in-range long-address transfers with direct WRAM operations. Disabling this pass leaves guarded region helpers independent. |
+| `direct-routes` and the [semantic passes](../README.md#experimental-optimizations) | Compact shipping output. The preset resolver expands prerequisite passes. For example, `-falgorithm-dispatch` adds the algorithm loop analysis, graph state and region memory chain. No preset selects this dispatch experiment. |
+
+The resolver adds pass dependencies and respects explicit exclusions.
+It never selects the shipping profile or changes a native build to packed
+records just to satisfy another pass.
+
+- `summaries`, `loops`, `chains` and `entries` require `outline-function-entry`.
+  With packing enabled, `chains` also requires `packed-flow`.
+- `calls` and `share-call-exits` require `direct-routes`. Check your
+  dispatch ABI before selecting these passes or their dependents.
+- `-fprofit` enables `boundaries` and `live`. This is separate from
+  `region-profit`, which limits duplicate native paths. Neither `-O2` nor
+  `-O3` requests the `profit` chain. To compare the combined state rewrites,
+  add `-fprofit` to `-O3 --compact-code --profile=shipping`.
+- `-fno-NAME` disables a prerequisite even if a preset requested it.
+  Preset dependents are skipped. An explicit dependent such as
+  `-fprofit -fno-live` produces an error.
+
+Full regeneration creates the automatic manifest when a preset, profile
+or override is requested. A later full run refreshes that file even when
+the switches are omitted. `--rom-read-hints-only` produces no manifest.
+A partial bank regeneration leaves the full manifest alone.
+Supply a separate `--optimization-manifest FILE` to report
+only the selected banks. The `selected_banks` field identifies this scope.
+The `other_settings` field includes nonzero standalone switches and budgets.
+
+In compact shipping builds `-O2` and `-O3` request `region-profit` and
+`share-region-bodies`. They also select `share-call-exits` when the port
+explicitly requests direct routes.
+The numeric level leaves the call dispatch ABI alone. The standalone
+`-fshare-call-exits` override also requests its direct-route prerequisite.
+
+The region cost check runs before label pinning for both packed and native
+code. It can decline a second copy of a straight or branching path. The
+original graph keeps its state rewrites. Loops, cross-call regions and
+specialized algorithm helpers remain eligible. The check uses static IR
+facts only. To isolate the effect of these three choices, add
+`-fno-region-profit -fno-share-region-bodies -fno-share-call-exits` to
+a speed preset without `shared-calls`.
+
+The manifest includes a row for every requested pass and its reached
+dependencies. `requested_by` records origins, `requires` lists prerequisites,
+and `skipped` records the first reason a pass could not run.
+`static_count` counts transformations where a counter exists. Counts may be
+sites, roots, helpers, records or removed operations. Zero means a measured
+pass did no work. An absent count means that pass lacks a counter. Totals
+overlap. `static_events` also includes rejected candidates.
+For `region-profit`, the count is the number of distinct guest roots
+where the compiler avoided at least one extra copy. For `share-region-bodies`
+it counts extra plans using a retained state helper, including bodies
+that were already identical. For `share-call-exits` it counts surviving
+direct call site records. These counts measure generated code. Use the
+linked image and a replay to measure memory use and time.
+
+With both `live` and `graph-state`, `live` counts the first round and
+`graph-state` counts additional rewrites in later rounds. Alone,
+`graph-state` counts all its edits. A zero for the later rounds can mean
+the first round already removed all eligible writes.
+
+Use `ir_operations` to measure the combined static effect. Compact
+manifests, optimization reports and `optreport` summaries provide
+`before`, `after` and signed `net_removed` (before minus after) across
+the semantic block rewrites, state elimination and instruction pairing.
+The totals count top-level IR operations after initial lowering and
+tuning, before choosing packed or native code. `variants` counts final
+routine variants with measured IR, including distinct M/X variants.
+Discovery, discarded wrappers, stubs and retries of the emitter contribute
+no extra copies. An operation that omits a flag update may still count
+as one operation. Use a replay for executed costs.
+
+With `-baseline`, `change.ir_operations` reports current minus baseline
+for each field when both summaries have measurements. Compare the same
+inputs and variant sets before attributing a change to optimization.
+
+`semantic_sha256` identifies the semantic source before final sharing.
+`generated_sha256` covers the final emitted C and header units by sorted
+filename and contents. Compare linked image sizes and timings separately.
+
+`exercised` starts as JSON null. To annotate it, generate a compact shipping
+build with both `--optimization-report build/sites.json` and
+`--optimization-manifest build/passes.json`. Supply symbols from the exact
+linked build and collect a matching external profile with the same watch list.
+
+```sh
+go run ./cmd/optreport -report build/sites.json -manifest build/passes.json \
+  -nm build/game.nm -watch build/watch.txt -out build/linked.json
+# Collect profile.csv, sites.csv and returns.csv for the watched addresses.
+go run ./cmd/optreport -report build/sites.json -manifest build/passes.json \
+  -nm build/game.nm -profile build/profile -out build/measured.json
+```
+
+The measured summary embeds `optimization_manifest`. A successful watched
+helper return sets `exercised` to true. A fully measured family with no
+successes reports false. Untracked, inline or inconclusive paths remain
+null. Shared helpers are counted by family. The report and manifest hashes
+must match. Keep the symbol table and profile from the same executable.
+The reporting tool runs separately and profiles never select compiler passes.
+
+## Compatibility switches
+
+Use the `-f` column for new builds. Both drivers accept these pass overrides.
+Only the first four older spellings work in `snesbuild`. The remaining
+older switches apply to `v2regen regen`. They are grouped at the end of
+the command's help so older build scripts can migrate independently.
+
+| Older spelling | Current form |
+| --- | --- |
+| `--prune-proven-call-mx` | `-fprune-proven-call-mx` |
+| `--outline-function-entry` | `-foutline-function-entry` |
+| `--share-return-blocks` | `-fshare-return-blocks` |
+| `--outline-tail-transfers` | `-foutline-tail-transfers` |
+| `--share-intersections` | `-fshare-intersections` |
+| `--share-ir-routines` | `-fshare-ir-routines` |
+| `--share-resolved-dispatch` | `-fshare-resolved-dispatch` |
+| `--experimental-tuned-ir` | `-ftuned-ir` |
+| `--experimental-composed-ir` | `-fcomposed-ir` |
+| `--experimental-direct-routes` | `-fdirect-routes` |
+| `--experimental-packed-flow` | `-fpacked-flow` |
+| `--experimental-packed-narrow` | `-fpacked-narrow` |
+| `--experimental-packed-families` | `-fpacked-families` |
+| `--experimental-packed-literals` | `-fpacked-literals` |
+| `--experimental-semantic-ir=graph-state,region-memory` | `-fgraph-state -fregion-memory`. Use one override per list item. |
+| `--prefix TEXT` | Remove from `v2regen regen`. This deprecated argument has no effect there. |
+
+Check three differences before migrating a script.
+
+1. An older boolean with `=false` withdraws that request. Use `-fno-NAME`
+   to veto a pass included by a preset or compact mode.
+2. The old semantic list requires explicit direct routes for call passes.
+   The new overrides resolve that prerequisite. Keep `-fdirect-routes`
+   explicit when comparing the same dispatch configuration across builds.
+3. The old packed format switches can be inert in a native compact shipping
+   build. Explicit `-fpacked-flow`, `-fpacked-narrow`, `-fpacked-families`
+   and `-fpacked-literals` require an active packed backend. Preserve an
+   existing native exception list, or omit those options for native output.
+   Use `-fpacked-runs` without a list only to pack every eligible run.
+
+The remaining `--experimental-*` controls have distinct behavior. For example,
+`--experimental-exact-direct-call-mx` uses global inference, whereas
+`-fprune-proven-call-mx` uses a local proof. Keep the former isolated.
+
 ## Runner CMake options
 
 Pass the following to CMake as `-DNAME=VALUE`, or repeat

@@ -155,3 +155,38 @@ int main(void) {
     return 0;
 }`, false)
 }
+
+func TestRecountRetiresDisplacedPatterns(t *testing.T) {
+	c := NewCompactCatalog()
+	c.Semantic.Boundaries = true
+	c.Semantic.Profit = true
+	record := func(trial *CompactCatalog, name string, n uint32) {
+		for i := uint32(0); i < n; i++ {
+			trial.UsePattern(name, 6, i)
+		}
+	}
+	record(c, "state/old", 18)
+	record(c, "write/a", 20)
+	keep, rounds := c.ResolvePatterns(func(trial *CompactCatalog) {
+		record(trial, "write/a", 20)
+		record(trial, "state/old", 11)
+		if trial.SemanticLibrary["write/a"] {
+			record(trial, "state/new", 18)
+		}
+		trial.NoteSemantic("STATE_CROSS", 12)
+	})
+	if rounds != 2 || len(keep) != 2 || keep["state/old"] || !keep["state/new"] || !keep["write/a"] || len(c.SemanticCounts()) != 0 {
+		t.Fatal(rounds, keep, c.SemanticCounts())
+	}
+	// Mutually exclusive shape counts can alternate. Fall back to only
+	// the stable selections without exceeding the existing pattern budget.
+	keep, rounds = c.ResolvePatterns(func(trial *CompactCatalog) {
+		record(trial, "write/a", 20)
+		if !trial.SemanticLibrary["state/old"] {
+			record(trial, "state/old", 18)
+		}
+	})
+	if rounds > 2*patternLimit || len(keep) != 1 || !keep["write/a"] {
+		t.Fatal(rounds, keep)
+	}
+}

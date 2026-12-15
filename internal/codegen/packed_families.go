@@ -36,7 +36,7 @@ func addressOperation(op ir.Op, form uint8) ([]string, compactOperand) {
 // Keep the most common templates specialized. Only pay for a selector
 // when two or more distinct templates collapse to the same lowered body.
 // Rank physical records once, never by replay observations.
-func (c *CompactCatalog) groupAddressForms(names []string, runs map[string]compactRun, h, src *strings.Builder) map[string]compactRun {
+func (c *CompactCatalog) groupAddressForms(names []string, runs map[string]compactRun, h, src *strings.Builder) (map[string]compactRun, int) {
 	// Take the same representative of each lowered body on every run.
 	// Its typed operands can carry information absent from the body key.
 	sort.Strings(names)
@@ -71,7 +71,7 @@ func (c *CompactCatalog) groupAddressForms(names []string, runs map[string]compa
 	}
 	fmt.Fprintf(h, "#define SNESRECOMP_COMPACT_PACKED_FAMILIES %d\n", saved)
 	if saved == 0 {
-		return runs
+		return runs, 0
 	}
 	if c.PackedNarrow {
 		src.WriteString(packedAddressReader)
@@ -90,7 +90,7 @@ func (c *CompactCatalog) groupAddressForms(names []string, runs map[string]compa
 		}
 		out[name] = run
 	}
-	return out
+	return out, saved
 }
 
 func (c *CompactCatalog) addressForm(op CompactRunOp) (CompactRunOp, bool) {

@@ -17,6 +17,7 @@ import (
 
 	"github.com/DerrickGold/snesrecomp-go/internal/buildinfo"
 	"github.com/DerrickGold/snesrecomp-go/internal/materialize"
+	"github.com/DerrickGold/snesrecomp-go/internal/optimization"
 	"github.com/DerrickGold/snesrecomp-go/internal/project"
 	"github.com/DerrickGold/snesrecomp-go/internal/toolchain"
 	"github.com/DerrickGold/snesrecomp-go/internal/tooling"
@@ -147,6 +148,8 @@ staged libraries. Both paths can link the portable runner.`)
 }
 
 type regenFlags struct {
+	optimizationReport                                                 string
+	optimization                                                       optimization.Request
 	root, rom, cfgDir, genDir, funcs, metadata, rtsReport, rtsPrevious string
 	analysisDB                                                         string
 	toolchainDir, goCommand                                            string
@@ -163,6 +166,8 @@ type regenFlags struct {
 
 func addRegenFlags(flags *flag.FlagSet) *regenFlags {
 	values := &regenFlags{}
+	optimization.Register(flags, &values.optimization)
+	flags.StringVar(&values.optimizationReport, "optimization-report", "", "final compact shipping optimization sites and guard decisions (JSON)")
 	flags.StringVar(&values.root, "root", ".", "game project root")
 	flags.StringVar(&values.rom, "rom", "game.sfc", "ROM path, relative to project root")
 	flags.BoolVar(&values.provenAnalysis, "experimental-proven-analysis", false, "apply closed static dispatch and continuation facts (isolated output required)")
@@ -201,7 +206,9 @@ func (values *regenFlags) options() project.RegenOptions {
 	paths.RTSReport, paths.RTSPrevious = values.rtsReport, values.rtsPrevious
 	paths.ToolchainDir = values.toolchainDir
 	return project.RegenOptions{
-		Paths: paths, Jobs: values.jobs, AllowStubs: values.allowStubs,
+		OptimizationReport: values.optimizationReport,
+		Optimization:       values.optimization,
+		Paths:              paths, Jobs: values.jobs, AllowStubs: values.allowStubs,
 		ExperimentalProvenAnalysis: values.provenAnalysis, ExperimentalStoredTargets: values.storedTargets, ExperimentalInternalTails: values.internalTails,
 		AnalysisDBPath: values.analysisDB, ExperimentalExactDirectCallMX: values.exactDirectCallMX,
 		CompactCode:          values.compactCode,
@@ -349,7 +356,7 @@ func runRegen(args []string) error {
 	flags := flag.NewFlagSet("regen", flag.ContinueOnError)
 	values := addRegenFlags(flags)
 	eventFormat := flags.String("event-format", "human", "output contract: human or jsonl")
-	if err := flags.Parse(args); err != nil {
+	if err := optimization.Parse(flags, args); err != nil {
 		return err
 	}
 	sink, err := newEventSink(*eventFormat, os.Stdout)
@@ -1082,7 +1089,7 @@ func runAll(args []string) error {
 	flags := flag.NewFlagSet("all", flag.ContinueOnError)
 	regenValues := addRegenFlags(flags)
 	buildValues := addBuildFlagsForAll(flags)
-	if err := flags.Parse(args); err != nil {
+	if err := optimization.Parse(flags, args); err != nil {
 		return err
 	}
 	if _, err := project.Regenerate(regenValues.options()); err != nil {

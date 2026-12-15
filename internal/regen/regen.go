@@ -23,11 +23,15 @@ import (
 	"github.com/DerrickGold/snesrecomp-go/internal/emitter"
 	"github.com/DerrickGold/snesrecomp-go/internal/ir"
 	"github.com/DerrickGold/snesrecomp-go/internal/ir/regions"
+	"github.com/DerrickGold/snesrecomp-go/internal/optimization"
 	"github.com/DerrickGold/snesrecomp-go/internal/rom"
 	"github.com/DerrickGold/snesrecomp-go/internal/tooling"
 )
 
 type Options struct {
+	// Other driver-owned inputs and sidecars that a report must not overwrite.
+	ReservedPaths                 []string
+	Optimization                  optimization.Request
 	ROMPath, ConfigDir, OutputDir string
 	Jobs                          int
 	ChunkThresholdBytes           int
@@ -109,38 +113,44 @@ type Options struct {
 }
 
 type Report struct {
-	Banks, InitialEntries, FinalEntries int
-	Functions, Files, ChangedFiles      int
-	Passes, ExitMXRoutes                int
-	UnresolvedIndirects, StubHits       int
-	DecodeBudgetStubs                   int
-	ObservedEntryRoots                  int
-	WrapperRoutes                       []WrapperRoute
-	PHARTSRoutes                        []PHARTSRoute
-	InternalTailEntries                 int
-	AnalysisFactsApplied                int
-	AnalysisEntryFactsApplied           int
-	AnalysisContinuationFactsApplied    int
-	AnalysisEntryTemplatesSeeded        int
-	AnalysisEntryFactsRediscovered      int
-	AnalysisEntryTemplatesSynthesized   int
-	SharedRegionBodies                  int
-	SharedIRRoutineBodies               int
-	SharedIRRoutineEntries              int
-	SharedRegionContinuationWrappers    int
-	SharedRegionContinuationFallbacks   int
-	SharedContinuationBodies            int
-	SharedContinuationEdges             int
-	TailTransferSites                   int
-	SharedDispatchSites                 int
-	SharedIntersections                 emitter.IntersectionStats
-	SharedContinuationCalls             int
-	StaticEntryDiscoveries              []analysis.EntryFact
-	StaticCanonicalPromotions           int
-	NativeReturnTables                  []NativeReturnTableSite
-	SemanticSourceSHA256                string
-	OversizedUnits                      []string
-	Elapsed                             time.Duration
+	IROps                                               *optimization.IROperationTotals
+	CompactCode                                         bool
+	DirectWRAMTransfers                                 int
+	RemovedNZ                                           int
+	ProvenCallSites, OutlinedEntries, SharedReturnSites int
+	GeneratedSHA256                                     string
+	Banks, InitialEntries, FinalEntries                 int
+	Functions, Files, ChangedFiles                      int
+	Passes, ExitMXRoutes                                int
+	UnresolvedIndirects, StubHits                       int
+	DecodeBudgetStubs                                   int
+	ObservedEntryRoots                                  int
+	WrapperRoutes                                       []WrapperRoute
+	PHARTSRoutes                                        []PHARTSRoute
+	InternalTailEntries                                 int
+	AnalysisFactsApplied                                int
+	AnalysisEntryFactsApplied                           int
+	AnalysisContinuationFactsApplied                    int
+	AnalysisEntryTemplatesSeeded                        int
+	AnalysisEntryFactsRediscovered                      int
+	AnalysisEntryTemplatesSynthesized                   int
+	SharedRegionBodies                                  int
+	SharedIRRoutineBodies                               int
+	SharedIRRoutineEntries                              int
+	SharedRegionContinuationWrappers                    int
+	SharedRegionContinuationFallbacks                   int
+	SharedContinuationBodies                            int
+	SharedContinuationEdges                             int
+	TailTransferSites                                   int
+	SharedDispatchSites                                 int
+	SharedIntersections                                 emitter.IntersectionStats
+	SharedContinuationCalls                             int
+	StaticEntryDiscoveries                              []analysis.EntryFact
+	StaticCanonicalPromotions                           int
+	NativeReturnTables                                  []NativeReturnTableSite
+	SemanticSourceSHA256                                string
+	OversizedUnits                                      []string
+	Elapsed                                             time.Duration
 }
 
 type bankState struct {
@@ -150,104 +160,108 @@ type bankState struct {
 }
 
 type repository struct {
-	reportOptimizations         bool
-	interruptPrograms           map[uint32]bool
-	interruptChildren           map[uint32]bool
-	semanticLibrary             map[string]bool
-	chainOwners                 map[codegen.Variant]codegen.Variant
-	image                       rom.Image
-	readHints                   *ROMReadHints
-	experimentalStoredTargets   bool
-	experimentalThreadedTargets bool
-	collectThreaded             bool
-	threadedPlans               map[ir.HandlerKey]*ir.ThreadedPlan
-	parkClosedWaits             bool
-	allowDecodeBudgetStubs      bool
-	banks                       []*bankState
-	byBank                      map[byte]*bankState
-	names                       map[uint32]string
-	canonical                   map[uint32]map[[2]uint8]struct{}
-	dispatchHelpers             map[uint32]string
-	nativeReturnBarriers        [][2]uint32
-	provenDispatchMX            map[uint32]struct{}
-	provenResumePCs             map[uint32]struct{}
-	provenResumeEdges           map[decoder.Variant]map[decoder.ResumeEdge]struct{}
-	provenContinuationCalls     map[decoder.Variant]map[decoder.ResumeEdge]decoder.Variant
-	flattenedResumeEdges        map[decoder.Variant]map[decoder.ResumeEdge]struct{}
-	dormantEntryRoots           map[decoder.Variant]struct{}
-	templateFreeEntryRoots      map[decoder.Variant]struct{}
-	templateFreeEntryFacts      int
-	templateFreeSynthesized     int
-	staticEntryDiscoveries      map[decoder.Variant]analysis.EntryFact
-	sharedRegionBodies          int
-	sharedRegionWrappers        int
-	sharedRegionFallbacks       int
-	sharedContinuationBodies    int
-	sharedContinuationEdges     int
-	sharedContinuationCalls     int
-	exactDirectCallMX           bool
-	outlineTailTransfers        bool
-	nativeHotPaths              bool
-	nativeRegions               int
-	tuneCompactIR               bool
-	composeCompactIR            bool
-	dsp1ProjectionIR            bool
-	nativeShortRuns             bool
-	nativeSpans                 int
-	wholeRuns                   int
-	packedPlacement             *codegen.PackedPlacement
-	packedLineBytes             int
-	leafEffects                 map[codegen.Variant]*ir.LeafSummary
-	semantic                    codegen.SemanticOptions
-	packedTickets               bool
-	packedNarrow                bool
-	packedFamilies              bool
-	packedLiterals              bool
-	packedFlow                  bool
-	wholeRunLocals              bool
-	packedPairs                 bool
-	packedLayout                string
-	packedFastCount             int
-	directRoutes                bool
-	wramRegions                 string
-	decisionGraphs              int
-	sharedContinuations         int
-	nativeSelect                bool
-	packedSecondaryCalls        bool
-	packedSecondarySplit        int
-	inlinePackedDispatch        bool
-	compactNZ                   bool
-	compactALU                  string
-	rdnmiReadSites              bool
-	shipHooks                   bool
-	compactShipping             bool
-	compactCode                 bool
-	inventoryRegions            bool
-	inventoryLoops              bool
-	lookupPlans                 map[ir.HandlerKey]*regions.LookupPlan
-	regionState                 map[ir.HandlerKey][]*regions.StatePlan
-	shareIRRoutines             bool
-	shareResolvedDispatch       bool
-	sharedIRRoutineStats        emitter.CompactIRFunctionStats
-	sharedIntersectionStats     emitter.IntersectionStats
-	compactCatalog              *codegen.CompactCatalog
-	compactMacroSelection       map[string]bool
-	compactHotBlocks            map[uint32]struct{}
-	shareReturnBlocks           bool
-	outlineFunctionEntry        bool
-	pruneProvenCallMX           bool
-	exitMX                      map[decoder.Variant]decoder.MX
-	allDataRegions              []decoder.DataRegion
-	discoveryCache              *decoder.DiscoveryCache
-	forceVariants               map[uint32][2]uint8
-	validVariants               map[uint32]map[[2]uint8]struct{}
-	provenEquivalent            map[uint32]map[[2]uint8]map[[2]uint8]struct{}
-	exactStaticVariants         map[codegen.Variant]struct{}
-	observedVariants            map[codegen.Variant]struct{}
-	unresolved                  map[codegen.Variant]struct{}
-	cumulativeDirty             map[codegen.Variant]struct{}
-	cumulativeEmit              map[codegen.Variant]struct{}
-	cumulativePrune             map[codegen.Variant]struct{}
+	reportOptimizations                bool
+	interruptPrograms                  map[uint32]bool
+	interruptChildren                  map[uint32]bool
+	semanticLibrary                    map[string]bool
+	chainOwners                        map[codegen.Variant]codegen.Variant
+	image                              rom.Image
+	readHints                          *ROMReadHints
+	experimentalStoredTargets          bool
+	experimentalThreadedTargets        bool
+	collectThreaded                    bool
+	threadedPlans                      map[ir.HandlerKey]*ir.ThreadedPlan
+	parkClosedWaits                    bool
+	allowDecodeBudgetStubs             bool
+	banks                              []*bankState
+	byBank                             map[byte]*bankState
+	names                              map[uint32]string
+	canonical                          map[uint32]map[[2]uint8]struct{}
+	dispatchHelpers                    map[uint32]string
+	nativeReturnBarriers               [][2]uint32
+	provenDispatchMX                   map[uint32]struct{}
+	provenResumePCs                    map[uint32]struct{}
+	provenResumeEdges                  map[decoder.Variant]map[decoder.ResumeEdge]struct{}
+	provenContinuationCalls            map[decoder.Variant]map[decoder.ResumeEdge]decoder.Variant
+	flattenedResumeEdges               map[decoder.Variant]map[decoder.ResumeEdge]struct{}
+	dormantEntryRoots                  map[decoder.Variant]struct{}
+	templateFreeEntryRoots             map[decoder.Variant]struct{}
+	templateFreeEntryFacts             int
+	templateFreeSynthesized            int
+	staticEntryDiscoveries             map[decoder.Variant]analysis.EntryFact
+	sharedRegionBodies                 int
+	sharedRegionWrappers               int
+	sharedRegionFallbacks              int
+	sharedContinuationBodies           int
+	sharedContinuationEdges            int
+	sharedContinuationCalls            int
+	exactDirectCallMX                  bool
+	outlineTailTransfers               bool
+	nativeHotPaths                     bool
+	nativeRegions                      int
+	tuneCompactIR                      bool
+	composeCompactIR                   bool
+	dsp1ProjectionIR                   bool
+	nativeShortRuns                    bool
+	nativeSpans                        int
+	wholeRuns                          int
+	packedPlacement                    *codegen.PackedPlacement
+	packedLineBytes                    int
+	leafEffects                        map[codegen.Variant]*ir.LeafSummary
+	semantic                           codegen.SemanticOptions
+	packedTickets                      bool
+	packedNarrow                       bool
+	packedFamilies                     bool
+	packedLiterals                     bool
+	packedFlow                         bool
+	wholeRunLocals                     bool
+	packedPairs                        bool
+	packedLayout                       string
+	packedFastCount                    int
+	directRoutes                       bool
+	wramRegions                        string
+	decisionGraphs                     int
+	sharedContinuations                int
+	nativeSelect                       bool
+	packedSecondaryCalls               bool
+	packedSecondarySplit               int
+	inlinePackedDispatch               bool
+	compactNZ                          bool
+	compactALU                         string
+	rdnmiReadSites                     bool
+	shipHooks                          bool
+	compactShipping                    bool
+	compactCode                        bool
+	inventoryRegions                   bool
+	inventoryLoops                     bool
+	lookupPlans                        map[ir.HandlerKey]*regions.LookupPlan
+	regionState                        map[ir.HandlerKey][]*regions.StatePlan
+	shareIRRoutines                    bool
+	shareResolvedDispatch              bool
+	sharedIRRoutineStats               emitter.CompactIRFunctionStats
+	sharedIntersectionStats            emitter.IntersectionStats
+	compactCatalog                     *codegen.CompactCatalog
+	compactMacroSelection              map[string]bool
+	compactHotBlocks                   map[uint32]struct{}
+	shareReturnBlocks                  bool
+	outlineFunctionEntry               bool
+	pruneProvenCallMX                  bool
+	directWRAM                         bool
+	eliminateDeadNZ                    bool
+	generatedSHA256                    string
+	outlinedEntries, sharedReturnSites int
+	exitMX                             map[decoder.Variant]decoder.MX
+	allDataRegions                     []decoder.DataRegion
+	discoveryCache                     *decoder.DiscoveryCache
+	forceVariants                      map[uint32][2]uint8
+	validVariants                      map[uint32]map[[2]uint8]struct{}
+	provenEquivalent                   map[uint32]map[[2]uint8]map[[2]uint8]struct{}
+	exactStaticVariants                map[codegen.Variant]struct{}
+	observedVariants                   map[codegen.Variant]struct{}
+	unresolved                         map[codegen.Variant]struct{}
+	cumulativeDirty                    map[codegen.Variant]struct{}
+	cumulativeEmit                     map[codegen.Variant]struct{}
+	cumulativePrune                    map[codegen.Variant]struct{}
 }
 
 var bankConfigRE = regexp.MustCompile(`(?i)^bank([0-9a-f]+)\.cfg$`)
@@ -264,6 +278,7 @@ const (
 )
 
 func Run(options Options) (Report, error) {
+	options.CompactCode = options.CompactCode || options.Optimization.Compact()
 	if len(options.RegionRoots) > 0 && options.RegionReport == "" {
 		return Report{}, fmt.Errorf("--region-root requires --region-report")
 	}
@@ -384,22 +399,9 @@ func Run(options Options) (Report, error) {
 			return Report{}, fmt.Errorf("compact-code output requires full regeneration because compact helpers are shared across banks")
 		}
 	}
-	if options.CompactCode {
-		shipping, err := loadCompactShipping(options.ConfigDir)
-		if err != nil {
-			return Report{}, err
-		}
-		options.compactShipping = shipping
-		if shipping {
-			options.ShipHooks = true
-		}
-		options.OutlineTailTransfers = true
-		options.ShareIntersections = true
-		options.ShareIRRoutines = true
-		options.ShareResolvedDispatch = true
-		options.ShareReturnBlocks = true
-		options.OutlineFunctionEntry = true
-		options.PruneProvenCallMX = true
+	plan, hot, err := resolveOptimizations(&options)
+	if err != nil {
+		return Report{}, err
 	}
 	if mode := options.ExperimentalWRAMRegions; mode != "" && ((mode != "stores" && mode != "loops" && mode != "continuations") || options.ExperimentalDecisionGraphs <= 0) {
 		return Report{}, fmt.Errorf("--experimental-wram-regions requires stores, loops or continuations and a positive --experimental-decision-graphs budget")
@@ -498,6 +500,21 @@ func Run(options Options) (Report, error) {
 		logf = func(string, ...any) {}
 	}
 
+	if options.CompactCode {
+		logf("compact code enabled (opcode helpers, shared dispatch and operand records)")
+	}
+	if options.ExperimentalExactDirectCallMX {
+		logf("direct-call M/X: experimental global inference (not per-site proof)")
+	} else if options.PruneProvenCallMX {
+		logf("direct-call M/X: block-local status proofs with live-state fallback")
+	} else {
+		logf("direct-call M/X: live-state dispatch (authored force_variant_at overrides retained)")
+	}
+	for _, pass := range plan.Passes {
+		if pass.Skipped != "" {
+			logf("optimization %s skipped: %s", pass.Name, pass.Skipped)
+		}
+	}
 	repo, err := loadRepository(options.ROMPath, options.ConfigDir)
 	if err != nil {
 		return Report{}, err
@@ -548,7 +565,7 @@ func Run(options Options) (Report, error) {
 	repo.packedNarrow = options.ExperimentalPackedNarrow
 	repo.packedFamilies = options.ExperimentalPackedFamilies
 	repo.packedLiterals = options.ExperimentalPackedLiterals
-	repo.packedFlow = options.ExperimentalPackedFlow || semantic.Chains
+	repo.packedFlow = options.ExperimentalPackedFlow || (semantic.Chains && hot != nil)
 	repo.wholeRunLocals = options.ExperimentalWholeRunLocals
 	repo.nativeSpans = options.ExperimentalNativeSpans
 	repo.packedPairs = options.ExperimentalPackedPairs
@@ -567,10 +584,7 @@ func Run(options Options) (Report, error) {
 	repo.rdnmiReadSites = options.RdnmiReadSites
 	repo.shipHooks = options.ShipHooks
 	if options.CompactCode {
-		repo.compactHotBlocks, err = loadCompactProfile(options.ConfigDir)
-		if err != nil {
-			return Report{}, err
-		}
+		repo.compactHotBlocks = hot
 		if len(repo.compactHotBlocks) > 0 {
 			logf("compact code: preserving %d profiled block PCs as native", len(repo.compactHotBlocks))
 		}
@@ -578,6 +592,8 @@ func Run(options Options) (Report, error) {
 	repo.shareReturnBlocks = options.ShareReturnBlocks
 	repo.outlineFunctionEntry = options.OutlineFunctionEntry
 	repo.pruneProvenCallMX = options.PruneProvenCallMX
+	repo.eliminateDeadNZ = plan.Enabled["dead-nz"]
+	repo.directWRAM = plan.Enabled["direct-wram"]
 	if options.ROMReadHints != "" {
 		repo.readHints = &ROMReadHints{}
 	}
@@ -775,7 +791,18 @@ func Run(options Options) (Report, error) {
 			}
 		}
 		if repo.semantic.Library || repo.semantic.Boundaries {
-			repo.semanticLibrary = repo.compactCatalog.SelectPatterns()
+			var rounds int
+			repo.semanticLibrary, rounds = repo.compactCatalog.ResolvePatterns(func(trial *codegen.CompactCatalog) {
+				repo.parallelEntries(options.Jobs, options.OnlyBanks, func(bank *bankState, entry config.Entry) {
+					i := findEntryIndex(bank.Config.Entries, entry)
+					if r := results[bank.ID][i]; r != nil {
+						r.RecountPatterns(trial)
+					}
+				})
+			})
+			if rounds > 0 {
+				logf("compact code: selected %d templates after %d IR profitability round(s)", len(repo.semanticLibrary), rounds)
+			}
 		}
 		if repo.semantic.Chains {
 			repo.chainOwners = repo.compactCatalog.PrivateOwners()
@@ -837,6 +864,7 @@ func Run(options Options) (Report, error) {
 			}
 		}
 	}
+	report.CompactCode = options.CompactCode
 	report.FinalEntries, report.Functions = 0, 0
 	for _, bank := range repo.banks {
 		report.FinalEntries += len(bank.Config.Entries)
@@ -844,6 +872,21 @@ func Run(options Options) (Report, error) {
 	for _, bankResults := range results {
 		report.Functions += len(bankResults)
 		for _, result := range bankResults {
+			if result == nil {
+				continue
+			}
+			// Use the final results, never discovery or speculative emissions.
+			if ops := result.IROps; ops.Before != 0 || ops.After != 0 {
+				if report.IROps == nil {
+					report.IROps = &optimization.IROperationTotals{}
+				}
+				report.IROps.Variants++
+				report.IROps.Before += ops.Before
+				report.IROps.After += ops.After
+				report.IROps.NetRemoved += ops.Before - ops.After
+			}
+			report.RemovedNZ += result.RemovedNZ
+			report.DirectWRAMTransfers += result.DirectWRAMTransfers
 			if result.DecodeBudgetStub {
 				report.DecodeBudgetStubs++
 			}
@@ -852,6 +895,7 @@ func Run(options Options) (Report, error) {
 	for _, context := range contexts {
 		report.TailTransferSites += context.TailTransferSites
 		report.SharedDispatchSites += context.SharedDispatchSites
+		report.ProvenCallSites += context.ProvenCallSites
 	}
 	if options.CompactCode {
 		form := "inline"
@@ -891,13 +935,19 @@ func Run(options Options) (Report, error) {
 		return report, err
 	}
 	report.Files, report.ChangedFiles = files, changed
+	report.GeneratedSHA256 = repo.generatedSHA256
+	report.OutlinedEntries = repo.outlinedEntries
+	report.SharedReturnSites = repo.sharedReturnSites
 	if options.LoopRegionReport != "" {
 		if err := writeLoopRegions(options.LoopRegionReport, report.SemanticSourceSHA256, loops); err != nil {
 			return report, err
 		}
 	}
 	if options.OptimizationReport != "" {
-		data, e := json.Marshal(repo.compactCatalog.OptimizationReport(report.SemanticSourceSHA256, options.ExperimentalSemanticIR))
+		coverage := repo.compactCatalog.OptimizationReport(report.SemanticSourceSHA256, options.ExperimentalSemanticIR)
+		coverage.Generated = report.GeneratedSHA256
+		coverage.IROps = report.IROps
+		data, e := json.Marshal(coverage)
 		if e != nil {
 			return report, e
 		}
@@ -908,6 +958,11 @@ func Run(options Options) (Report, error) {
 	report.SharedIRRoutineBodies = repo.sharedIRRoutineStats.Bodies
 	report.SharedIRRoutineEntries = repo.sharedIRRoutineStats.Entries
 	report.SharedIntersections = repo.sharedIntersectionStats
+	if path := options.Optimization.Manifest; path != "" {
+		if err := writeOptimizationManifest(path, plan, report, repo.compactCatalog, options); err != nil {
+			return report, err
+		}
+	}
 	if options.RegionReport != "" {
 		if err := repo.writeRegionReport(options.RegionReport, options.RegionRoots, options.RegionDispatch, options.RegionSelectors, results); err != nil {
 			return report, fmt.Errorf("write region report: %w", err)
@@ -1962,17 +2017,19 @@ func (repo *repository) functionOptions(bank *bankState, entry config.Entry) emi
 		CollectThreaded: repo.collectThreaded, Threaded: repo.threadedPlans[ir.HandlerKey(entryVariant(bank.ID, entry))],
 		Name: entry.Name, End: entry.End, EntrySOffset: entry.EntrySOffset,
 		Decode: repo.decodeOptions(bank, entry), Codegen: context,
-		RdnmiReadSites:       repo.rdnmiReadSites,
-		StripEntryNames:      repo.compactShipping,
-		DirectWRAM:           repo.compactShipping,
-		ShipHooks:            repo.shipHooks,
-		ShareReturnBlocks:    repo.shareReturnBlocks,
-		OutlineFunctionEntry: repo.outlineFunctionEntry,
-		InventoryRegions:     repo.inventoryRegions,
-		InventoryLoops:       repo.inventoryLoops,
-		ShareIRRoutines:      repo.shareIRRoutines,
-		PruneProvenCallMX:    repo.pruneProvenCallMX,
-		ExcludeRanges:        excludes, TailCallPC: entry.TailCallPC, HLESPCUpload: hleSPC,
+		RdnmiReadSites:          repo.rdnmiReadSites,
+		StripEntryNames:         repo.compactShipping,
+		DirectWRAM:              repo.directWRAM,
+		ShipHooks:               repo.shipHooks,
+		ShareReturnBlocks:       repo.shareReturnBlocks,
+		OutlineFunctionEntry:    repo.outlineFunctionEntry,
+		InventoryRegions:        repo.inventoryRegions,
+		InventoryLoops:          repo.inventoryLoops,
+		ShareIRRoutines:         repo.shareIRRoutines,
+		PruneProvenCallMX:       repo.pruneProvenCallMX,
+		EliminateDeadNZ:         repo.eliminateDeadNZ,
+		DisableCompactNZPruning: !repo.eliminateDeadNZ,
+		ExcludeRanges:           excludes, TailCallPC: entry.TailCallPC, HLESPCUpload: hleSPC,
 		SPCUploadReturn: bank.Config.HLESPCUploadReturns[entry.Start],
 		HLEFunction:     bank.Config.HLEFunctions[entry.Start], HLEDispatch: bank.Config.HLEDispatch,
 		HLEFunctionIf: bank.Config.HLEFunctionsIf[entry.Start], ExitMX: exit, UnresolvedAllowed: true,

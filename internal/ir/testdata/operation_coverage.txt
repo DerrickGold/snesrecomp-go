@@ -1,4 +1,4 @@
-# 3132 forms, 37 operation types, 120 functions with explicit IR type checks
+# 3132 forms, 37 operation types, 119 functions with explicit IR type checks
 # See docs/IR_OPERATION_AUDIT.md for the probes, operands and limitations.
 # All (+), some (~), or no (-) sampled instruction forms containing the operation.
 Operation                 Forms  EPHTDWCLSQABFXMNGR
@@ -445,7 +445,7 @@ ir/dsp1_projection.go GuardedProjection = Read Write
 ir/dsp1_projection.go ProjectionPayloadSafe = Alu BitTest ConstI IncReg Nop Read ReadReg RepFlags SepFlags SetFlag SetNZ Shift Write WriteReg
 ir/effects.go LocalRegisterEffect = Alu IncReg Shift ShiftRun Transfer
 ir/effects.go OperationEffects = BitClearMem BitSetMem BlockMove ConstI IncMem Nop Pull PullReg Push PushEffectiveAddress PushReg Read ReadParameter ReadReg SetNZ Write WriteReg
-ir/graph_state.go EliminateState = CondBranch
+ir/graph_state.go rewriteState = CondBranch
 ir/interrupt.go InterruptCall = Call
 ir/interrupt.go interruptReturn = Return
 ir/interrupt.go interruptSaves = RepFlags SepFlags
@@ -484,7 +484,6 @@ ir/semantic_memory.go forwardWRAM = Alu ConstI Read ReadReg Shift Write
 ir/semantic_memory.go replaceRead = Alu BitTest ConstI ReadReg SetNZ Shift Write WriteReg
 ir/shared_calls.go BindInstruction = ConstI IncMem Read Write
 ir/shared_continuation.go SharedContinuations = CondBranch IncReg Transfer WriteReg
-ir/state_liveness.go PruneState = CondBranch
 ir/state_liveness.go liveEffects = SetFlag SetNZ Transfer Write
 ir/state_liveness.go pruneWithEffects = Alu BitTest IncMem Read SetFlag SetNZ Write WriteReg
 ir/state_liveness.go stateTransfer = CondBranch

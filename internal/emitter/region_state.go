@@ -43,6 +43,10 @@ plans:
 			}
 			at.pins = append(at.pins, i)
 		}
+		if c.Semantic.RegionProfit && !p.WorthCloning() {
+			c.NoteSemantic("REGION_CLONE_SKIPPED", p.Root.Address)
+			continue
+		}
 		out = append(out, at)
 	}
 	return out

@@ -6,10 +6,12 @@ import (
 	"strings"
 
 	"github.com/DerrickGold/snesrecomp-go/internal/ir"
+	"github.com/DerrickGold/snesrecomp-go/internal/optimization"
 )
 
 // SemanticOptions is immutable once the parallel bank workers start.
 type SemanticOptions struct {
+	RegionProfit, ShareRegionBodies, ShareCallExits                     bool
 	AlgorithmFill, AlgorithmDispatch                                    bool
 	AlgorithmIR, AlgorithmLoops                                         bool
 	RegionTraversal, RegionLookups, RegionMemory                        bool
@@ -38,50 +40,48 @@ func (o SemanticOptions) ProgramsRegisters() bool {
 
 func ParseSemanticOptions(value string) (SemanticOptions, error) {
 	var o SemanticOptions
-	if value == "" {
-		return o, nil
+	passes, err := optimization.SemanticPasses(value)
+	if err != nil {
+		return o, err
 	}
-	for _, s := range strings.Split(value, ",") {
-		switch s {
+	for _, pass := range passes {
+		switch pass {
+		case "algorithm-fill":
+			o.AlgorithmFill = true
+		case "algorithm-dispatch":
+			o.AlgorithmDispatch = true
+		case "algorithm-loops":
+			o.AlgorithmLoops = true
 		case "algorithm-ir":
 			o.AlgorithmIR = true
-		case "algorithm-dispatch", "algorithm-fill":
-			if s == "algorithm-dispatch" {
-				o.AlgorithmDispatch = true
-			} else {
-				o.AlgorithmFill = true
-			}
-			fallthrough
-		case "algorithm-loops":
-			o.AlgorithmLoops, o.AlgorithmIR, o.GraphState = true, true, true
-			fallthrough
-		case "region-memory":
-			o.RegionMemory = true
-			fallthrough
-		case "region-lookups":
-			o.RegionLookups = true
-			fallthrough
-		case "region-traversal":
-			o.RegionTraversal = true
-			fallthrough
-		case "region-exits":
-			o.RegionExits = true
-			fallthrough
-		case "region-addresses":
-			o.RegionAddresses = true
-			fallthrough
-		case "region-state":
-			o.RegionState = true
+		case "share-region-bodies":
+			o.ShareRegionBodies = true
+		case "share-call-exits":
+			o.ShareCallExits = true
+		case "region-profit":
+			o.RegionProfit = true
 		case "graph-state":
 			o.GraphState = true
+		case "region-memory":
+			o.RegionMemory = true
+		case "region-lookups":
+			o.RegionLookups = true
+		case "region-traversal":
+			o.RegionTraversal = true
+		case "region-exits":
+			o.RegionExits = true
+		case "region-addresses":
+			o.RegionAddresses = true
+		case "region-state":
+			o.RegionState = true
 		case "shared-proofs":
 			o.SharedProofs = true
 		case "interrupt-dma":
 			o.InterruptDMA = true
 		case "interrupt-registers":
 			o.InterruptRegisters = true
-		case "interrupt-routes":
-			o.InterruptDispatch, o.InterruptPhases, o.InterruptCalls = true, true, true
+		case "interrupt-routes": // Alias expanded by SemanticPasses.
+			continue
 		case "interrupt-dispatch":
 			o.InterruptDispatch = true
 		case "interrupt-phases":
@@ -100,41 +100,32 @@ func ParseSemanticOptions(value string) (SemanticOptions, error) {
 			o.Entries = true
 		case "callbacks":
 			o.Callbacks = true
-			fallthrough
 		case "shared-calls":
 			o.SharedCalls = true
-			fallthrough
 		case "proofs":
 			o.Proofs = true
-			fallthrough
 		case "nested":
-			o.Nested, o.Calls, o.Graphs, o.Summaries, o.Scalars = true, true, true, true, true
-			o.Live, o.Boundaries = true, true
+			o.Nested = true
 		case "loops":
-			o.Loops, o.Scalars = true, true
+			o.Loops = true
 		case "chains":
 			o.Chains = true
 		case "profit":
 			o.Profit = true
-			fallthrough
 		case "boundaries":
 			o.Boundaries = true
-			fallthrough
 		case "live":
 			o.Live = true
 		case "partial":
 			o.Partial = true
-			fallthrough
 		case "graphs":
-			o.Graphs, o.Summaries = true, true
-			fallthrough
+			o.Graphs = true
 		case "scalars":
 			o.Scalars = true
 		case "summaries":
 			o.Summaries = true
 		case "calls":
 			o.Calls = true
-			o.Summaries = true
 		case "library":
 			o.Library = true
 		case "forward":
@@ -142,7 +133,7 @@ func ParseSemanticOptions(value string) (SemanticOptions, error) {
 		case "fusion":
 			o.Fusion = true
 		default:
-			return o, fmt.Errorf("--experimental-semantic-ir: unknown pass %q", s)
+			return o, fmt.Errorf("missing semantic lowering for %q", pass)
 		}
 	}
 	return o, nil

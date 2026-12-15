@@ -1,6 +1,7 @@
 package regen
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -216,6 +217,19 @@ func (repo *repository) writeOutputs(options Options, results map[byte][]*emitte
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	// Hash final emitted units as well as the pre-sharing semantic hash.
+	// Compiler identities may agree even when layout or representation differs.
+	if options.Optimization.Manifest != "" || options.OptimizationReport != "" {
+		h := sha256.New()
+		for _, name := range names {
+			body := generated[name]
+			writeSemanticHashField(h, name)
+			writeSemanticHashField(h, body)
+			repo.outlinedEntries += strings.Count(body, "_entry_context = sr_function_enter(cpu,")
+			repo.sharedReturnSites += strings.Count(body, "return sr_shared_return_")
+		}
+		repo.generatedSHA256 = fmt.Sprintf("%x", h.Sum(nil))
+	}
 	for _, name := range names {
 		wrote, writeErr := writeIfChanged(filepath.Join(options.OutputDir, name), generated[name])
 		if writeErr != nil {

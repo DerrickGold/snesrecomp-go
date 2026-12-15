@@ -16,6 +16,7 @@ import (
 // CompactCatalog is shared by the emit workers in one regeneration pass.
 // Names depend on their definitions, independently of worker ordering.
 type CompactCatalog struct {
+	emissionCounts    map[string]int
 	LookupPlans       map[ir.HandlerKey]*regions.LookupPlan
 	RegionState       map[ir.HandlerKey][]*regions.StatePlan
 	Effectiveness     *Effectiveness
@@ -28,6 +29,7 @@ type CompactCatalog struct {
 	chainParents      map[Variant]Variant
 	chainShared       map[Variant]bool
 	SemanticLibrary   map[string]bool
+	recountPatterns   bool // collect a fresh census with a read-only trial selection
 	patterns          map[string]*semanticPattern
 	LeafEffects       map[Variant]*ir.LeafSummary
 	Semantic          SemanticOptions
@@ -130,7 +132,8 @@ func NewProfiledCompactCatalog(hotBlocks map[uint32]struct{}) *CompactCatalog {
 
 func (catalog *CompactCatalog) PackBlock(pc uint32) bool {
 	_, hot := catalog.hotBlocks[pc&0xffffff]
-	return len(catalog.hotBlocks) > 0 && !hot
+	// A non-nil, empty exception set explicitly packs all eligible blocks.
+	return catalog.hotBlocks != nil && !hot
 }
 
 func compactSymbol(prefix, body string) string {

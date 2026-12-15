@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/DerrickGold/snesrecomp-go/internal/optimization"
 )
 
 // TestBuildFlagReference checks the published commands, including flags
@@ -74,6 +76,25 @@ func TestBuildFlagReference(t *testing.T) {
 				t.Fatalf("%s %s -h: %v\n%s", tool, command, err, output)
 			}
 			check(tool+" "+command, string(output), `(?m)^  -([a-z][-a-z0-9]*)\b`, "--")
+			if command == "regen" || command == "all" {
+				current, compatibility, ok := strings.Cut(string(output), "\nCompatibility switches")
+				if !ok || !strings.Contains(compatibility, "  -prune-proven-call-mx  use -fprune-proven-call-mx") {
+					t.Errorf("%s %s: missing compatibility help", tool, command)
+				}
+				if tool == "v2regen" && (!strings.Contains(compatibility, "  -experimental-semantic-ir LIST") ||
+					strings.Contains(current, "-experimental-semantic-ir")) {
+					t.Error("keep the legacy pass list in compatibility help")
+				}
+				words := " " + strings.Join(strings.Fields(current), " ") + " "
+				for _, name := range optimization.PassNames() {
+					if !strings.Contains(docs, "`"+name+"`") {
+						t.Errorf("document guest pass %q in README.md or docs/BUILD_FLAGS.md", name)
+					}
+					if !strings.Contains(words, " "+name+" ") {
+						t.Errorf("%s %s: missing guest pass %q in help", tool, command, name)
+					}
+				}
+			}
 		}
 	}
 }

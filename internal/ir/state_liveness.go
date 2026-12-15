@@ -14,10 +14,13 @@ const (
 type stateTransfer struct{ use, kill ContinuationState }
 
 // StateRewrite indexes the original instruction list. An empty replacement
-// removes an entirely pure, dead instruction. Keep addressable blocks intact.
+// removes an entirely pure, dead instruction. First and Cascade can both
+// be set if the same instruction was simplified and later erased. Rejected
+// records a local price rejection in any round, independently of Changed.
 type StateRewrite struct {
 	Ops                      []Op
 	Changed, Rejected, Cross bool
+	First, Cascade           bool
 }
 
 func liveEffects(raw Op) (use, def ContinuationState) {
@@ -45,6 +48,17 @@ func stateInstruction(ins []Op) bool {
 	return valid
 }
 
+// Keep the original instruction slots until convergence. An erased slot
+// contributes no effects. An originally empty or unknown instruction is
+// still an observer, and PackedBody always verifies the original edges.
+func currentStateOps(ins []Op, edits []StateRewrite, j int) ([]Op, bool) {
+	if j < len(edits) && edits[j].Changed {
+		ops := edits[j].Ops
+		return ops, len(ops) == 0
+	}
+	return ins, false
+}
+
 func (f RoutineFlow) stateTransfer(i int, edits []StateRewrite) (stateTransfer, bool) {
 	b := f.Blocks[i]
 	n, local := f.PackedBody(i)
@@ -56,8 +70,8 @@ func (f RoutineFlow) stateTransfer(i int, edits []StateRewrite) (stateTransfer, 
 		x.use = changedField(b.Instructions[n][0].(CondBranch).Flag)
 	}
 	for j := n - 1; j >= 0; j-- {
-		ins := b.Instructions[j]
-		if len(ins) == 0 && j < len(edits) && edits[j].Changed {
+		ins, erased := currentStateOps(b.Instructions[j], edits, j)
+		if erased {
 			continue
 		}
 		if !stateInstruction(ins) {
@@ -100,15 +114,6 @@ func (f RoutineFlow) scalarGraph(blocked []bool, edits [][]StateRewrite) []State
 	}
 	SolveState(v)
 	return v
-}
-
-func (f RoutineFlow) stateExits(blocked []bool) []ContinuationState {
-	v := f.scalarGraph(blocked, nil)
-	out := make([]ContinuationState, len(v))
-	for i := range v {
-		out[i] = v[i].Out
-	}
-	return out
 }
 
 // The same proof feeds the native emitter and the packed dictionary. Leave
@@ -187,41 +192,6 @@ func pruneWithEffects(ins []Op, live ContinuationState, price bool, effects func
 		result.Changed = true
 	}
 	return result, live
-}
-
-func (f RoutineFlow) PruneState(blocked []bool, price bool) [][]StateRewrite {
-	if blocked != nil && len(blocked) != len(f.Blocks) {
-		return nil
-	}
-	exits := f.stateExits(blocked)
-	result := make([][]StateRewrite, len(f.Blocks))
-	for i, b := range f.Blocks {
-		if blocked != nil && blocked[i] {
-			continue
-		}
-		n, local := f.PackedBody(i)
-		live := exits[i]
-		if !local {
-			n = len(b.Instructions)
-		} else if len(b.Exit.Edges) == 2 {
-			live |= changedField(b.Instructions[n][0].(CondBranch).Flag)
-		}
-		result[i] = make([]StateRewrite, n)
-		isolated := stateAll
-		for j := n - 1; j >= 0; j-- {
-			ins := b.Instructions[j]
-			step, before := pruneScalar(ins, live, price)
-			if isolated != live {
-				solo, prior := pruneScalar(ins, isolated, price)
-				step.Cross = step.Changed && (!solo.Changed || len(solo.Ops) != len(step.Ops) || OperationKey(solo.Ops) != OperationKey(step.Ops))
-				isolated = prior
-			} else {
-				isolated = before
-			}
-			result[i][j], live = step, before
-		}
-	}
-	return result
 }
 
 // ValidOmissions is also checked by the scalar planners and final backend.

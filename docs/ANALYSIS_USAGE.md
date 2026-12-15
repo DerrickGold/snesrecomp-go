@@ -65,12 +65,12 @@ remove the hook or widen its authored boundary to make the import succeed.
 
 ## Pruning proven direct-call cases
 
-Use `regen --prune-proven-call-mx` with either `v2regen` or `snesbuild` to
+Use `regen -fprune-proven-call-mx` with either `v2regen` or `snesbuild` to
 omit impossible M/X cases from selected direct JSR and JSL calls:
 
 ```sh
 snesrecomp-go/build/v2regen regen --rom game.sfc --cfg-dir recomp \
-  --out-dir build/gen-pruned --allow-stubs --prune-proven-call-mx
+  --out-dir build/gen-pruned --allow-stubs -fprune-proven-call-mx
 ```
 
 The emitter starts with unknown widths at each basic-block entry. A call can
@@ -282,12 +282,12 @@ configuration in `recomp/compact-code.json`, run
 
 ```sh
 v2regen regen --rom game.sfc --cfg-dir recomp --out-dir build/gen \
-  --compact-code --experimental-semantic-ir=region-state \
+  --compact-code --profile=shipping -fregion-state \
   --loop-region-report build/loops.json
 ```
 
-The report is optional. Append `region-state` to the existing comma-separated
-pass list to compose it with the other transforms. The compiler uses the
+The report is optional. Combine `-fregion-state` with other overrides
+on the same command line. The compiler uses the
 surviving lowered IR before packed or native placement. Both backends call
 the same native helper at the loop header. The original code and public
 entry points remain available. Each specialized direct call has its own
@@ -331,14 +331,14 @@ runtime coverage before treating a static match as a performance gain.
 
 ## Region address analysis
 
-Add `region-addresses` to `--experimental-semantic-ir`. It enables
+Use `-fregion-addresses`. It enables
 `region-state` with the same compact shipping requirements. Add
 `graph-state` to include local graphs as well. Both packed and native
 entry points use the same proof after dead state writes are removed.
 
 ```sh
 v2regen regen --rom game.sfc --cfg-dir recomp --out-dir gen \
-  --compact-code --experimental-semantic-ir=graph-state,region-addresses \
+  --compact-code --profile=shipping -fgraph-state -fregion-addresses \
   --loop-region-report regions.json
 ```
 
@@ -375,7 +375,7 @@ outcomes, code size and frame time separately.
 
 ## Region exits
 
-Use `--experimental-semantic-ir=graph-state,region-exits` in a compact
+Use `-fgraph-state -fregion-exits` in a compact
 shipping build to include both local graphs and loops spanning calls.
 `region-exits` implies `region-addresses` and `region-state`. Omit
 `graph-state` to use only the cross-call plans. Packed and native callers
@@ -421,12 +421,12 @@ failures and nonzero continuations when profiling.
 ## Indexed traversals and lookup chains
 
 In a compact shipping build, start with
-`--experimental-semantic-ir=graph-state,region-traversal` for indexed
+`-fgraph-state -fregion-traversal` for indexed
 loops with direct calls. Replace `region-traversal` with `region-lookups`
 to add whole-routine table lookups. The latter implies the former, which
 implies `region-exits`. Both can run without `graph-state`. Neither changes
 the default compact preset. Add `--loop-region-report loops.json` to
-inspect decisions, with or without `--experimental-packed-flow`.
+inspect decisions, with or without `-fpacked-flow`.
 
 ### Cross-call loops
 
@@ -472,7 +472,7 @@ from candidates and linked symbols when evaluating a workload.
 
 ### Complete memory loops
 
-Select `--experimental-semantic-ir=region-memory` to include
+Select `-fregion-memory` to include
 `region-lookups` and its prerequisites. Add `graph-state` for ordinary
 graph rewrites and smaller local regions. This experiment is opt-in.
 Both compact backends use the same IR proof and helper. No profile
@@ -540,10 +540,10 @@ size, and frame time separately before adopting this pass.
 
 ## Algorithm IR
 
-Use `--experimental-semantic-ir=algorithm-ir --loop-region-report loops.json`
+Use `-falgorithm-ir --loop-region-report loops.json`
 on a complete compact shipping regeneration to inspect the graph before
-selecting helpers. Add `algorithm-ir` to the existing comma-separated pass
-list to retain an existing control. By itself it changes no emitted code.
+selecting helpers. Combine `-falgorithm-ir` with your existing options.
+By itself it changes no emitted code.
 
 The optional `Algorithms` section contains two related views.
 
@@ -566,7 +566,7 @@ effects. The graph retains the original instructions and continuations.
 
 ### Experimental algorithm lowering
 
-Use `--experimental-semantic-ir=algorithm-loops` to enable this analysis,
+Use `-falgorithm-loops` to enable this analysis,
 graph state elimination, complete memory loops and their prerequisites.
 Keep any unrelated passes in the same option. Selection uses decoded
 operations and control flow only. Both native and packed entries invoke
@@ -633,12 +633,15 @@ report code size and displayed frame rate separately.
 
 ## Graph state elimination
 
-Use `--experimental-semantic-ir=graph-state` with a full compact shipping
+Use `-fgraph-state` with a full compact shipping
 regeneration. The pass applies to ordinary routines, including straight
 lines, forks, joins and cycles. It needs neither a loop match nor a
-profile. It runs after any requested `live` and `boundaries` rewrites and
-before the choice of a packed record or native body. If `profit` is enabled,
-the template policy also applies to subsequent rewrites.
+profile. Packed and native output use the same analysis before placement.
+With both `live` and `graph-state` enabled, one solver attributes first-round
+edits to `live` and additional edits to `graph-state`. Running `live` alone
+stops after one round of rewrites. Running `graph-state` alone counts all
+rounds under that pass. Use [`ir_operations`](BUILD_FLAGS.md) to measure
+the combined effect on the final variants.
 
 The shared IR solver unions the requirements of all successors. Each block
 adds its own reads and removes only fields it definitely overwrites. The
@@ -650,14 +653,17 @@ point. Polls, hooks and special entries retain conservative boundaries.
 
 Deleting a pure instruction can remove the last read of another value.
 The ordinary pass solves again until no further definition disappears.
+An erased instruction keeps its slot through the last round. This preserves
+a verified fallthrough even when all instructions in the block disappear.
+Blocks that started empty or had unknown exits remain conservative.
 A rejected rewrite retains its inputs. The pass never erases a memory
-access or a public entry label.
+access or a public entry label. Instruction pairing runs after convergence.
 
 To try guarded state localization as well, enable both passes.
 
 ```sh
 v2regen regen --rom game.sfc --cfg-dir recomp --out-dir build/gen \
-  --compact-code --experimental-semantic-ir=region-state,graph-state \
+  --compact-code --profile=shipping -fregion-state -fgraph-state \
   --loop-region-report build/state.json
 ```
 
@@ -768,7 +774,7 @@ Measure both linked code size and target runtime speed. Sharing trades some
 inlined code for helper calls and read-only operands.
 
 See [IR optimization before packing](IR_BEFORE_PACKING.md) for the opt-in
-`--experimental-tuned-ir` and `--experimental-dsp1-projection-ir` experiments.
+`-ftuned-ir` and `--experimental-dsp1-projection-ir` experiments.
 
 ### Compact shipping profile
 
@@ -797,12 +803,12 @@ the profile file.
 
 Use full regeneration with the compact shipping profile, direct routes and
 one cumulative set of semantic passes. All three additions are opt-in.
-The comma-separated options below are arguments to the normal regen command.
+Each line below supplies arguments for one regeneration.
 
 ```text
---compact-code --experimental-direct-routes --experimental-semantic-ir=fusion,calls,scalars
---compact-code --experimental-direct-routes --experimental-semantic-ir=fusion,calls,graphs
---compact-code --experimental-direct-routes --experimental-semantic-ir=fusion,calls,partial
+--compact-code --profile=shipping -fdirect-routes -ffusion -fcalls -fscalars
+--compact-code --profile=shipping -fdirect-routes -ffusion -fcalls -fgraphs
+--compact-code --profile=shipping -fdirect-routes -ffusion -fcalls -fpartial
 ```
 
 * `scalars` allows composed register increments and standalone accumulator
@@ -846,7 +852,7 @@ opt-in. The following command-line fragment combines them with the
 direct-call experiments above.
 
 ```text
---compact-code --experimental-direct-routes --experimental-semantic-ir=fusion,calls,partial,profit
+--compact-code --profile=shipping -fdirect-routes -ffusion -fcalls -fpartial -fprofit
 ```
 
 * `live` propagates register, flag and packed P-bit requirements backwards
@@ -874,6 +880,11 @@ direct-call experiments above.
   instruction addresses per estimated cost. At least twelve sites and twice
   the estimated cost are required. At most three new write patterns and
   three new forwarding patterns share the existing eight-pattern budget.
+  When rewrites can expose or displace templates, the compiler repeats
+  selection on the transformed IR. Each trial starts from the same input
+  with the current selection. Ranking stops once the selection stabilizes.
+  From the eighth recount onward, the compiler only drops candidates to
+  prevent oscillation. Trial edits stay out of the final counts.
   These are relative costs. No execution counts or target timings are inputs.
 
 The three passes do not request call graphs, WRAM regions or promotion
@@ -890,14 +901,14 @@ allocation because a shorter operation can still add a dictionary entry.
 
 These switches are opt-in on full compact shipping regenerations. For a
 cumulative comparison, start with the same placement and packing settings
-and add one name at a time to the existing semantic pass list.
+and add one `-fNAME` override at a time.
 
 ```text
---compact-code --experimental-direct-routes --experimental-semantic-ir=fusion,calls,partial,profit,nested,loops,chains
+--compact-code --profile=shipping -fdirect-routes -ffusion -fcalls -fpartial -fprofit -fnested -floops -fchains
 ```
 
 * `nested` implies direct call summaries, scalar graphs, liveness and
-  boundary analysis. Supply `--experimental-direct-routes`. After variant
+  boundary analysis. It also requests `-fdirect-routes`. After variant
   pruning, the compiler resolves direct calls bottom up. Each round reads
   the previous round's immutable summaries. A complete child with matching
   RTS/RTL and stable M/X can resume at a unique matching width at the
@@ -950,9 +961,9 @@ fallbacks remain resident and a joined run can add an entry marker.
 
 ### Experimental block entries and nested call diagnostics
 
-Add `entries` to the comma-separated `--experimental-semantic-ir` list
+Use `-fentries`
 for a full compact shipping regeneration. It also works by itself. Keep
-`--experimental-packed-flow` or `chains` to form packed graphs. Neither
+`-fpacked-flow` or `chains` to form packed graphs. Neither
 the ordinary generator nor `--compact-code` alone enables this pass.
 
 The IR walks backward from mandatory PC updates. A local block can skip
@@ -986,8 +997,8 @@ the proof nor predicts the gain from raising a limit.
 
 ### Experimental call proofs
 
-Add `proofs` to `--experimental-semantic-ir` with full regeneration,
-`--compact-code`, the shipping profile and `--experimental-direct-routes`.
+Use `-fproofs` during full regeneration with `--compact-code --profile=shipping`.
+It requests `-fdirect-routes`.
 It includes `nested` and its prerequisites. It can be combined with
 `entries`, `profit`, `loops` and `chains`. It does not change the shipping
 defaults or use game addresses or execution counts to select patterns.
@@ -1030,10 +1041,9 @@ size as well as sites before choosing this option for a constrained build.
 
 ### Sharing checked calls
 
-Add `shared-calls` to the comma-separated `--experimental-semantic-ir`
-list for a full compact shipping generation with `--experimental-direct-routes`.
-It implies `proofs` and its prerequisites. Keep any other enabled passes
-in the same list. This option is off by default.
+Use `-fshared-calls` for a full compact shipping generation. It implies
+`proofs`, `share-call-exits` and their prerequisites, including `direct-routes`.
+This option is off by default.
 
 Both native sites and call boundaries after packed runs use the same
 checked helpers. Existing eligibility and cost checks run first. No new
@@ -1066,9 +1076,8 @@ sites, generated code and read-only data together before measuring speed.
 
 ### Experimental indexed call loops
 
-Add `callbacks` to `--experimental-semantic-ir` for full compact shipping
-regeneration with `--experimental-direct-routes`. This implies
-`shared-calls`. It is opt-in. Keep the other passes in the list and link
+Use `-fcallbacks` for full compact shipping regeneration. It requests
+`shared-calls` and its prerequisites, including `direct-routes`. Link
 the matching runtime. The generator uses only the typed local graph
 and the existing entry and transfer contracts.
 
@@ -1113,9 +1122,9 @@ ctest --test-dir build/callback-tests -R '^snesrecomp_runtime_cpu_infra$' --outp
 ### Experimental video passes
 
 Use full regeneration, `--compact-code` and the shipping profile. Add
-either or both names to the existing `--experimental-semantic-ir` list.
+either or both passes with `-fNAME`.
 Both default to off. For example, in a configuration with no other passes
-use `--experimental-semantic-ir=beam-polls,ppu-writes`. Rebuild the runtime
+use `-fbeam-polls -fppu-writes`. Rebuild the runtime
 and generated units together. Neither pass needs a game address list or
 a recorded playthrough.
 
@@ -1162,11 +1171,11 @@ both passes.
 
 ### Experimental interrupt frames
 
-Add `interrupt-frames` to the existing `--experimental-semantic-ir` list
+Use `-finterrupt-frames`
 for a full `--compact-code` regeneration with the shipping profile. Rebuild
 the runtime too. The pass is off by default. For a configuration using
-only the video and interrupt passes, the option is
-`--experimental-semantic-ir=beam-polls,ppu-writes,interrupt-frames`.
+only the video and interrupt passes, use
+`-fbeam-polls -fppu-writes -finterrupt-frames`.
 
 The planner starts at native interrupt vectors. It recognizes a direct
 handler, a long jump into another bank and a short wrapper consisting
@@ -1208,7 +1217,7 @@ the guard, return and cross-pass checks.
 ### Experimental interrupt routes
 
 During a full `--compact-code` regeneration with the shipping profile, add
-any of these passes to `--experimental-semantic-ir` and rebuild the runtime.
+any of these passes with `-fNAME` and rebuild the runtime.
 All are off by default. They support both compact route layouts and native
 and packed bodies.
 
@@ -1219,7 +1228,7 @@ and packed bodies.
 | `interrupt-calls` | Specializes eligible direct JSR and JSL sites in handlers and their children |
 | `interrupt-routes` | Enables all three above, independently of `interrupt-frames` |
 
-For example, `--experimental-semantic-ir=beam-polls,ppu-writes,interrupt-frames,interrupt-routes`
+For example, `-fbeam-polls -fppu-writes -finterrupt-frames -finterrupt-routes`
 enables both video passes and all interrupt passes. To reuse existing call
 helpers, replace `interrupt-routes` with `interrupt-dispatch,interrupt-phases`.
 
@@ -1263,8 +1272,8 @@ before enabling this option on a target.
 ### Experimental interrupt register programming
 
 Use `--compact-code` with a shipping configuration and the matching runtime.
-Add either name or both to the existing semantic list. For example,
-`--experimental-semantic-ir=ppu-writes,interrupt-frames,interrupt-dma,interrupt-registers`
+Enable either pass or both. For example,
+`-fppu-writes -finterrupt-frames -finterrupt-dma -finterrupt-registers`
 keeps dedicated WRAM-to-PPU groups and interrupt saves in place. The new
 passes work independently of `interrupt-routes` and need no adapter changes.
 Both default to off.
@@ -1305,7 +1314,7 @@ an existing packed run and still leave its fallback in the binary.
 
 ### Shared write proofs
 
-Append `shared-proofs` to the existing `--experimental-semantic-ir` list
+Add `-fshared-proofs` to the regeneration command
 to reuse checks in `interrupt-dma`, `interrupt-registers` and `ppu-writes`.
 The switch enables no other pass. It requires a matching compact shipping
 runtime and defaults to off. Both packed and native lowering use the same
@@ -1343,12 +1352,11 @@ For example, run these commands in the tool checkout with a shipping
 ```sh
 go build -o build/v2regen ./cmd/v2regen
 go build -o build/optreport ./cmd/optreport
-passes=interrupt-dma,interrupt-registers,ppu-writes
 build/v2regen regen --rom game.sfc --cfg-dir recomp --compact-code \
-  --out-dir build/base --experimental-semantic-ir "$passes" \
+  --out-dir build/base -finterrupt-dma -finterrupt-registers -fppu-writes \
   --optimization-report build/base.json
 build/v2regen regen --rom game.sfc --cfg-dir recomp --compact-code \
-  --out-dir build/test --experimental-semantic-ir "$passes,shared-proofs" \
+  --out-dir build/test -finterrupt-dma -finterrupt-registers -fppu-writes -fshared-proofs \
   --optimization-report build/test.json
 build/optreport -report build/base.json -out build/base-static.json
 build/optreport -report build/test.json -baseline build/base-static.json \
@@ -1413,11 +1421,12 @@ in executed instructions, jumps, modeled cycles and cache misses.
 
 ### Experimental cache working set
 
-These experiments are independent. Use full regeneration with
-`--compact-code`, the shipping configuration and the usual packed record
-selection in `compact-hot-pcs.txt`. All flags default to off.
+Use full regeneration with `--compact-code --profile=shipping` and
+either a native exception list in `compact-hot-pcs.txt` or `-fpacked-runs`.
+Shipping at `-Oz` enables packed flow, families, literals and narrowing.
+Use `-fno-NAME` to disable individual passes during comparisons.
 
-- `--experimental-packed-flow` joins local, same-width control flow into
+- `-fpacked-flow` joins local, same-width control flow into
   one packed stream. The IR finds single-entry regions with one native
   continuation, including conditional back edges. The emitter rechecks
   actual lowered edges and rejects extra landings, hooks and waits. Each
@@ -1426,18 +1435,18 @@ selection in `compact-hot-pcs.txt`. All flags default to off.
   do not participate in pair fusion or whole-run promotion.
 - A smaller list of optional hot PCs trades native bodies for packed data.
   Keep mandatory roots separate. A nonempty list enables record selection.
-- `--experimental-packed-families` shares less common direct-page and
+- `-fpacked-families` shares less common direct-page and
   data-bank addressing variants of the same typed operation. It keeps
   widths and bus access order, and samples registers at the access. It
   protects the first half of the configured fast handler count by static
   record frequency. Indirect, site-tagged and direct work RAM accesses are
   ineligible.
-- `--experimental-packed-literals` asks GCC or Clang to construct small
+- `-fpacked-literals` asks GCC or Clang to construct small
   16-bit helper arguments from two pieces and to share 256-byte bases for
   constant block pointers. Relocatable pointers and unsupported compilers
   retain the original values. Inspect the linked code and data reads.
   A compiler may still load a base from a pool.
-- `--experimental-packed-narrow` shortens escape IDs that fit one extension
+- `-fpacked-narrow` shortens escape IDs that fit one extension
   byte, uses signed byte displacements when every use of a branch handler
   fits, and folds small offsets into shared addressing selectors. The
   emitter computes branch targets after choosing the final operand widths.
@@ -1687,9 +1696,8 @@ their ordinary lowering. `--region-report` emits analysis independently of shari
 Use `--ship-hooks` with compact generation to omit optional RTS dispatch
 diagnostics. The live-width check and normal return fallback remain active.
 
-The earlier `--share-intersections`, `--share-resolved-dispatch`,
-`--share-ir-routines`, and `--outline-tail-transfers` switches remain accepted
-with `--compact-code`. Counted BRK runs retain the trace PC, watchdog check,
+Compact mode enables `-fshare-intersections`, `-fshare-resolved-dispatch`,
+`-fshare-ir-routines` and `-foutline-tail-transfers` by default. Counted BRK runs retain the trace PC, watchdog check,
 and hook call at each guest instruction.
 
 Matching conditional branches can share their private fall-through work

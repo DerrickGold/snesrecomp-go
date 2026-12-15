@@ -123,7 +123,7 @@ func (context *Context) compactCall(op ir.Call, address uint32, baseName string)
 			call = fmt.Sprintf("sr_compact_irq_%s(cpu, _entry_s, &%s)", kind, symbol)
 		}
 		exit := "  if (_k >= 0) { RecompStackPop(); return (RecompReturn)_k; }"
-		if context.Compact.Semantic.SharedCalls && context.Compact.DirectRoutes {
+		if context.Compact.Semantic.ShareCallExits && context.Compact.DirectRoutes {
 			exit = "  if (_k >= 0) return sr_compact_propagate(_k);"
 		}
 		return []string{
@@ -195,7 +195,7 @@ func (catalog *CompactCatalog) writeCompactRoutes(h, c *strings.Builder, used ma
 	// whole direct call is one function there. The compact names stay as the
 	// generated code's spelling.
 	if catalog.DirectRoutes {
-		if catalog.Semantic.SharedCalls {
+		if catalog.Semantic.ShareCallExits {
 			// The callee has finished before this cold path is entered. Avoid
 			// retaining an additional host frame on ordinary recursive calls.
 			h.WriteString("RecompReturn sr_compact_propagate(int result);\n")

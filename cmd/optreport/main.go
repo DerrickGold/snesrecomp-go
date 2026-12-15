@@ -16,9 +16,13 @@ import (
 	"strings"
 
 	"github.com/DerrickGold/snesrecomp-go/internal/codegen"
+	"github.com/DerrickGold/snesrecomp-go/internal/optimization"
 )
 
 type summary struct {
+	IROps *optimization.IROperationTotals `json:"ir_operations,omitempty"`
+
+	Manifest   *optimization.Manifest    `json:"optimization_manifest,omitempty"`
 	HasLink    bool                      `json:"has_link"`
 	Enabled    []string                  `json:"enabled,omitempty"`
 	Counts     map[string]int            `json:"site_counts,omitempty"`
@@ -64,6 +68,8 @@ type cost struct {
 }
 
 type delta struct {
+	IROps *optimization.IROperationTotals `json:"ir_operations,omitempty"`
+
 	Added    map[string][]uint32 `json:"added,omitempty"`
 	Lost     map[string][]uint32 `json:"lost,omitempty"`
 	Overall  counters            `json:"overall"`
@@ -87,6 +93,14 @@ func (s *summary) compare(b summary) error {
 		return fmt.Errorf("baseline schema, link mode or execution window differs")
 	}
 	d := &delta{Families: map[string]*cost{}, Overall: s.Overall}
+	if cur, old := s.IROps, b.IROps; cur != nil && old != nil {
+		d.IROps = &optimization.IROperationTotals{
+			Variants:   cur.Variants - old.Variants,
+			Before:     cur.Before - old.Before,
+			After:      cur.After - old.After,
+			NetRemoved: cur.NetRemoved - old.NetRemoved,
+		}
+	}
 	if b.Source != "" && s.Source != "" {
 		d.Added = difference(s.Sites, b.Sites)
 		d.Lost = difference(b.Sites, s.Sites)
@@ -145,6 +159,7 @@ func family(name string) string {
 
 func (s *summary) census(report codegen.OptimizationReport) (map[string][]string, map[string]codegen.Decision, error) {
 	s.Source, s.Sites, s.Enabled = report.Source, report.Sites, report.Enabled
+	s.IROps = report.IROps
 	s.Counts = map[string]int{}
 	for pass, pcs := range report.Sites {
 		s.Counts[pass] = len(pcs)
@@ -210,6 +225,12 @@ func (s *summary) link(nm io.Reader, report codegen.OptimizationReport) error {
 		name := f[len(f)-1]
 		base, _, _ := strings.Cut(name, ".")
 		kind := family(base)
+		if strings.HasPrefix(base, "sr_compact_region_state_") || strings.HasPrefix(base, "sr_compact_scatter_") {
+			kind = report.Helpers[base]
+			if kind == "" && report.Generated != "" {
+				return fmt.Errorf("linked region %s is missing from the compiler report, check build identity", base)
+			}
+		}
 		if kind == "" {
 			continue
 		}
@@ -285,6 +306,7 @@ func readJSON(path string, dst any) error {
 
 func run(args []string, stdout io.Writer) error {
 	f := flag.NewFlagSet("optreport", flag.ContinueOnError)
+	manifest := f.String("manifest", "", "matching compiler optimization manifest to annotate with runtime evidence")
 	report := f.String("report", "", "v2regen --optimization-report JSON")
 	nm := f.String("nm", "", "nm -S text from the exact linked executable, required for -watch or -profile")
 	watch := f.String("watch", "", "write hexadecimal boolean function addresses for the host profiler")
@@ -325,6 +347,15 @@ func run(args []string, stdout io.Writer) error {
 		}
 	}
 	s.aggregate()
+	if *manifest != "" {
+		var m optimization.Manifest
+		if err := readJSON(*manifest, &m); err != nil {
+			return err
+		}
+		if err := s.annotate(m, r); err != nil {
+			return err
+		}
+	}
 	if *baseline != "" {
 		var b summary
 		if err := readJSON(*baseline, &b); err != nil {
@@ -337,7 +368,7 @@ func run(args []string, stdout io.Writer) error {
 			return err
 		}
 	}
-	for _, path := range []string{*nm, *report, *baseline} {
+	for _, path := range []string{*nm, *report, *baseline, *manifest} {
 		if path != "" && (path == *watch || path == *out) {
 			return fmt.Errorf("choose distinct input and output paths")
 		}
