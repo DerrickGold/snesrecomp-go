@@ -534,6 +534,16 @@ static void test_hirom_memory_routing(void) {
     rom[0x010123u] = 0x77u;
     check(cpu_read8(&cpu, 0x02u, 0x8123u) == 0x77u && cpu_read8(&cpu, 0x82u, 0x8123u) == 0x77u,
           "LoROM upper-half reads use 32 KiB banks");
+    /* The same chip declaration replaces upper ROM mirrors on small LoROM.
+     * No firmware is attached, so a device read must return zero. */
+    rom[0] = 0xa5;
+    rom[1] = 0x5a;
+    check(cpu_read8(&cpu, 0x20, 0x8000) == 0 &&
+          cpu_read16(&cpu, 0xa0, 0x8000) == 0 &&
+          cpu_read16(&cpu, 0x80, 0x8000) == 0x5aa5,
+          "ordinary and fast low-bank LoROM reads respect chip selection");
+    cart.chip = SR_CART_CHIP_NONE;
+    check(cpu_read16(&cpu, 0xa0, 0x8000) == 0x5aa5, "plain LoROM mirror restored");
     cart.romSize = 0u;
     g_snes = NULL;
 }

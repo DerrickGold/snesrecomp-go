@@ -1,6 +1,8 @@
 #ifndef SNESRECOMP_CART_H
 #define SNESRECOMP_CART_H
 
+#include "cart_map.h"
+
 #include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
@@ -30,9 +32,7 @@ struct Cart {
 
 typedef enum SrCartChip {
     SR_CART_CHIP_NONE = 0,
-    /* DSP-1 on a HiROM board: the chip's data register answers
-     * $00-$1F/$80-$9F:$6000-$6FFF and its status register $7000-$7FFF. Save
-     * RAM keeps $20-$3F/$A0-$BF:$6000-$7FFF. */
+    /* HiROM or small LoROM. The board selects the port addresses. */
     SR_CART_CHIP_DSP1 = 1
 } SrCartChip;
 
@@ -46,21 +46,33 @@ bool cart_load_paged(Cart *cart, int type, int rom_size, int ram_size);
 uint8_t cart_read(Cart *cart, uint8_t bank, uint16_t address);
 void cart_write(Cart *cart, uint8_t bank, uint16_t address, uint8_t value);
 void cart_saveload(Cart *cart, SaveLoadInfo *info);
-/* True when the board's coprocessor answers this address instead of ROM or
- * save RAM. The CPU's direct memory paths test it before their own decoding,
- * then go through cart_read and cart_write. */
+/* Larger LoROM boards wire the DSP to a different bank range. */
+static inline bool cart_supports_dsp1(const Cart *cart) {
+    return cart->type == SR_CART_MAPPING_HIROM ||
+           (cart->type == SR_CART_MAPPING_LOROM && cart->romSize &&
+            cart->romSize <= 0x100000u);
+}
+
+/* The register select is A12 on HiROM and A14 on small LoROM. */
+static inline unsigned cart_dsp1_select(const Cart *cart) {
+    return cart->type == SR_CART_MAPPING_HIROM ? 0x1000u : 0x4000u;
+}
+
+/* Chip select takes precedence over SRAM on HiROM and ROM mirrors
+ * on small LoROM. Keep this decode shared with direct CPU and DMA paths. */
 static inline bool cart_chip_window(const Cart *cart, uint8_t bank,
                                     uint16_t address) {
-    return cart->chip == SR_CART_CHIP_DSP1 &&
-           cart->type == 2u /* SR_CART_MAPPING_HIROM */ &&
-           (bank & 0x7Fu) < 0x20u && address >= 0x6000u && address < 0x8000u;
+    if (cart->chip != SR_CART_CHIP_DSP1) return false;
+    if (cart->type == SR_CART_MAPPING_HIROM)
+        return (bank & 0x7fu) < 0x20u && address >= 0x6000u && address < 0x8000u;
+    return cart_supports_dsp1(cart) && (bank & 0x60u) == 0x20u && address >= 0x8000u;
 }
 /* Declares the board's coprocessor after a load. A DSP-1 board with no
  * firmware attached reads zero from the chip's window and reports it once. */
 void cart_set_chip(Cart *cart, SrCartChip chip);
 /* Gives a DSP-1 board its program: the player's 8192-byte firmware image in
  * either byte order. Marks the board as DSP-1. Returns false for a board the
- * runtime does not map (LoROM DSP-1 boards) or an image that does not run. */
+ * runtime does not map or an image that does not run. */
 bool cart_attach_dsp1(Cart *cart, const uint8_t *firmware,
                       size_t firmware_byte_size);
 /* The same with a device the caller created. The cart owns it afterwards,

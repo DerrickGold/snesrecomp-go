@@ -1,6 +1,7 @@
 /* Compare the actual scanline transfer with individual ppu_write calls.
  * The same fixture is compiled with paging on and off. No ROM is needed. */
 #include "runner_hdma_internal.h"
+#include "snes/dsp1.h"
 #include "snesrecomp/runner/mode7_packet.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -291,7 +292,26 @@ static void check_single_port_dma(Ppu *actual, Ppu *expected) {
     }
 }
 
+static uint8_t chip_read(Dsp1 *chip, bool status) {
+    (void)chip;
+    return status ? 0x80 : 0x35;
+}
+
+static void check_chip_cursor(void) {
+    const Dsp1Ops ops = {.read = chip_read};
+    Cart cart = {.type = SR_CART_MAPPING_LOROM, .chip = SR_CART_CHIP_DSP1,
+                 .romSize = sizeof image, .rom = image,
+                 .dsp1_ops = &ops, .dsp1 = (Dsp1 *)(void *)&cart};
+    Snes snes = {.cart = &cart};
+    HdmaCursor src = scanout_hdma_cursor(&snes, 0xbfbfff);
+    uint8_t v;
+    if (scanout_hdma_span(&snes, &src, 2) ||
+        !scanout_hdma_read(&snes, &src, &v) || v != 0x35 ||
+        !scanout_hdma_read(&snes, &src, &v) || v != 0x80) abort();
+}
+
 static int exercise(void) {
+    check_chip_cursor();
     static const uint8_t lengths[8] = {1,2,2,4,4,4,2,4};
     static const uint8_t offsets[8][4] = {{0},{0,1},{0,0},{0,0,1,1},
                                         {0,1,2,3},{0,1,0,1},{0,0},{0,0,1,1}};

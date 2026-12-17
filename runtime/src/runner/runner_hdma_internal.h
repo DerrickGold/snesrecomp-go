@@ -14,7 +14,7 @@
 #ifdef SNESRECOMP_HDMA_STATS
 extern unsigned long long g_sr_hdma_stats[256];
 #endif
-typedef enum HdmaSpace { HDMA_NONE, HDMA_WRAM, HDMA_ROM } HdmaSpace;
+typedef enum HdmaSpace { HDMA_NONE, HDMA_WRAM, HDMA_ROM, HDMA_CHIP } HdmaSpace;
 
 typedef struct HdmaCursor {
     HdmaSpace space;
@@ -60,6 +60,8 @@ static HdmaCursor scanout_hdma_cursor(const Snes *snes, uint32_t address) {
     }
     if (snes->cart == NULL || snes->cart->romSize == 0u)
         return (HdmaCursor){0};
+    if (cart_chip_window(snes->cart, bank, offset))
+        return scanout_hdma_source(HDMA_CHIP, address, NULL, 0u);
     SrCartAddress mapped = sr_cart_map_read_inline(
         (SrCartMapping)snes->cart->type, bank, offset,
         snes->cart->romSize, 0u);
@@ -95,6 +97,12 @@ static inline bool scanout_hdma_read(const Snes *snes, HdmaCursor *cursor, uint8
         return true;
     }
 #endif
+    if (cursor->space == HDMA_CHIP) {
+        const uint32_t address = cursor->offset;
+        *value = cart_read(snes->cart, (uint8_t)(address >> 16), (uint16_t)address);
+        cursor->offset = (address & 0xff0000u) | (uint16_t)(address + 1u);
+        return true;
+    }
     return false;
 }
 

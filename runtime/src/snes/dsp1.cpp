@@ -487,7 +487,7 @@ const Dsp1Ops g_dsp1_ops = {
 };
 
 bool cart_attach_dsp1_device(Cart *cart, Dsp1 *dsp) {
-    if (cart == NULL || dsp == NULL || cart->type != SR_CART_MAPPING_HIROM) {
+    if (cart == NULL || dsp == NULL || !cart_supports_dsp1(cart)) {
         dsp1_free(dsp);
         return false;
     }
@@ -500,7 +500,7 @@ bool cart_attach_dsp1_device(Cart *cart, Dsp1 *dsp) {
 
 bool cart_attach_dsp1(Cart *cart, const uint8_t *firmware,
                       size_t firmware_byte_size) {
-    if (cart == NULL || cart->type != SR_CART_MAPPING_HIROM) return false;
+    if (cart == NULL || !cart_supports_dsp1(cart)) return false;
     return cart_attach_dsp1_device(
         cart, dsp1_create(firmware, firmware_byte_size,
                           SR_DSP1_FIRMWARE_DETECT));
@@ -509,7 +509,7 @@ bool cart_attach_dsp1(Cart *cart, const uint8_t *firmware,
 bool cart_attach_dsp1_program(Cart *cart, const struct SrDsp1Program *program,
                               const uint8_t *check_firmware,
                               size_t firmware_byte_size) {
-    if (cart == NULL || cart->type != SR_CART_MAPPING_HIROM) return false;
+    if (cart == NULL || !cart_supports_dsp1(cart)) return false;
     return cart_attach_dsp1_device(
         cart, dsp1_create_translated(program, check_firmware, firmware_byte_size,
                                      SR_DSP1_FIRMWARE_DETECT));

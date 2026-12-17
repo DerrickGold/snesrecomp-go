@@ -4,6 +4,7 @@
 #include "snes/cart.h"
 #include "snes/cart_map.h"
 #include "snes/dsp1.h"
+#include "snes/snes.h"
 #include "snes/saveload.h"
 
 #include <stdint.h>
@@ -200,15 +201,44 @@ static void test_missing_firmware(void) {
     cart_saveload(cart, &info);
     check(s_stream_at == 0x800u, "no chip state without a chip");
     cart_free(cart);
+}
 
-    Cart *lorom = cart_init(NULL);
+static void test_small_lorom(void) {
     static uint8_t rom[0x8000];
-    cart_load(lorom, SR_CART_MAPPING_LOROM, rom, (int)sizeof rom, 0);
+    memset(rom, 0xa5, sizeof rom);
+    rom[0x7fd5] = 0x20;
+    rom[0x7fd6] = 0x03;
+    rom[0x7fd8] = 0;
+    Snes console = {.cart = cart_init(NULL)};
+    Cart *lorom = console.cart;
+    check(snes_loadRom(&console, rom, sizeof rom) &&
+          lorom->chip == SR_CART_CHIP_DSP1 && !lorom->ramSize,
+          "small LoROM DSP-1 declared without SRAM");
+    check(cart_read(lorom, 0x20, 0x8000) == 0u, "missing DSP does not expose ROM");
     uint8_t image[SR_DSP1_FIRMWARE_BYTE_COUNT];
     echo_image(image);
+    check(cart_attach_dsp1_device(lorom, dsp1_create(image, sizeof image,
+                                                     SR_DSP1_FIRMWARE_LITTLE_ENDIAN)),
+          "small LoROM device attached");
+    check((cart_read(lorom, 0x20, 0xc000) & 0x80u) &&
+          (cart_read(lorom, 0xbf, 0xffff) & 0x80u), "status mirrors");
+    cart_write(lorom, 0x3f, 0x9000, 0x33);
+    cart_write(lorom, 0xbf, 0xc000, 0xff);
+    cart_write(lorom, 0xa0, 0xbfff, 0x12);
+    check(cart_read(lorom, 0x20, 0x8000) == 0x34 &&
+          cart_read(lorom, 0xbf, 0xbfff) == 0x12, "LoROM data mirrors use A14");
+    check(cart_read(lorom, 0x1f, 0x8000) == 0xa5 &&
+          cart_read(lorom, 0xc0, 0x8000) == 0xa5, "adjacent banks still read ROM");
+    check(!cart_chip_window(lorom, 0x20, 0x7fff) &&
+          !cart_chip_window(lorom, 0x00, 0x6000), "no chip in the lower half");
+    rom[0x7fd5] = 0x30;
+    check(snes_loadRom(&console, rom, sizeof rom) &&
+          lorom->chip == SR_CART_CHIP_NONE && !lorom->dsp1 &&
+          cart_read(lorom, 0x20, 0x8000) == 0xa5, "fast $03 is not DSP-1");
+    lorom->romSize = 0x100001u;
     check(!cart_attach_dsp1_device(lorom, dsp1_create(image, sizeof image,
                                                       SR_DSP1_FIRMWARE_LITTLE_ENDIAN)),
-          "LoROM DSP-1 boards are refused until they are mapped");
+          "larger LoROM boards need different DSP-1 routing");
     cart_free(lorom);
 }
 
@@ -269,6 +299,7 @@ int main(void) {
     test_stall();
     test_cart_window();
     test_missing_firmware();
+    test_small_lorom();
     const char *firmware = getenv("SNESRECOMP_DSP1_ROM");
     if (firmware != NULL && firmware[0] != '\0') test_firmware(firmware);
     else printf("dsp1 firmware commands skipped: set SNESRECOMP_DSP1_ROM\n");

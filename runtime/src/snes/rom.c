@@ -59,7 +59,7 @@ static int score_header(const uint8_t *header, SrRomReadFunc *read, void *user,
     candidate->coprocessor = (uint8_t)(header[0x16] >> 4);
     candidate->chips = (uint8_t)(header[0x16] & 0x0fu);
     candidate->info.declared_rom_size = decode_capacity(header[0x17]);
-    candidate->info.ram_size = candidate->chips == 0u
+    candidate->info.ram_size = candidate->chips == 0u || candidate->chips == 3u
         ? 0u : decode_capacity(header[0x18]);
     candidate->info.dsp = candidate->coprocessor == 0u &&
                           candidate->chips >= 3u && candidate->chips <= 5u;

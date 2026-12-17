@@ -824,11 +824,23 @@ stale.
 
 ## DSP-1 cartridges
 
-A HiROM cartridge whose header names a DSP-1 has the chip's two ports at
-`$00-$1F/$80-$9F:$6000-$7FFF` (bit 12 selects the status register). The chip is
-a NEC uPD77C25 running Nintendo's program. That program is the player's to
-supply, like the ROM; neither the image nor anything derived from it belongs in
-a repository or a shared build.
+The DSP-1 is a NEC uPD77C25 running Nintendo's program. Each player supplies
+the program and ROM privately. Keep both files and their derivatives out
+of shared builds and repositories.
+
+| Cartridge | Banks | Data register | Status register |
+| --- | --- | --- | --- |
+| HiROM | `$00–$1F` and `$80–$9F` | `$6000–$6FFF` | `$7000–$7FFF` |
+| LoROM up to 1 MiB | `$20–$3F` and `$A0–$BF` | `$8000–$BFFF` | `$C000–$FFFF` |
+
+On small LoROM boards the DSP replaces upper-half ROM mirrors. Use the
+ordinary CPU bus helpers for these addresses. Leave
+`SNESRECOMP_FAST_BUS_HIROM_SIZE` undefined. You may set
+`SNESRECOMP_FAST_BUS_DSP1_WORDS=1` for both the runtime and DSP unit to
+combine two byte transfers to one port. Transfers across the data/status
+boundary still access each port separately. The resident loader recognizes
+LoROM map mode `$20` and cartridge type `$03`. Paged adapters must attach
+the device after loading the cartridge.
 
 The desktop runtime source list includes the DSP-1 module. When assembling a
 custom runtime source list, add `src/snes/dsp1_unit.cpp` and
@@ -872,8 +884,10 @@ the whole chip state and the cycle count of the two are compared.
 `RtlDsp1CheckedAccesses()` how many accesses were compared. Run a game's replays
 this way before shipping a build that uses the translation alone.
 
-LoROM DSP-1 boards and the other uPD77C25 programs (DSP-2, DSP-3, DSP-4) are
-not mapped by the runtime.
+LoROM boards larger than 1 MiB use different DSP-1 wiring. These boards
+and DSP-2, DSP-3 and DSP-4 remain unsupported. See the
+[Snes9x cartridge decoder](https://github.com/snes9xgit/snes9x/blob/master/memmap.cpp)
+for the board selection and port ranges.
 
 ## Per-game conventions
 

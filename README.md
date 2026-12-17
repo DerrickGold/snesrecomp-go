@@ -166,7 +166,7 @@ shows how to consume the library without a ROM.
 | HiROM | The decoder supports ROM windows in system banks and full cartridge banks, including addresses below `$8000` such as `C0:0100`. Keep the original CPU bank in the configuration. |
 | Copier headers | The loader removes a 512-byte copier header when the file size matches that layout. `rom-info` reports the raw size, normalized identity, header and vectors. |
 | ExHiROM | Header recognition is available. Recompilation rejects this mapper. |
-| DSP-1 | Supported on HiROM DSP-1 boards. Use the firmware interpreter or translate a separately supplied 8,192-byte image. LoROM DSP-1 and DSP-2/3/4 boards are outside the current mapping. |
+| DSP-1 | Supports [HiROM boards and LoROM boards up to 1 MiB](docs/PROJECT_INTEGRATION.md#dsp-1-cartridges). Interpret or translate a separately supplied 8,192-byte firmware image. Large LoROM DSP-1 and DSP-2/3/4 boards remain unsupported. |
 
 `rts-webs` and [saved analysis databases](docs/ANALYSIS_USAGE.md) support
 both LoROM and HiROM. Whole-image scans visit each physical bank once.

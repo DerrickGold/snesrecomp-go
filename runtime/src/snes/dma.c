@@ -239,7 +239,8 @@ bool dma_cycle(Dma *dma) {
 static SrCartAddress dma_rom_span(const Cart *cart, uint8_t bank, uint16_t offset,
                                   uint32_t len) {
     const SrCartAddress invalid = {SR_CART_REGION_UNMAPPED, 0u};
-    if (!cart || !len || (uint32_t)offset + len > 0x10000u) return invalid;
+    if (!cart || !len || (uint32_t)offset + len > 0x10000u ||
+        cart_chip_window(cart, bank, offset)) return invalid;
     const SrCartAddress first = sr_cart_map_read_inline(
         (SrCartMapping)cart->type, bank, offset, cart->romSize, 0u);
     const SrCartAddress last = sr_cart_map_read_inline(

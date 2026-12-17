@@ -308,6 +308,38 @@ int main(void) {
         }
     }
     g_sr_runner_event_mask = 0;
+    /* Exercise the dynamic mapper even in this fixed-HiROM build. Parentheses
+     * bypass the compile-time HiROM wrappers on these LoROM calls. */
+    cart.type = SR_CART_MAPPING_LOROM;
+    uint8_t buffer[2] = {0, 0};
+#if SNESRECOMP_ROM_PAGING
+    g_rom = NULL;
+    page_number = UINT32_MAX;
+#endif
+    check(!sr_bus_read_rom_span(0x20, 0x8000, buffer, 2) &&
+          !sr_bus_peek_rom_span(0xbfc000, buffer, 2), "ROM spans declined on DSP ports");
+    const uint16_t lo_ports[] = {0x8000, 0x8fff, 0x9000, 0xbffe, 0xbfff, 0xc000, 0xfffe, 0xffff};
+    for (unsigned i = 0; i < sizeof lo_ports / sizeof lo_ports[0]; ++i) {
+        const uint16_t a = lo_ports[i];
+        const unsigned pair = SNESRECOMP_FAST_BUS_DSP1_WORDS && a != 0xbfff && a != 0xffff;
+        const unsigned accesses = a == 0xffff ? 1 : 2;
+        chip_words = chip_access = 0;
+        const uint16_t low = (cpu_read8)(&cpu, 0x20, a);
+        const uint16_t high = (cpu_read8)(&cpu, 0x20 + (a == 0xffff), (uint16_t)(a + 1u));
+        chip_access = 0;
+        check((cpu_read16)(&cpu, 0x20, a) == (low | (high << 8)) &&
+              chip_words == pair && chip_access == accesses,
+              "LoROM DSP word must preserve status and bank transitions");
+        chip_words = chip_access = 0;
+        (cpu_write16)(&cpu, 0xbf, a, 0x8526);
+        check(chip_words == pair && chip_access == accesses &&
+              chip_bytes[0] == 0x26 && chip_status[0] == (a >= 0xc000) &&
+              (a == 0xffff || (chip_bytes[1] == 0x85 && chip_status[1] == (a >= 0xbfff))),
+              "LoROM DSP write preserves byte order and A14");
+    }
+#if SNESRECOMP_ROM_PAGING
+    check(page_number == UINT32_MAX, "DSP read fell through to paged ROM");
+#endif
     printf("Known-HiROM bus and DSP byte-order equivalence: paging=%d\n",SNESRECOMP_ROM_PAGING);
     return failures?1:0;
 }

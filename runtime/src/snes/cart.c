@@ -125,13 +125,12 @@ uint8_t cart_read(Cart *cart, uint8_t bank, uint16_t address) {
     if (cart == NULL) {
         return 0u;
     }
-    /* Bit 12 of the address selects the chip's status register. */
     if (cart_chip_window(cart, bank, address)) {
         if (cart->dsp1 == NULL) {
             report_missing_dsp1();
             return 0u;
         }
-        return cart->dsp1_ops->read(cart->dsp1, (address & 0x1000u) != 0u);
+        return cart->dsp1_ops->read(cart->dsp1, (address & cart_dsp1_select(cart)) != 0u);
     }
     const SrCartAddress mapped = sr_cart_map_read_inline(
         (SrCartMapping)cart->type, bank, address, cart->romSize, cart->ramSize);
@@ -159,7 +158,7 @@ void cart_write(Cart *cart, uint8_t bank, uint16_t address, uint8_t value) {
     }
     if (cart_chip_window(cart, bank, address)) {
         if (cart->dsp1 == NULL) report_missing_dsp1();
-        else cart->dsp1_ops->write(cart->dsp1, (address & 0x1000u) != 0u, value);
+        else cart->dsp1_ops->write(cart->dsp1, (address & cart_dsp1_select(cart)) != 0u, value);
         return;
     }
     if (cart->ram == NULL) {

@@ -158,9 +158,9 @@ static int sram_offset(uint8 bank, uint16 address) {
     return (int)(offset % (uint32)g_sram_size);
 }
 
-/* A cartridge coprocessor's ports sit where a plain board has save RAM. */
+/* A cartridge coprocessor can replace either save RAM or a ROM mirror. */
 static int chip_window(uint8 bank, uint16 address) {
-    return address >= 0x6000u && address < 0x8000u && g_snes != NULL &&
+    return address >= 0x6000u && g_snes != NULL &&
            g_snes->cart != NULL && cart_chip_window(g_snes->cart, bank, address);
 }
 
@@ -168,18 +168,15 @@ static int chip_window(uint8 bank, uint16 address) {
 /* Two bytes in the same chip address subrange share one cart decode. The
  * chip still observes both byte transfers in order. */
 static inline Cart *chip_word(uint8 bank, uint16 address) {
-    if (address < 0x6000u || address >= 0x7fffu || (address & 0xfffu) == 0xfffu)
-        return NULL;
     if (!chip_window(bank, address)) return NULL;
     Cart *const cart = g_snes->cart;
-    return cart->dsp1 ? cart : NULL;
+    /* The last byte of each port can cross into status, ROM or another bank. */
+    return cart->dsp1 && ((address + 1u) & (cart_dsp1_select(cart) - 1u)) ? cart : NULL;
 }
 #endif
 
-/* Above $8000, outside the two WRAM banks, both mapped boards hold ROM and nothing
- * else: registers, save RAM and a coprocessor's ports all sit below. Returns the ROM
- * offset of such an address, or -1 for the general path. This is the bulk of a game's
- * table and script reads, so it skips the classification the other regions need. */
+/* An upper half-bank holds ROM unless WRAM or a small LoROM DSP-1
+ * replaces it. Return -1 to send those reads to the general path. */
 static inline int32 rom_half_offset(uint8 bank, uint16 address) {
 #if SNESRECOMP_ROM_SHADOW
     (void)bank; (void)address;
@@ -191,8 +188,10 @@ static inline int32 rom_half_offset(uint8 bank, uint16 address) {
     cart = g_snes->cart;
     if (cart == NULL || (size = cart->romSize) == 0u) return -1;
     if (cart->type == SR_CART_MAPPING_HIROM) raw = ((uint32)(bank & 0x3fu) << 16) | address;
-    else if (cart->type == SR_CART_MAPPING_LOROM) raw = ((uint32)(bank & 0x7fu) << 15) | (address & 0x7fffu);
-    else return -1;
+    else if (cart->type == SR_CART_MAPPING_LOROM) {
+        if (cart_chip_window(cart, bank, address)) return -1;
+        raw = ((uint32)(bank & 0x7fu) << 15) | (address & 0x7fffu);
+    } else return -1;
     return (int32)sr_cart_wrap_offset(raw, size);
 #endif
 }
@@ -230,6 +229,7 @@ int sr_bus_peek_rom_span(uint32 start, void *dest, uint32 length) {
     if (!(cart->type == SR_CART_MAPPING_HIROM && bank >= 0xc0u) &&
         (bank == 0x7eu || bank == 0x7fu || address < 0x8000u ||
          length > 0x10000u - address)) return 0;
+    if (cart_chip_window(cart, bank, address)) return 0;
     const SrCartAddress mapped = sr_cart_map_read_inline(
         (SrCartMapping)cart->type, bank, address, cart->romSize, 0);
     if (mapped.region != SR_CART_REGION_ROM || length > cart->romSize - mapped.offset)
@@ -334,7 +334,7 @@ static SR_BUS_MAPPED uint16 bus_mapped_word(CpuState *cpu, uint8 bank, uint16 ad
 #if SNESRECOMP_FAST_BUS_DSP1_WORDS
     Cart *const chip = chip_word(bank, address);
     if (chip != NULL) {
-        const bool status = (address & 0x1000u) != 0u;
+        const bool status = (address & cart_dsp1_select(chip)) != 0u;
         if (operation == kBusRead) {
             if (chip->dsp1_ops->read_word && !sr_runner_event_enabled(SR_EVENT_MASK_REGISTER_ACCESS))
                 return chip->dsp1_ops->read_word(chip->dsp1, status);
