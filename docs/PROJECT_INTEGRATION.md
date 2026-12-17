@@ -444,6 +444,14 @@ whether the live NMI gate transitioned. Neither function executes the game
 body or NMI handler. `run_ppu_scanout` synchronously consumes the live PPU,
 DMA, HDMA, and IRQ state present at its call site.
 
+Scanout leaves the beam in VBlank. If the mainline runs in visible
+display after the interrupt, call `RtlGameBeginActiveDisplay()` at that
+resume point. It sets the modeled beam to line and dot zero, finishing the
+auto-joypad busy interval without sampling input or requesting another NMI.
+This matters for routines that latch `$2137` and compare `$213D` to a
+scanline deadline before processing objects. Keep the beam in VBlank for
+work that the original program schedules there.
+
 The shared beam's visible-to-VBlank transition also reloads the PPU's internal
 OAM address from `$2102/$2103` unless forced blank is active. This happens once
 per transition, including the end of scanout; positioning the beam within the

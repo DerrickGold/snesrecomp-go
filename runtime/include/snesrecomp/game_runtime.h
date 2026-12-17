@@ -53,6 +53,11 @@ typedef struct RtlRdnmiReadContext {
 int RtlGameFrameBegin(void);
 int RtlGameFrameComplete(uint32_t flags);
 
+/** Resume frame-sliced mainline code at the start of visible display.
+ * Optional after VBlank processing. Advances neither the frame counter
+ * nor the input or NMI state. Returns -1 without an active runner. */
+int RtlGameBeginActiveDisplay(void);
+
 /** Packed direct view of the four PPU display-control bytes needed by linked
  * game policy at synchronous emulation safe points. External consumers use
  * SrPpuStateSnapshot; this accessor avoids a full snapshot and API-table

@@ -565,6 +565,12 @@ int RtlGameFrameComplete(uint32_t flags) {
         g_snes, SR_GAME_TIMING_COMPLETE_FRAME_SLICE, flags);
 }
 
+int RtlGameBeginActiveDisplay(void) {
+    if (g_snes == NULL) return -1;
+    snes_setBeamPosition(g_snes, 0u, 0u);
+    return 0;
+}
+
 uint32_t RtlGamePpuDisplayState(void) {
     const Ppu *ppu = g_snes != NULL ? g_snes->ppu : NULL;
     if (ppu == NULL) return 0u;

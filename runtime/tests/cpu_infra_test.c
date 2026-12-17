@@ -318,6 +318,11 @@ void snes_free(Snes *snes) {
 void snes_reset(Snes *snes, bool hard) {
     (void)snes; (void)hard; ++reset_count;
 }
+void snes_setBeamPosition(Snes *snes, uint16_t h, uint16_t v) {
+    snes->hPos = h;
+    snes->vPos = v;
+    snes->inVblank = v >= 225u;
+}
 void snes_beginVblank(Snes *snes) {
     if (snes == NULL) return;
     snes->hPos = 0u;
@@ -699,6 +704,10 @@ static void test_registration_and_initialization(void) {
                   RTL_GAME_FRAME_NMI_ENTERED &&
               test_snes.inNmi,
           "enabled NMI gate reports transition");
+    check(RtlGameBeginActiveDisplay() == 0 && test_snes.vPos == 0u &&
+              test_snes.hPos == 0u && !test_snes.inVblank &&
+              test_snes.inNmi && test_snes.nmiAvail && !test_snes.forceNmi,
+          "mainline resume starts active display without another NMI");
     test_snes.inNmi = false;
     test_snes.nmiEnabled = false;
 
