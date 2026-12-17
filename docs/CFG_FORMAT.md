@@ -256,6 +256,23 @@ consumes two or three return bytes after the upload, including on upload failure
 Verify the convention against the native routine and its callers. The original
 one-argument form retains the legacy upload API and game stack-pop callback.
 
+### `inline_args CALL_PC BYTE_COUNT`
+
+Use this directive for a direct JSR or JSL whose callee reads data after the
+call and advances the stacked return address by a fixed number of bytes.
+Give the call opcode's bank-local PC in hex and the byte count in decimal.
+
+```text
+inline_args 8120 3
+```
+
+For a three-byte JSR at $8120, the callee still receives $8122 on the stack.
+The decoder resumes at $8126 after the three parameter bytes. The call runs
+normally, including changes to registers, flags and memory. The declaration
+is a contract for every returning path through this call site. Only use it
+after verifying that the adjustment is constant and stays in the same bank.
+It does not suppress other entries that explicitly target these bytes.
+
 ### `cop_dispatch C_FUNCTION`
 
 Opts this bank into game-owned COP continuation dispatch. The helper has the

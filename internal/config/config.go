@@ -121,6 +121,7 @@ type Config struct {
 	HLEFunctions        map[uint16]string          `json:"hle_functions,omitempty"`
 	HLEFunctionsIf      map[uint16]HLEFunctionIf   `json:"hle_functions_if,omitempty"`
 	HLEDispatch         map[uint16]string          `json:"hle_dispatch,omitempty"`
+	InlineArgs          map[uint16]uint16          `json:"inline_args,omitempty"`
 	CopDispatch         string                     `json:"cop_dispatch,omitempty"`
 	ForceVariantAt      map[uint32]MX              `json:"force_variant_at,omitempty"`
 }
@@ -176,6 +177,22 @@ func Load(path string) (*Config, error) {
 			// v2 intentionally ignores this v1 directive.
 		case "auto_vectors":
 			cfg.AutoVectors = true
+		case "inline_args":
+			if len(fields) != 3 {
+				return nil, fail("inline_args needs <call-pc> <decimal-byte-count>")
+			}
+			pc, err := parseHex(fields[1], 16)
+			n, countErr := strconv.ParseUint(fields[2], 10, 16)
+			if err != nil || countErr != nil || n == 0 || pc+3+n > 0xffff {
+				return nil, fail("invalid inline_args site or byte count")
+			}
+			if cfg.InlineArgs == nil {
+				cfg.InlineArgs = make(map[uint16]uint16)
+			}
+			if _, exists := cfg.InlineArgs[uint16(pc)]; exists {
+				return nil, fail("duplicate inline_args at %04X", pc)
+			}
+			cfg.InlineArgs[uint16(pc)] = uint16(n)
 		case "cop_dispatch":
 			if len(fields) != 2 || !isCIdentifier(fields[1]) {
 				return nil, fail("cop_dispatch needs one valid C function identifier")

@@ -700,13 +700,15 @@ SNESRECOMP_HOT_CODE(sr_promoted_call_open)
 int sr_promoted_call_open(CpuState *cpu, uint8 *sp, const SrPromotedCall *call) {
     const SrPromotedOpen *const site = (const SrPromotedOpen *)call->site;
     if (SR_PROMOTED_UNLIKELY(!room_for_activation())) return call_open_slow(cpu, sp, call);
-    const unsigned ret = call->resume - 1u;
+    /* A callee can consume inline parameters by moving the stacked
+     * return address. Only the continuation skips those bytes. */
     unsigned bytes = 2u;
     if (site->pc_flags & SR_CALL_SITE_LONG) {
         *sp = cpu->PB;
         --sp;
         bytes = 3u;
     }
+    const uint16 ret = (uint16)(site->pc_flags + bytes);
     sp[0] = (uint8)(ret >> 8);
     sp[-1] = (uint8)ret;
     sp += bytes - 2u;
@@ -722,12 +724,13 @@ int sr_promoted_call_index(CpuState *cpu, uint8 *sp, const SrPromotedCall *call)
     const uint16 pointer = (uint16)(site->base + cpu->X);
     /* Outside I/O space the pointer can be read again by the slow path. */
     if (room_for_activation() && (pointer < 0x1fffu || pointer >= 0x8000u || (cpu->PB & 0x40u))) {
-        const unsigned ret = call->resume - 1u;
+        const uint16 ret = (uint16)(site->pc + 2u);
         sp[0] = (uint8)(ret >> 8);
         sp[-1] = (uint8)ret;
         cpu->S = (uint16)(sp - cpu->ram - 2u);
         const uint32 target = (uint32)cpu->PB << 16 | cpu_read16_bank_wrap(cpu, cpu->PB, pointer);
-        const SrPromotedOpen open = {promoted_target(cpu, target, site->table), kIndexedCall};
+        const SrPromotedOpen open = {promoted_target(cpu, target, site->table),
+                                     kIndexedCall | (site->pc & 0xffffu)};
         if (open.entry) {
             const SrPromotedCall direct = {&open, call->expect, call->page, call->resume};
             return sr_promoted_call_open(cpu, sp, &direct);

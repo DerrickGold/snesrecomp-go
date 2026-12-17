@@ -137,6 +137,9 @@ type DataRegion struct {
 }
 
 type Options struct {
+	// InlineArgs maps direct call PCs in this bank to the number of data
+	// bytes consumed by the callee before returning to the caller.
+	InlineArgs         map[uint16]uint16
 	NativeReturnTables bool
 	// Inclusive bus-PC ranges whose authored semantics must not be replaced
 	// by a ROM-only helper contract. Includes HLE and body/width overrides.

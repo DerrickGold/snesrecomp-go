@@ -46,7 +46,7 @@ func labeledSuccessors(image rom.Image, instruction *cpu65816.Instruction, key D
 		}
 		return nil
 	case "JSR", "JSL":
-		return callSuccessors(image, instruction, post, bank, nextPC, options)
+		return callSuccessors(image, instruction, post, bank, nextPC+options.InlineArgs[pc], options)
 	default:
 		return []labeledSuccessor{{makeKey(nextPC, post.M, post.X, true), "fall"}}
 	}

@@ -81,7 +81,21 @@ func DecodeFunction(image rom.Image, bank byte, start uint16, entryM, entryX uin
 			// exits in this prefix cannot prove the eventual continuation M/X.
 			instruction.DispatchOpen = true
 		}
-		if options.NativeReturnTables && decodeNativeReturnTable(image, instruction, options) {
+		// The callee reads its real stacked return word and adjusts it over
+		// inline arguments. Redirect only the continuation edge. Extending the
+		// instruction itself would change the word observed by the callee.
+		if n, declared := options.InlineArgs[pc]; declared {
+			resume := int(pc) + int(instruction.Length) + int(n)
+			if instruction.Opcode != 0x20 && instruction.Opcode != 0x22 {
+				return nil, fmt.Errorf("inline_args at $%02X:%04X requires a direct JSR or JSL", bank, pc)
+			}
+			if n == 0 || resume > 0xffff || !image.IsROM(bank, uint16(resume)) {
+				return nil, fmt.Errorf("invalid inline_args continuation at $%02X:%04X", bank, pc)
+			}
+			if instruction.Opcode == 0x22 && options.DispatchHelpers[instruction.Operand&0xffffff] != "" {
+				return nil, fmt.Errorf("inline_args at $%02X:%04X conflicts with a dispatch helper", bank, pc)
+			}
+		} else if options.NativeReturnTables && decodeNativeReturnTable(image, instruction, options) {
 			graph.record(&DecodedInstruction{Key: item.Key, Instruction: instruction})
 			continue // the bytes after JSL are table data, not a continuation
 		}
