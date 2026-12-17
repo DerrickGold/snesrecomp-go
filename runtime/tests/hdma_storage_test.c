@@ -83,29 +83,35 @@ static bool capture_span(const Ppu *ppu, int line, unsigned count,
 static void test_matrix_span(Snes *snes, Ppu *actual, Ppu *expected) {
     g_sr_ppu_scanout_span = capture_span;
     for (unsigned n = 2; n <= 127; ++n) {
-        for (unsigned kind = 0; kind < 6; ++kind) {
+        for (unsigned kind = 0; kind < 8; ++kind) {
             PpuScanoutHdma state[5] = {0}, ref[5];
             ppu_reset(actual);
             ppu_reset(expected);
             for (unsigned i = 0; i < 5; ++i) {
-                const unsigned addr = 0x3001 + 256 * i;
+                /* Two interleaved streams with idle peers, then a mix of
+                 * single and double writes overlapping in channel order. */
+                const bool pair = (kind == 6 && i < 2) || (kind == 7 && !(i & 1u));
+                const unsigned matrix = kind == 6 && i < 2 ? 2 * i :
+                    kind == 7 && i == 4 ? 1 : i & 3u;
+                const unsigned addr = 0x3000 + 512 * i + (kind == 6 ? 0 : 1);
                 DmaChannel dma = {.hdmaActive = true, .aBank = 0x7e, .indBank = 0x7e,
-                    .mode = i & 1u ? 6 : 2, .indirect = i & 1u, .bAdr = 0x1b + (i & 3u)};
+                    .mode = (i & 1u ? 6 : 2) | pair, .indirect = i & 1u, .bAdr = 0x1b + matrix};
                 scanout_hdma_init(snes, &state[i], &dma);
-                state[i].repeat_count = (uint8_t)(n | (kind == 0 || (kind == 1 && i != 2) ? 0 : 128));
+                const bool idle = kind == 0 || (kind == 1 && i != 2) || (kind == 6 && i >= 2);
+                state[i].repeat_count = (uint8_t)(n | (idle ? 0 : 128));
                 state[i].table.offset = addr;
                 state[i].indirect = scanout_hdma_cursor(snes, 0x7e0000 + addr);
                 /* Direct and indirect ROM on an evicting four-byte page
                  * cache, with odd offsets, a WRAM peer and duplicate writes. */
                 uint8_t *storage = ram;
-                if (kind >= 4 && (kind == 5 || i != 2)) {
+                if (kind == 5 || (kind == 4 && i != 2) || (kind == 7 && i == 1)) {
                     HdmaCursor *src = dma.indirect ? &state[i].indirect : &state[i].table;
                     *src = scanout_hdma_source(HDMA_ROM, addr, image, sizeof image);
                     storage = image;
                 }
                 if (i < 4) state[i].next = &state[i+1];
                 ref[i] = state[i];
-                for (unsigned b = 0; b < n * 2; ++b)
+                for (unsigned b = 0; b < n * (pair ? 4 : 2); ++b)
                     storage[addr + b] = (uint8_t)(b * 47 + i * 29 + n);
             }
             snes->ppu = actual;
@@ -126,12 +132,13 @@ static void test_matrix_span(Snes *snes, Ppu *actual, Ppu *expected) {
             g_sr_runner_event_mask = 0;
             if (scanout_matrix_span(snes, state, &plan, 21, 1) || captured_rows) abort();
             // Limit the span just before an interrupt or exhaust the descriptors.
-            unsigned limit = kind == 3 && n > 3 ? n / 2 : n;
+            unsigned limit = (kind == 3 || kind == 7) && n > 3 ? n / 2 : n;
             unsigned accepted = limit;
+            bool scratch = kind >= 6;
 #if SNESRECOMP_ROM_PAGING
-            if (kind >= 4 && !snes->cart->rom && accepted > kHdmaPagedRows)
-                accepted = kHdmaPagedRows;
+            scratch |= kind >= 4 && !snes->cart->rom;
 #endif
+            if (scratch && accepted > kHdmaScratchRows) accepted = kHdmaScratchRows;
             if (scanout_matrix_span(snes, state, &plan, 21, limit) != accepted ||
                 captured_rows != accepted || plan.remaining) abort();
             snes->ppu = expected;
@@ -173,6 +180,20 @@ static void test_matrix_span(Snes *snes, Ppu *actual, Ppu *expected) {
             actual->m7matrix[0] != expected->m7matrix[0]) abort();
     }
 #endif
+    /* Don't read past WRAM or apply a matrix span to the centre registers.
+     * A paired ROM source also remains on the scalar walker. */
+    snes->ppu = actual;
+    bad.mode = kHdmaMode7Pairs | 3u;
+    bad.table.offset = 0;
+    if (scanout_matrix_span(snes, &bad, &check, 21, 2)) abort();
+    bad.table = scanout_hdma_source(HDMA_WRAM, sizeof ram - 7, ram, sizeof ram);
+    if (scanout_matrix_span(snes, &bad, &check, 21, 2)) abort();
+    bad.table.offset--;
+    bad.b_address = 0x1e;
+    if (scanout_matrix_span(snes, &bad, &check, 21, 2)) abort();
+    bad.b_address = 0x1d;
+    if (scanout_matrix_span(snes, &bad, &check, 21, 2) != 2 ||
+        bad.table.offset != sizeof ram || bad.repeat_count != 0x80) abort();
     g_sr_ppu_scanout_span = NULL;
 }
 #endif

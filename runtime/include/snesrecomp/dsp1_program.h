@@ -62,6 +62,9 @@ typedef struct SrDsp1Program {
     void (*run)(SrUpd77c25State *state);
     /* SHA-256 of the image the program was translated from, as hex. */
     const char *image_sha256;
+    /* Optional verified four-word stream. Return the last coefficient, or
+     * -1 before any side effect if the initial wait does not match. */
+    int (*raster)(SrUpd77c25State *state, uint8_t *ab, uint8_t *cd, unsigned rows);
 } SrDsp1Program;
 
 /* Flag bytes, as the chip forms them. */

@@ -87,6 +87,7 @@ typedef struct Dsp1Ops {
      * independent of the bus policy used to build each translation unit. */
     uint16_t (*read_word)(Dsp1 *dsp, bool status);
     void (*write_word)(Dsp1 *dsp, bool status, uint16_t value);
+    int (*raster)(Dsp1 *dsp, uint8_t *ab, uint8_t *cd, unsigned rows);
 } Dsp1Ops;
 extern const Dsp1Ops g_dsp1_ops;
 

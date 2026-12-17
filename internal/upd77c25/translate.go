@@ -537,7 +537,11 @@ func finishProgram(b *strings.Builder, summary Summary) (string, Summary) {
 	b.WriteString(`const SrDsp1Program g_sr_dsp1_program = {
     sizeof(SrDsp1Program), Run,
 `)
-	fmt.Fprintf(b, "    \"%s\",\n};\n", summary.ImageSHA256)
+	stream := "0"
+	if summary.CommandHLE {
+		stream = "sr_dsp1_raster_stream"
+	}
+	fmt.Fprintf(b, "    \"%s\", %s,\n};\n", summary.ImageSHA256, stream)
 	return b.String(), summary
 }
 

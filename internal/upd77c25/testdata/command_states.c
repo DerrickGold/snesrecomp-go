@@ -54,7 +54,61 @@ static void prepare(SrUpd77c25State *s, uint16_t pc, unsigned i) {
     }
 }
 
+/* Compare the batch with low-byte/high-byte reads against a separate
+ * translation of the firmware. Include overlapping arrays and the
+ * outstanding prefetched row, including its exact cycle count. */
+static int streams(void) {
+    if (!g_sr_dsp1_program.raster || reference.raster) return 1;
+    for (unsigned i = 0; i < 512; ++i) {
+        SrUpd77c25State a, b;
+        prepare(&a, 0x386, i);
+        a.sr = SR_UPD77C25_SR_RQM;
+        a.dp = 0x2e;
+        a.sp &= 3;
+        a.ram[0x46] &= ~15u;
+        a.acc_a = 0;
+        a.product = sr_upd77c25_product(a.k, a.l);
+        const unsigned n = 1 + i % 198, cd = i % 3 ? 800 : 2;
+        unsigned char expected[1600] = {0}, out[1600] = {0};
+        for (unsigned failure = 0; failure < 8; ++failure) {
+            memcpy(&b, &a, sizeof a);
+            switch (failure) {
+            case 0: b.pc = 0x398; break;
+            case 1: b.stalled = 1; break;
+            case 2: b.sr |= SR_UPD77C25_SR_DRS; break;
+            case 3: b.sr = 0; break;
+            case 4: b.acc_a++; break;
+            case 5: b.dp++; break;
+            case 6: b.ram[0x46] |= 1; break;
+            }
+            SrUpd77c25State before;
+            memcpy(&before, &b, sizeof b);
+            if (g_sr_dsp1_program.raster(&b, out, out + cd, failure == 7 ? 0 : n) != -1 ||
+                memcmp(&before, &b, sizeof b) || memcmp(expected, out, sizeof out)) return 1;
+        }
+        memcpy(&b, &a, sizeof a);
+        int last = g_sr_dsp1_program.raster(&b, out, out + cd, n);
+        for (unsigned j = 0; j < n; ++j) {
+            for (unsigned k = 0; k < 4; ++k) {
+                unsigned dest = j * 4 + (k >= 2 ? cd : 0) + 2 * (k & 1);
+                expected[dest] = sr_upd77c25_host_read(&a, 0);
+                expected[dest + 1] = sr_upd77c25_host_read(&a, 0);
+                reference.run(&a);
+            }
+        }
+        unsigned d = cd + 4 * n - 2;
+        if (last != (expected[d] | (expected[d+1] << 8)) ||
+            memcmp(expected, out, sizeof out) || memcmp(&a, &b, sizeof a)) {
+            fprintf(stderr, "stream %u, %u rows, %03x/%03x cycles %llu/%llu\n", i, n,
+                    a.pc, b.pc, (unsigned long long)a.cycles, (unsigned long long)b.cycles);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 int main(void) {
+    if (streams()) return 1;
     unsigned count = sizeof waits / sizeof *waits;
     for (unsigned w = 0; w < count; ++w) {
         for (unsigned i = 0; i < CASES; ++i) {

@@ -167,6 +167,23 @@ all 256 command bytes with the lockstep interpreter and compares 4,096
 complete states per wait against the generic translation. Run with `-v` to
 see the counts.
 
+With promoted code and `SNESRECOMP_FAST_BUS_DSP1_WORDS=1`, the compiler
+recognizes a 16-bit ready poll followed by a counted loop that scatters
+four consecutive data words into two indexed WRAM streams. The IR must
+prove the poll, all four transfers, the four-byte stride and both branch
+edges. The matcher uses no guest PC, fixed DB or row count. Code that
+reaches a hook or needs a different continuation keeps its existing route.
+
+The runtime checks the board mapping and both complete ports, WRAM ranges,
+observers and chip state before the first transfer. Only a verified native
+program waiting for a full four-word raster response can accept the batch.
+Partial words, the single-word stream, interpreter and lockstep devices retain
+individual accesses. The kernel writes bytes in guest order and leaves the
+next row prefetched. The ordinary guest code still terminates the command.
+Rebuild generated code and the runtime together to use the optional program
+callback. The local firmware test above compares 512 streams, including
+overlapping destinations, full chip state and cycle counts.
+
 ## Reusing intermediate results
 
 Enable `--compact-code -fcomposed-ir` to try the composed

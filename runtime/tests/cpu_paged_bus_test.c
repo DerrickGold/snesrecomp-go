@@ -1,9 +1,11 @@
-/* Reuse the registry/observer harness; run the static-mapper contract here. */
+/* Reuse the registry/observer harness for both paged cartridge mappings. */
 #define main cpu_contract_unused_main
 #include "cpu_state_test.c"
 #undef main
 #include "snes/dsp1.h"
+#include "snesrecomp/game/promoted.h"
 #include "snesrecomp/platform_hooks.h"
+enum { kTestRomSize = 0x80000u };
 uint16 sr_test_cpp_bus_read16(CpuState *, uint8, uint16);
 uint8 sr_test_cpp_bus_read8(CpuState *, uint8, uint16);
 
@@ -11,7 +13,7 @@ uint8 sr_test_cpp_bus_read8(CpuState *, uint8, uint16);
 static uint8_t page_bytes[32];
 static uint32_t page_number=UINT32_MAX;
 uint8_t sr_platform_rom_read8(uint32_t offset) {
-    if (offset>=SNESRECOMP_FAST_BUS_HIROM_SIZE) {check(0,"pager received unnormalized address"); return 0;}
+    if (offset>=kTestRomSize) {check(0,"pager received unnormalized address"); return 0;}
     if(page_number!=offset/sizeof page_bytes) {
         page_number=offset/sizeof page_bytes;
         memcpy(page_bytes,rom+page_number*sizeof page_bytes,sizeof page_bytes);
@@ -48,7 +50,7 @@ uint8 RtlReadRomByteAt(uint32 offset) { return g_rom ? g_rom[offset] : sr_platfo
 static unsigned observed_reads;
 uint8 RomReadByte(uint32 address) {
     ++observed_reads;
-    return rom[address & (SNESRECOMP_FAST_BUS_HIROM_SIZE - 1u)];
+    return rom[address & (kTestRomSize - 1u)];
 }
 #endif
 
@@ -66,6 +68,15 @@ static void chip_write(Dsp1 *d,bool status,uint8_t value) {
     unsigned i=chip_access++;
     if(i<2) {chip_bytes[i]=value;chip_status[i]=status;}
 }
+
+#if SNESRECOMP_FAST_BUS_DSP1_WORDS
+static unsigned streams;
+static int chip_raster(Dsp1 *d, uint8_t *ab, uint8_t *cd, unsigned rows) {
+    check(d && ab == g_ram + 2 && cd == g_ram + 0x1ff8 && rows == 2, "bad raster span");
+    ++streams;
+    return 0xffff;
+}
+#endif
 
 static unsigned chip_words;
 static uint16_t chip_read_word(Dsp1 *d, bool status) {
@@ -184,7 +195,7 @@ static void test_rom_span(Cart *cart) {
 int main(void) {
     CpuState cpu; cpu_state_init(&cpu,g_ram);
     Cart cart={0}; Snes snes={0}; snes.cart=&cart; g_snes=&snes;
-    cart.type=SR_CART_MAPPING_HIROM; cart.romSize=SNESRECOMP_FAST_BUS_HIROM_SIZE;
+    cart.type=SR_CART_MAPPING_HIROM; cart.romSize=kTestRomSize;
     for(unsigned i=0;i<sizeof rom;++i) rom[i]=(uint8_t)(i*29u+(i>>7)+(i>>15));
     for(unsigned i=0;i<sizeof g_ram;++i) g_ram[i]=(uint8_t)(i*11u+(i>>9));
 #if SNESRECOMP_COMPACT_SHIPPING
@@ -222,10 +233,25 @@ int main(void) {
         g_rom=paged?NULL:rom;
         test_peek(&cart);
         test_rom_span(&cart);
+#ifndef SNESRECOMP_FAST_BUS_HIROM_SIZE
+        cart.type = SR_CART_MAPPING_LOROM;
+        /* An image boundary in the middle of a bank still wraps. */
+        cart.romSize = 0x8006u;
+        check(cpu_read16_bank_wrap(&cpu, 1, 0x8005) == (rom[0x8005] | ((uint16)rom[0] << 8)),
+              "pointer crossed the physical end of a ROM");
+        cart.romSize = kTestRomSize;
+#if SNESRECOMP_ROM_WORD_ACCESS
+        if (paged) {
+            const unsigned before = word_reads;
+            check(cpu_read16_bank_wrap(&cpu, 0x83, 0x801f) == (rom[0x1801f] | ((uint16)rom[0x18020] << 8))
+                  && word_reads == before + 1u, "LoROM pointer missed the word hook across a page");
+        }
+#endif
+#endif
         for(unsigned bank=0;bank<256;++bank) {
             for(unsigned address=0x8000;address<0xffff;++address) {
                 uint8_t b=(cpu_read8)(&cpu,bank,address);
-                uint16_t w=(cpu_read16)(&cpu,bank,address);
+                uint16_t w=b | ((uint16_t)(cpu_read8)(&cpu,bank,address+1u)<<8);
                 if(sr_bus_read8(&cpu,bank,address)!=b || sr_bus_read16(&cpu,bank,address)!=w ||
                    cpu_read16_bank_wrap(&cpu,bank,address)!=w) {
                     fprintf(stderr,"bus mismatch paged=%u bank=%02x addr=%04x\n",paged,bank,address); return 1;
@@ -256,6 +282,7 @@ int main(void) {
     (void)sr_test_cpp_bus_read16(&cpu, 0xc1, 0x8fff);
     check(observed_reads == 3, "specialized bus bypassed ROM shadow validation");
 #endif
+    cart.type=SR_CART_MAPPING_HIROM;
     Dsp1Ops ops={.read=chip_read,.write=chip_write};
     cart.chip=SR_CART_CHIP_DSP1;cart.dsp1=(Dsp1 *)(void *)&chip_access;cart.dsp1_ops=&ops;
     for(unsigned bank=0;bank<256;++bank) {
@@ -280,6 +307,11 @@ int main(void) {
     }
     /* Also test a chip that provides the optional word methods. They are
      * valid only for contiguous bytes on one port, without observers. */
+#if SNESRECOMP_FAST_BUS_DSP1_WORDS
+    check(sr_promoted_raster(&cpu, 0x7000, 0x6000, 2, 0x1ff8, 2) < 0, "no stream handler");
+    ops.raster = chip_raster;
+    check(sr_promoted_raster(&cpu, 0x7000, 0x6000, 2, 0x1ff8, 2) == 0xffff, "HiROM raster");
+#endif
     ops.read_word = chip_read_word;
     ops.write_word = chip_write_word;
     const uint16_t ports[] = {0x6000, 0x6111, 0x6ffe, 0x6fff, 0x7000, 0x7ffe, 0x7fff};
@@ -318,6 +350,26 @@ int main(void) {
 #endif
     check(!sr_bus_read_rom_span(0x20, 0x8000, buffer, 2) &&
           !sr_bus_peek_rom_span(0xbfc000, buffer, 2), "ROM spans declined on DSP ports");
+#if SNESRECOMP_FAST_BUS_DSP1_WORDS
+    check(sr_promoted_raster(&cpu, 0xa0c000, 0xa08000, 2, 0x1ff8, 2) == 0xffff, "LoROM raster");
+    const unsigned bad[][5] = {
+        {0x20c000,0x208000,2,0x1ff8,3}, {0x20c000,0x208000,3,0x1ff8,2},
+        {0x20c000,0x208000,2,0x1ff8,0}, {0x20c000,0x208000,2,0x2000,1},
+        {0x20ffff,0x208000,2,0x1ff8,2}, {0x20c000,0x20bfff,2,0x1ff8,2},
+        {0x208000,0x20c000,2,0x1ff8,2}, {0x20c000,0x218000,2,0x1ff8,2},
+        {0x10c000,0x108000,2,0x1ff8,2}, {0x20c000,0x20c000,2,0x1ff8,2}
+    };
+    for (unsigned i = 0; i < sizeof bad / sizeof *bad; ++i) {
+        const unsigned *v = bad[i];
+        check(sr_promoted_raster(&cpu,v[0],v[1],v[2],v[3],v[4]) < 0, "invalid stream accepted");
+    }
+    g_sr_runner_event_mask = SR_EVENT_MASK_REGISTER_ACCESS;
+    check(sr_promoted_raster(&cpu, 0x20c000, 0x208000, 2, 0x1ff8, 2) < 0, "register observer");
+    g_sr_runner_event_mask = SR_EVENT_MASK_MEMORY_WRITE;
+    check(sr_promoted_raster(&cpu, 0x20c000, 0x208000, 2, 0x1ff8, 2) < 0, "WRAM observer");
+    g_sr_runner_event_mask = 0;
+    check(streams == 2, "declined stream touched DSP");
+#endif
     const uint16_t lo_ports[] = {0x8000, 0x8fff, 0x9000, 0xbffe, 0xbfff, 0xc000, 0xfffe, 0xffff};
     for (unsigned i = 0; i < sizeof lo_ports / sizeof lo_ports[0]; ++i) {
         const uint16_t a = lo_ports[i];
@@ -330,6 +382,13 @@ int main(void) {
         check((cpu_read16)(&cpu, 0x20, a) == (low | (high << 8)) &&
               chip_words == pair && chip_access == accesses,
               "LoROM DSP word must preserve status and bank transitions");
+#ifndef SNESRECOMP_FAST_BUS_HIROM_SIZE
+        chip_words = chip_access = 0;
+        const uint16_t pointer_high = a == 0xffff ? cpu.ram[0] : high;
+        check(cpu_read16_bank_wrap(&cpu, 0x20, a) == (low | (pointer_high << 8)) &&
+              chip_words == pair && chip_access == accesses,
+              "LoROM pointer lost a DSP access or crossed a bank");
+#endif
         chip_words = chip_access = 0;
         (cpu_write16)(&cpu, 0xbf, a, 0x8526);
         check(chip_words == pair && chip_access == accesses &&
@@ -340,6 +399,6 @@ int main(void) {
 #if SNESRECOMP_ROM_PAGING
     check(page_number == UINT32_MAX, "DSP read fell through to paged ROM");
 #endif
-    printf("Known-HiROM bus and DSP byte-order equivalence: paging=%d\n",SNESRECOMP_ROM_PAGING);
+    printf("Cartridge bus and DSP byte-order equivalence: paging=%d\n",SNESRECOMP_ROM_PAGING);
     return failures?1:0;
 }

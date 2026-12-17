@@ -101,6 +101,9 @@ uint32 sr_promoted_write16(CpuState *cpu, uint32 address, uint32 value) {
 }
 
 uint32 sr_promoted_hosts(uint32 address, unsigned width) {
+    /* Pointers are at most three bytes. Even one starting at $ffff
+     * reaches only $0001 across the bank boundary, below any register. */
+    if (width <= 3u && (!SR_REGISTER_SPACE(address) || (address & 0xffffu) < 0x1ffeu)) return 0u;
     for (unsigned i = 0; i < width; i++) {
         const uint32 at = address + i, reg = at & 0xffffu;
         if (SR_REGISTER_SPACE(at) && (sr_host_read(reg) || sr_host_write(reg) || reg == SR_HOST_MDMAEN)) return 1u;

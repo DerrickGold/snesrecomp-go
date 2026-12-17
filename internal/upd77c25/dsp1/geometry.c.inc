@@ -263,6 +263,35 @@ static void sr_dsp1_raster(SrDsp1Chip *s, unsigned clocks) {
     }
 }
 
+/* Four complete, sequential data reads at the verified matrix wait.
+ * The fourth host read always leaves DR equal to B, selecting the next
+ * raster row. A single-word stream ($398) has a different protocol.
+ * Byte stores preserve guest byte order and the order of aliased writes. */
+static int sr_dsp1_raster_stream(SrDsp1Chip *s, uint8_t *ab, uint8_t *cd, unsigned rows) {
+    if (!rows || s->stalled || s->pc != 0x386 || s->sr != SR_UPD77C25_SR_RQM ||
+        (s->ram[0x46] & 15) != 0 || s->dp != 0x2e || s->acc_a != 0)
+        return -1;
+    uint16_t last;
+    do {
+        const uint16_t c = (uint16_t)(s->product >> 16);
+        sr_dsp1_product(s, s->ram[0x6e], s->ram[0x2e]);
+        last = (uint16_t)(s->product >> 16);
+        ab[0] = (uint8_t)s->dr; ab[1] = (uint8_t)(s->dr >> 8);
+        ab[2] = (uint8_t)s->acc_b; ab[3] = (uint8_t)(s->acc_b >> 8);
+        cd[0] = (uint8_t)c; cd[1] = (uint8_t)(c >> 8);
+        cd[2] = (uint8_t)last; cd[3] = (uint8_t)(last >> 8);
+        ab += 4;
+        cd += 4;
+        /* $386 -> $389 -> $38c -> $38e, then the ordinary math including
+         * the extra prefetched row, even on the final iteration. */
+        s->sr = 0;
+        s->acc_b = 0;
+        s->flag_a = s->flag_b = SR_UPD77C25_FLAG_Z;
+        sr_dsp1_raster(s, 3 + 3 + 2 + 3);
+    } while (--rows);
+    return last;
+}
+
 /* Map a screen point back onto the ground plane, sharing the camera's
  * cached coefficients and distance representation. */
 static void sr_dsp1_target(SrDsp1Chip *s) {

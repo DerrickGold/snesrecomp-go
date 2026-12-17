@@ -80,8 +80,14 @@ static void check_address(uint32 address) {
         s_accesses += 2;
     }
     /* This one knows no direction and no value. */
-    const bool any = sr_promoted_hosts(address, 1u) != 0, known = !(bank & 0x40u) && (sr_host_read(at) || sr_host_write(at) || at == SR_HOST_MDMAEN);
-    if (any != known) fail("the bare question is answered wrongly", address, any);
+    bool known = false;
+    for (unsigned width = 1; width <= 4; ++width) {
+        const uint32 last = address + width - 1u;
+        const uint16 reg = (uint16)last;
+        known |= !(last & 0x400000u) && (sr_host_read(reg) || sr_host_write(reg) || reg == SR_HOST_MDMAEN);
+        if ((sr_promoted_hosts(address, width) != 0) != known)
+            fail("wrong callback guard for a span", address, width);
+    }
 }
 
 static uint32 s_random = 0x2026u;

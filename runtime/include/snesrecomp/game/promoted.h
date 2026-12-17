@@ -267,6 +267,10 @@ static inline bool sr_host_write(uint32 reg) { return reg == SR_HOST_INIDISP || 
 #define SR_PROMOTED_HOST 0x80000000u
 uint32 sr_promoted_read8(CpuState *cpu, uint32 address);
 uint32 sr_promoted_read16(CpuState *cpu, uint32 address);
+#if SNESRECOMP_FAST_BUS_DSP1_WORDS
+int sr_promoted_raster(CpuState *cpu, uint32 status, uint32 data,
+                       uint32 ab, uint32 cd, uint32 rows);
+#endif
 uint32 sr_promoted_write8(CpuState *cpu, uint32 address, uint32 value);
 uint32 sr_promoted_write16(CpuState *cpu, uint32 address, uint32 value);
 uint32 sr_promoted_move(CpuState *cpu, uint32 banks, uint32 x, uint32 y,

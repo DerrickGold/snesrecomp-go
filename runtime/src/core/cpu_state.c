@@ -173,6 +173,23 @@ static inline Cart *chip_word(uint8 bank, uint16 address) {
     /* The last byte of each port can cross into status, ROM or another bank. */
     return cart->dsp1 && ((address + 1u) & (cart_dsp1_select(cart) - 1u)) ? cart : NULL;
 }
+
+/* Decode both complete ports before touching the device or the guest.
+ * The emitter proves the stores use the same DB as both reads. */
+int sr_promoted_raster(CpuState *cpu, uint32 status, uint32 data,
+                       uint32 ab, uint32 cd, uint32 rows) {
+    if ((g_sr_runner_event_mask & ~SR_EVENT_MASK_ERROR) || !rows ||
+        ((status ^ data) >> 16) || (status & 0x400000u) ||
+        ((ab | cd) & 1u) || ab >= 0x2000u || cd >= 0x2000u ||
+        rows > (0x2000u - (ab > cd ? ab : cd)) / 4u)
+        return -1;
+    Cart *cart = chip_word((uint8)(status >> 16), (uint16)status);
+    if (!cart || chip_word((uint8)(data >> 16), (uint16)data) != cart ||
+        !cart->dsp1_ops || !cart->dsp1_ops->raster ||
+        !(status & cart_dsp1_select(cart)) || (data & cart_dsp1_select(cart)))
+        return -1;
+    return cart->dsp1_ops->raster(cart->dsp1, cpu->ram + ab, cpu->ram + cd, rows);
+}
 #endif
 
 /* An upper half-bank holds ROM unless WRAM or a small LoROM DSP-1
@@ -381,9 +398,10 @@ uint16 cpu_read16(CpuState *cpu, uint8 bank, uint16 address) {
         return ReadRegWord(address);
     }
     if (address != 0xffffu) {
-        /* Both bytes in the same ROM half; a 64 KiB or larger image keeps them adjacent. */
+        /* A bank-local word can still wrap at the physical end of an
+         * irregular image. Re-decode each byte there. */
         const int32 rom = rom_half_offset(bank, address);
-        if (rom >= 0 && ((uint32)rom & 0xffffu) != 0xffffu) {
+        if (rom >= 0 && (uint32)rom + 1u < g_snes->cart->romSize) {
 #if SNESRECOMP_ROM_PAGING
             if (!g_rom) {
 #if SNESRECOMP_ROM_WORD_ACCESS

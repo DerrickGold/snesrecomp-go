@@ -478,6 +478,7 @@ func (w *writer) block(i int) {
 		w.line("cpu->S = (uint16)(sp - ram - %d);", f.depth)
 		w.position(i)
 	}
+	w.raster(i)
 	// Each instruction has a scope for its temporaries, if it needs any code.
 	var current *Instr
 	open, code := 0, 0

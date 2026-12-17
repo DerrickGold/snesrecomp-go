@@ -251,7 +251,7 @@ those settings change. Defaults live in
 | `SNESRECOMP_FAST_BUS` | `0` general bus, `1` specialized bank-zero calls, `2` inline eligible low RAM reads and shipping stores. Measure the instruction footprint. |
 | `SNESRECOMP_SHARED_BUS` | `0`. At bus level 2 in a shipping build, outline mapped access and observer paths. Split executors with separate secondary calls can also share repeated primary memory operations. Check the linked size and timing together. |
 | `SNESRECOMP_FAST_BUS_HIROM_SIZE` | Unset. Supply a verified power-of-two image size in bytes for direct upper-half HiROM mapping at bus level 2. |
-| `SNESRECOMP_FAST_BUS_DSP1_WORDS` | Defaults on with a known HiROM size, off otherwise. Coalesce eligible DSP-1 register transfers. |
+| `SNESRECOMP_FAST_BUS_DSP1_WORDS` | Defaults on with a known HiROM size, off otherwise. Coalesce eligible DSP-1 register transfers. With promoted bodies and verified command HLE, also [batch four-word raster streams](IR_BEFORE_PACKING.md#whole-command-dsp-1-math). |
 | `SNESRECOMP_FAST_WRAM_CALLS` | `0`. Combine supported dispatch calls for unobserved low-WRAM frames in shipping builds. |
 | `SNESRECOMP_PROMOTED` | `1`. Include the runtime of [promoted code](PROMOTED_CODE.md). Set `0` for `call_boundary.c` in a port that generates none. |
 | `SNESRECOMP_PROMOTED_PORTABLE` | `0`. Use C that does not depend on the byte order in promoted code even where the host's order is known to match. For tests. |
@@ -260,7 +260,7 @@ those settings change. Defaults live in
 | `SNESRECOMP_ROM_PAGING`, `SNESRECOMP_ROM_WORD_ACCESS`, `SNESRECOMP_ROM_SHADOW` | Platform-specific ROM access. Word reads default off and need the platform read16 hook. Shadow checks retain observed access. |
 | `SNESRECOMP_HDMA_WORD_WRITES` | `1`. Combine unobserved paired register writes. Zero retains byte writes. |
 | `SNESRECOMP_HDMA_REPEAT_FAST` | `0`. Reuse an active descriptor for eligible repeated WRAM transfers. |
-| `SNESRECOMP_HDMA_MATRIX_SPANS`, `SNESRECOMP_HDMA_MATRIX_PLAN` | Both off. Allow a compatible read-only scanline sink to consume matrix runs under the runtime's safety checks. |
+| `SNESRECOMP_HDMA_MATRIX_SPANS`, `SNESRECOMP_HDMA_MATRIX_PLAN` | Both off. Allow a synchronous scanline sink to consume matrix runs. Modes 3/7 support paired, interleaved WRAM streams in spans of up to 32 rows. |
 | `SNESRECOMP_BATCH_APU_POLLS` | `1`. Set to zero for individually timed polling. Check the audio backend before changing this. |
 | `SNESRECOMP_COALESCE_EXTERNAL_APU` | `0`. With platform hooks, an external backend that queues advances may accept up to 32,768 cycles per frame-end call. A port-write callback or active port-apply tracing keeps the 256-cycle limit. This does not batch port accesses. |
 | `SNESRECOMP_LOCAL_DSP` | `1`. Disable local audio DSP clocking only if a host implements it. |

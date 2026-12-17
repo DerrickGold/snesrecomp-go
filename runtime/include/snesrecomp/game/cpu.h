@@ -408,9 +408,11 @@ uint16 sr_bus_read16_fallback(CpuState *cpu, uint8 bank, uint16 address);
  * explicit for bank-zero pointers that overlap side-effecting registers. */
 SNESRECOMP_HOT_DISPATCH(cpu_read16_bank_wrap)
 static inline uint16 cpu_read16_bank_wrap(CpuState *cpu, uint8 bank, uint16 address) {
-#if SNESRECOMP_FAST_BUS > 1 && SNESRECOMP_ROM_PAGING && defined(SNESRECOMP_FAST_BUS_HIROM_SIZE) && !SNESRECOMP_ROM_SHADOW
+#if SNESRECOMP_FAST_BUS > 1 && SNESRECOMP_ROM_PAGING && !SNESRECOMP_ROM_SHADOW
     if (address < 0x1fffu && !(bank & 0x40u))
         return (uint16)(cpu->ram[address] | (cpu->ram[address + 1u] << 8));
+    /* A table in the upper half needs only one mapper/pager lookup. The
+     * dynamic mapper still gives a cartridge device priority over ROM. */
     if (address >= 0x8000u && address != 0xffffu && (uint8)(bank - 0x7eu) > 1u)
         return sr_bus_read16_fallback(cpu, bank, address);
 #endif

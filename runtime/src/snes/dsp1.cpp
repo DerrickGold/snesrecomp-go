@@ -10,6 +10,7 @@ extern "C" {
 #include "saveload.h"  // a C header with no linkage guards of its own
 }
 
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <new>
@@ -308,7 +309,7 @@ Dsp1* dsp1_create(const uint8_t* firmware, size_t firmware_byte_size,
 
 Dsp1* dsp1_create_translated(const SrDsp1Program* program, const uint8_t* check_firmware,
                              size_t firmware_byte_size, SrDsp1FirmwareLayout layout) {
-  if (program == nullptr || program->struct_size < sizeof(SrDsp1Program) ||
+  if (program == nullptr || program->struct_size < offsetof(SrDsp1Program, raster) ||
       program->run == nullptr)
     return nullptr;
   Dsp1* dsp = check_firmware != nullptr
@@ -446,6 +447,13 @@ static inline bool canTransferWord(const Dsp1* dsp) {
          (dsp->state.sr & protocol) == SR_UPD77C25_SR_RQM;
 }
 
+static int dsp1Raster(Dsp1* dsp, uint8_t* ab, uint8_t* cd, unsigned rows) {
+  if (!canTransferWord(dsp) || dsp->diverged || !dsp->native ||
+      dsp->native->struct_size < sizeof(SrDsp1Program) || !dsp->native->raster)
+    return -1;
+  return dsp->native->raster(&dsp->state, ab, cd, rows);
+}
+
 static uint16_t dsp1ReadWord(Dsp1* dsp, bool status) {
   if (!canTransferWord(dsp)) {
     const uint16_t low = dsp1_read(dsp, status);
@@ -480,9 +488,9 @@ static void dsp1WriteWord(Dsp1* dsp, bool status, uint16_t value) {
 const Dsp1Ops g_dsp1_ops = {
     dsp1_free, dsp1_reset, dsp1_read, dsp1_write, dsp1_saveload,
 #if SNESRECOMP_FAST_BUS_DSP1_WORDS
-    dsp1ReadWord, dsp1WriteWord
+    dsp1ReadWord, dsp1WriteWord, dsp1Raster
 #else
-    nullptr, nullptr
+    nullptr, nullptr, nullptr
 #endif
 };
 
