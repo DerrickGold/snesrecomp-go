@@ -1,4 +1,4 @@
-# 3132 forms, 37 operation types, 127 functions with explicit IR type checks
+# 3132 forms, 37 operation types, 130 functions with explicit IR type checks
 # See docs/IR_OPERATION_AUDIT.md for the probes, operands and limitations.
 # All (+), some (~), or no (-) sampled instruction forms containing the operation.
 Operation                 Forms  EPHTDWCLSQABFXMNGR
@@ -420,8 +420,11 @@ emitter/flow.go lowerFlow = Break Call CondBranch Goto IndirectGoto Return Stop
 emitter/function.go EmitFunction = Break Call CondBranch Goto IndirectGoto PushReg Return Stop
 emitter/native_region.go regionTemplate = Alu BitTest ConstI IncReg Read ReadReg SetFlag SetNZ Shift ShiftRun Transfer Write WriteReg
 emitter/packed_flow.go exactTransferLines = CondBranch
+emitter/promoted.go classifyTransfer = Call CondBranch Goto IndirectGoto Return
+emitter/promoted.go promotedUnit = Call
 emitter/region_inventory.go inventoryRegions = BlockMove
 emitter/register_program.go nextRegisterProgram = ConstI Read ReadReg
+emitter/state.go localHookState = IndirectGoto
 emitter/video.go nextPPUWrites = Read
 emitter/wram_region.go planCheckedRegions = CondBranch
 ir/block_entries.go entryTransparent = ExchangeAccumulatorBytes Nop Read RepFlags SepFlags Write

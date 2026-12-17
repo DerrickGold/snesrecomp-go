@@ -32,18 +32,25 @@ func (known CompactDefinitions) ShareBranchRegions(units map[string]string, resu
 	sort.Strings(files)
 	index := make(map[string][]branchRegionSite)
 	var order []string
-	for _, file := range files {
+	type match struct {
+		body string
+		site branchRegionSite
+	}
+	for _, found := range perFile(files, func(file string) (found []match) {
 		for _, owner := range intersectionOwners(file, units[file], graphs) {
 			for _, label := range sortedIntersectionLabels(owner.blocks) {
-				body, site, ok := matchBranchRegion(file, owner.blocks[label])
-				if !ok {
-					continue
+				if body, site, ok := matchBranchRegion(file, owner.blocks[label]); ok {
+					found = append(found, match{body, site})
 				}
-				if len(index[body]) == 0 {
-					order = append(order, body)
-				}
-				index[body] = append(index[body], site)
 			}
+		}
+		return found
+	}) {
+		for _, m := range found {
+			if len(index[m.body]) == 0 {
+				order = append(order, m.body)
+			}
+			index[m.body] = append(index[m.body], m.site)
 		}
 	}
 	var header, support strings.Builder

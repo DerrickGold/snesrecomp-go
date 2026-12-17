@@ -1214,6 +1214,11 @@ int sr_script_hle(CpuState *cpu, uint32 target, uint32 jsr, uint16 entry_s,
     return sr_script_hle_next(cpu, target, jsr, entry_s, ready, body, NULL, NULL);
 }
 
+/* A test can ask to hear of every dispatch that the limit below ends. */
+#ifdef SNESRECOMP_DISPATCH_LIMIT_HOOK
+void SNESRECOMP_DISPATCH_LIMIT_HOOK(void);
+#endif
+
 /* Only a deep chain can contain this many calls to the same guest PC. */
 static NOINLINE bool dispatch_recursion_limit(uint32 pc24) {
     unsigned matches = 0;
@@ -1232,6 +1237,9 @@ static inline RecompReturn dispatch_enter(CpuState *cpu, uint32 pc24,
                                           uint32 source_pc24) {
     const unsigned depth = g_dispatch_depth_count;
     if (depth >= kDispatchRepeatLimit && dispatch_recursion_limit(pc24)) {
+#ifdef SNESRECOMP_DISPATCH_LIMIT_HOOK
+        SNESRECOMP_DISPATCH_LIMIT_HOOK();
+#endif
         if (sr_runner_event_enabled(SR_EVENT_MASK_ERROR)) {
             sr_runner_emit_error(
                 g_snes, SR_RUNNER_ERROR_DISPATCH_RECURSION_LIMIT,

@@ -5,6 +5,7 @@ package optimization
 import (
 	"flag"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -13,6 +14,31 @@ type Request struct {
 	Profile   string
 	Overrides []string
 	Manifest  string
+}
+
+// PromotionFlags contains the reporting and selection inputs shared by both
+// drivers. The pass switches themselves are resolved through Request.
+type PromotionFlags struct {
+	HostSources                                []string
+	PromoteBudget                              *int
+	PromoteList, ProgramReport, PromotedReport string
+}
+
+func RegisterPromotion(flags *flag.FlagSet) *PromotionFlags {
+	opts := &PromotionFlags{}
+	flags.Func("host-source", "C file or folder of the port. -fdrop-unreached keeps every variant it names (repeatable)", func(path string) error {
+		opts.HostSources = append(opts.HostSources, path)
+		return nil
+	})
+	flags.Func("promote-budget", "most guest instructions that get a fast body from -fpromote-state. The routines that run most by a static estimate go first", func(text string) error {
+		n, err := strconv.Atoi(text)
+		opts.PromoteBudget = &n
+		return err
+	})
+	flags.StringVar(&opts.PromoteList, "promote-list", "", "file that names routines for -fpromote-state, one on a line: \"+ PC\" always gets a fast body, \"- PC\" never, with MxXx behind it for one variant")
+	flags.StringVar(&opts.ProgramReport, "program-report", "", "write what a platform can use to arrange the code and data of the game to JSON, see docs/PROGRAM_REPORT.md")
+	flags.StringVar(&opts.PromotedReport, "promoted-report", "", "write what -fpromote-state covers of every routine, and what stops it, to JSON")
+	return opts
 }
 
 // Register binds the same regeneration switches in both drivers. Use Parse

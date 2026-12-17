@@ -94,9 +94,12 @@ func ShareIntersectionsWithOptions(units map[string]string, results []*FunctionR
 
 	index := make(map[intersectionKey]*intersectionNode)
 	var nodes []*intersectionNode
-	for _, file := range files {
-		source := units[file]
-		for _, owner := range intersectionOwners(file, source, owners) {
+	type candidate struct {
+		key   intersectionKey
+		block *intersectionBlock
+	}
+	for _, found := range perFile(files, func(file string) (found []candidate) {
+		for _, owner := range intersectionOwners(file, units[file], owners) {
 			owner.entryHeads = entries[owner.name]
 			owner.decisions = decisions[owners[owner.name]]
 			owner.selections = plans[owners[owner.name]]
@@ -105,21 +108,24 @@ func ShareIntersectionsWithOptions(units map[string]string, results []*FunctionR
 				if !compactRegionBlockSafe(block.body) {
 					continue
 				}
-				edges := fmt.Sprint(block.guests)
-				key := intersectionKey{
+				found = append(found, candidate{intersectionKey{
 					decode: block.key,
 					code:   canonicalCompactRegionBlock(block.body, strconv.Quote(owner.name), nil),
-					edges:  edges,
-				}
-				node := index[key]
-				if node == nil {
-					node = &intersectionNode{label: label}
-					index[key] = node
-					nodes = append(nodes, node)
-				}
-				node.sites = append(node.sites, block)
-				block.group = node
+					edges:  fmt.Sprint(block.guests),
+				}, block})
 			}
+		}
+		return found
+	}) {
+		for _, c := range found {
+			node := index[c.key]
+			if node == nil {
+				node = &intersectionNode{label: c.block.label}
+				index[c.key] = node
+				nodes = append(nodes, node)
+			}
+			node.sites = append(node.sites, c.block)
+			c.block.group = node
 		}
 	}
 

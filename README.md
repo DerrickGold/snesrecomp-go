@@ -187,7 +187,7 @@ when using the hermetic build.
 | --- | --- |
 | `-O0` | Reference output. Adds no passes. Explicit flags and project settings still apply. |
 | `-O1` | Prove direct-call M/X widths locally, outline function entry bookkeeping, share matching return blocks and eliminate overwritten N/Z writes. |
-| `-O2` | Level 1 plus graph state elimination, guarded memory and lookup loops, exit and address optimizations, region sharing and a cost check on duplicate paths in compact shipping builds. Shares exceptional returns when direct routes are active. |
+| `-O2` | Level 1 plus guarded register and flag promotion for full native and compact builds. Also enables graph state elimination, guarded memory and lookup loops, exit and address optimizations, region sharing and a cost check on duplicate paths in compact shipping builds. Shares exceptional returns when direct routes are active. |
 | `-O3` | Level 2 plus higher-level loop recognition, nested lookup and scatter, and guarded fills. Additional helpers can increase code size. Command dispatch remains a separate experiment. |
 | `-Os` | Select the existing `--compact-code` policy. Includes level 1 passes and shares helpers, paired tails, IR routines, intersections and resolved dispatch. |
 | `-Oz` | Size-first alternative to `-Os`. Pack eligible runs even without a native exception list. Shipping also enables narrower operands, handler families, literal sharing and packed flow. Measure final size and speed on the target. |
@@ -196,8 +196,8 @@ Choose one level. The last `-O` option wins. To combine speed passes with
 compact code, use `-O2 --compact-code` or `-O3 --compact-code`.
 Numeric levels leave the output representation and runtime contract alone.
 Use `--compact-code --profile=shipping` to opt into whole-region passes.
-Ordinary diagnostic builds at levels 2 and 3 retain the level 1 passes and
-report which additional passes were skipped. All compact generation requires
+Ordinary diagnostic builds at levels 2 and 3 include promotion and report
+which compact-only passes were skipped. All compact generation requires
 a full rebuild. Compact already includes the level 1 passes, so
 `-O0 --compact-code`, `-O1 --compact-code` and `-Os` share a policy.
 For a plain reference build, omit compact mode and use a clean output folder.
@@ -222,6 +222,28 @@ Use `-fNAME` and `-fno-NAME` for individual overrides, also spelled
 `--f=NAME` and `--f=no-NAME`. The last setting for a name wins.
 A disabled prerequisite blocks dependent passes. An explicit positive
 override with unsatisfied prerequisites produces an error.
+
+**Whole-program promotion** runs at `-O2` and `-O3`. Eligible routines get a
+second C body that keeps registers and flags in locals. Guesses about guest
+state are guarded, with a return to ordinary code on a miss. Use
+`-fno-promote-state` for a comparison or a single-bank rebuild. Other levels
+can request `-fpromote-state` explicitly. The pass works with packed and
+native output and requires full regeneration.
+
+**Width pruning** remains an explicit port choice at every level. Add
+`-fdrop-unreached` only after checking indirect entry points and listing host
+sources with `--host-source`. A missing variant has no ordinary fallback.
+See [promoted code](docs/PROMOTED_CODE.md) for validation and size limits.
+
+```sh
+snesbuild regen -O2 --program-report build/program.json
+snesbuild regen -O2 --compact-code -fdrop-unreached --host-source src/port \
+  --promoted-report build/promoted.json --program-report build/program.json
+```
+
+The [program report](docs/PROGRAM_REPORT.md) contains static estimates for
+platform tools such as [snesds fit](https://github.com/DerrickGold/snesrecomp-nds).
+The platform chooses memory placement. Generating the report requires no replay.
 
 Run `snesbuild regen -h` or `v2regen regen -h` for the current pass names.
 Both accept the same `-f` options. Older scripts can keep using the
@@ -322,7 +344,9 @@ especially when a callback normally fixes device synchronization.
 ### Low-level generation and reports
 
 These flags are available in `v2regen regen`. The project driver also accepts
-`--optimization-report` on `snesbuild regen` and `snesbuild all`.
+`--optimization-report`, `--program-report`, `--promoted-report`, `--host-source`,
+`--promote-budget` and `--promote-list` on `snesbuild regen` and `snesbuild all`.
+The project driver resolves these paths relative to `--root`.
 
 | Flags | Use |
 | --- | --- |
@@ -330,6 +354,10 @@ These flags are available in `v2regen regen`. The project driver also accepts
 | `--bank-chunk-threshold-kib N`, `--bank-chunk-pc-span N` | Set the size threshold and stable PC span for bank splitting. Defaults are 4096 KiB and 2048 address units. |
 | `--loop-region-report FILE` | Write the [cross-function loop graph](docs/ANALYSIS_USAGE.md#cross-function-loops) as JSON for a full regeneration. Works with native and packed bodies. |
 | `--optimization-report FILE` | Record compact sites, guard decisions, effective hook contexts and advisory [locality hints](docs/BUILD_FLAGS.md#guest-pass-overrides-and-evidence) in JSON. Requires full compact regeneration with either profile. |
+| `--program-report FILE` | Describe the game for platform tooling: what runs when and how often, calls, helpers, memory. See [the program report](docs/PROGRAM_REPORT.md). |
+| `--promote-budget N`, `--promote-list FILE` | Limit or name the routines that get a fast body. See [promoted code](docs/PROMOTED_CODE.md#choose-the-routines). |
+| `--promoted-report FILE` | Write what became of every routine under [`-fpromote-state`](docs/PROMOTED_CODE.md), and why a block stays ordinary, in JSON. |
+| `--host-source PATH` | Name a C file or folder of the port. `-fdrop-unreached` keeps every width variant that it calls. Repeat as needed. |
 | `--region-report FILE` | Write JSON describing lowered regions and known paths. |
 | `--region-root GROUP=BB:AAAA`, `--region-selector BB:AAAA`, `--region-dispatch GROUP=SITE,TARGET` | Assign a root, derive groups from a selector, or supply a group-specific dispatch assumption. Repeat as needed with the report. |
 | `--rom-read-hints FILE`, `--rom-read-hints-only` | Report indexed reads that may identify reusable ROM data. The second flag stops before C emission. |

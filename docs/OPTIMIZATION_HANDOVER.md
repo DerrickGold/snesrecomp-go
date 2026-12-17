@@ -116,7 +116,15 @@ from display cadence. Distinguish a measured zero from a missing counter.
 
 ## 3. Choose an execution strategy
 
-Begin with compact native sharing. This retains the normal dispatch
+Try [promoted code](PROMOTED_CODE.md) first, on any target. It needs no
+pattern for a game. Guest `-O2` and `-O3` include it. Run its check and compare
+against the same level with `-fno-promote-state`. Keep placement policy fixed
+and measure any layout change separately. Optional `-fdrop-unreached` can
+reduce size and depends on a complete trace. The report names the code that hardly ever
+runs, which a target short of memory can page. Use the rest of this section for
+what is still too large.
+
+Continue with compact native sharing. This retains the normal dispatch
 interfaces and shares repeated expansions. Compare its linked size and
 execution cost before enabling instruction packing. The shipping profile
 also changes the observation contract. Make that a separate decision.
@@ -163,3 +171,37 @@ Report median and tail frame times, linked size and peak RAM. Keep loading
 and gameplay windows separate. Record the emulator mode, cache model, clock,
 storage and whether the run used tracing or watchdogs. Confirm promising
 results on the intended hardware before generalizing across targets.
+
+## The speed of the recompiler itself
+
+Output has to stay byte-identical, with any `--jobs`. Times are from a busy Mac
+with 8 cores, so CPU seconds count for more than wall time.
+
+| | Power Rangers, 8,400 variants | Donkey Kong Country 3, 27,598 variants |
+| --- | ---: | ---: |
+| Before | 103 s, 107 CPU s | 996 s, 868 CPU s |
+| Now | 51 s, 80 CPU s | 575 s, 674 CPU s |
+
+- Bank queries of the value analysis keep every decoded routine, and their
+  answers, from one discovery round to the next (`ColdValueCache`).
+- Analyses that only read the program run side by side (`sideBySide`).
+- The sharing passes scan all files in parallel and merge in file order
+  (`perFile`).
+- The safety check and the canonical form of a C block are single scans instead
+  of eight regular expressions. Tests keep the expressions as the reference.
+- Sibling widths are only decoded for the pruning pass, which alone asks.
+
+What is left, largest first:
+
+1. **The same routines are decoded again and again.** `decoder.DecodeFunction` is
+   22% of all samples in Donkey Kong: in every discovery round, for exit widths,
+   and for each of up to three emissions. A result could be kept as long as the
+   call routes it looked up still say the same.
+2. **Allocation.** Clearing memory and `madvise` are 21%. `GOGC=400` saved 10% of
+   the CPU time for Power Rangers. Check the peak memory before making it a
+   default.
+3. **Regular expressions** are still 10%, spread over many small places.
+4. **`rom.Image.Offset` reads the header for every address**, 2%.
+5. **Mario Kart's DS build calls the generator four times** (`tools/build_nds.py`
+   and `tools/build_scene_nds.py` in that project). Two of the runs might share
+   their decode.

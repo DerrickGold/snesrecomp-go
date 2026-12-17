@@ -10,7 +10,9 @@ import (
 
 // compactBreakRuns folds consecutive guest BRK fall-throughs. The typed CFG
 // and emitted edges must agree. Each run keeps its entry label and original exit.
-func compactBreakRuns(flow ir.RoutineFlow, order []decoder.DecodeKey, lines map[decoder.DecodeKey][]string) []decoder.DecodeKey {
+// A block cut off from the one before it reports that one's position, so cut
+// keeps it out of the loop.
+func compactBreakRuns(flow ir.RoutineFlow, order []decoder.DecodeKey, lines map[decoder.DecodeKey][]string, cut func(decoder.DecodeKey) bool) []decoder.DecodeKey {
 	const effect = "if (g_cpu_brk_hook) g_cpu_brk_hook(cpu);  /* BRK: software interrupt -> vector, RTI to PC+2 */"
 	if len(flow.Blocks) != len(order) {
 		return order
@@ -24,6 +26,9 @@ func compactBreakRuns(flow ir.RoutineFlow, order []decoder.DecodeKey, lines map[
 		}
 		names[name] = true
 		for _, line := range lines[key] {
+			if !strings.Contains(line, "goto ") {
+				continue
+			}
 			for _, token := range intersectionGoto.FindAllString(line, -1) {
 				if strings.HasPrefix(token, "goto ") {
 					predecessors[strings.TrimSuffix(token[5:], ";")]++
@@ -35,7 +40,7 @@ func compactBreakRuns(flow ir.RoutineFlow, order []decoder.DecodeKey, lines map[
 		block, key, next := flow.Blocks[index], order[index], order[index+1]
 		expectedNext := key
 		expectedNext.PC += 2
-		if expectedNext != next || key.PC>>16 != next.PC>>16 || len(block.Instructions) != 1 || len(block.Instructions[0]) != 1 ||
+		if cut(key) || expectedNext != next || key.PC>>16 != next.PC>>16 || len(block.Instructions) != 1 || len(block.Instructions[0]) != 1 ||
 			len(block.Exit.Edges) != 1 || block.Exit.Edges[0].Target != index+1 {
 			return false
 		}

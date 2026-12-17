@@ -39,6 +39,16 @@ func resolvedDispatchTrace(indent string, instruction *cpu65816.Instruction, tar
 	}
 }
 
+// dispatchBank is PB for a table target. Words select a routine in the bank
+// the program runs in, which can be the mirror of the one that owns its code.
+func dispatchBank(instruction *cpu65816.Instruction, address uint32) string {
+	bank := byte(address >> 16)
+	if instruction.DispatchKind == "long" || bank&0x7f >= 0x40 {
+		return fmt.Sprintf("0x%02x", bank)
+	}
+	return fmt.Sprintf("cpu_near_bank(cpu, 0x%02x)", bank)
+}
+
 func pbCallEnvelope(targetBank byte, callee string) []string {
 	return []string{
 		"uint8 _saved_pb = cpu->PB;",
@@ -176,7 +186,7 @@ func emitDispatchWithPlan(context *codegen.Context, instruction *cpu65816.Instru
 		demandAllVariants(context, address)
 		lines = append(lines, fmt.Sprintf("    case 0x%04x: {  /* -> %s */", caseValue, baseName))
 		lines = append(lines, resolvedDispatchTrace("      ", instruction, address)...)
-		lines = append(lines, "      uint8 _saved_pb = cpu->PB;", fmt.Sprintf("      cpu_trace_pb_change(cpu, 0, _saved_pb, 0x%02x, CPU_TR_JSL);", byte(address>>16)), fmt.Sprintf("      cpu->PB = 0x%02x;", byte(address>>16)), "      RecompReturn _r;", "      switch (((cpu->m_flag & 1) << 1) | (cpu->x_flag & 1)) {")
+		lines = append(lines, "      uint8 _saved_pb = cpu->PB;", fmt.Sprintf("      cpu_trace_pb_change(cpu, 0, _saved_pb, 0x%02x, CPU_TR_JSL);", byte(address>>16)), fmt.Sprintf("      cpu->PB = %s;", dispatchBank(instruction, address)), "      RecompReturn _r;", "      switch (((cpu->m_flag & 1) << 1) | (cpu->x_flag & 1)) {")
 		preCall := ""
 		if !isJSRLike {
 			preCall = "cpu_tailcall_inherit_return_context(_entry_s, _hrv); "
@@ -377,12 +387,35 @@ func emitIndexedIndirectDispatch(context *codegen.Context, instruction *cpu65816
 	return append(lines, "}")
 }
 
-func emitSharedIndexedDispatch(context *codegen.Context, instruction *cpu65816.Instruction, local map[decoder.DecodeKey]struct{}, m, x uint8) []string {
-	if !context.ShareResolvedDispatch || context.Compact == nil || instruction.DispatchTerminal || instruction.DispatchOpen ||
-		(instruction.Mode == cpu65816.INDIR && len(instruction.DispatchTableBase) == 1) {
-		return nil
+// promotedDispatchTable names the record a promoted body uses for a resolved
+// indexed dispatch, or none.
+func promotedDispatchTable(context *codegen.Context, instruction *cpu65816.Instruction) string {
+	site, targets := dispatchSite(context, instruction)
+	if targets == nil {
+		return ""
 	}
-	site := codegen.CompactDispatchSite{
+	return context.PromotedDispatchTable(site, instruction.DispatchEntries, targets)
+}
+
+func sharedDispatch(context *codegen.Context, instruction *cpu65816.Instruction) (site codegen.CompactDispatchSite, table string) {
+	if !context.ShareResolvedDispatch || context.Compact == nil {
+		return site, ""
+	}
+	site, targets := dispatchSite(context, instruction)
+	if targets == nil {
+		return site, ""
+	}
+	return site, context.CompactDispatchTable(site, instruction.DispatchEntries, targets)
+}
+
+// dispatchSite describes a resolved indexed dispatch and names its targets. It
+// has none for the forms one record cannot describe.
+func dispatchSite(context *codegen.Context, instruction *cpu65816.Instruction) (site codegen.CompactDispatchSite, targets []string) {
+	if instruction.DispatchTerminal || instruction.DispatchOpen || len(instruction.DispatchEntries) == 0 ||
+		(instruction.Mode == cpu65816.INDIR && len(instruction.DispatchTableBase) == 1) {
+		return site, nil
+	}
+	site = codegen.CompactDispatchSite{
 		SourcePC: instruction.Address & 0xffffff,
 		TracePC:  dispatchTransferPC(instruction),
 		UseY:     instruction.DispatchIndexReg == "Y",
@@ -394,7 +427,6 @@ func emitSharedIndexedDispatch(context *codegen.Context, instruction *cpu65816.I
 	if len(instruction.DispatchTableBase) >= 2 {
 		site.Divisor = 1
 	}
-	tailContext := "0u"
 	if instruction.DispatchReturn != nil {
 		site.Frame = codegen.CompactDispatchPushed16
 		if instruction.X&1 != 0 {
@@ -404,9 +436,8 @@ func emitSharedIndexedDispatch(context *codegen.Context, instruction *cpu65816.I
 		site.Frame = codegen.CompactDispatchJSR
 	} else {
 		site.Frame = codegen.CompactDispatchTail
-		tailContext = "((uint32)_entry_s | ((uint32)_hrv << 16))"
 	}
-	targets := make([]string, len(instruction.DispatchEntries))
+	targets = make([]string, len(instruction.DispatchEntries))
 	for i, address := range instruction.DispatchEntries {
 		if address != 0 {
 			address &= 0xffffff
@@ -414,9 +445,17 @@ func emitSharedIndexedDispatch(context *codegen.Context, instruction *cpu65816.I
 			targets[i] = dispatchBaseName(context, address)
 		}
 	}
-	table := context.CompactDispatchTable(site, instruction.DispatchEntries, targets)
+	return site, targets
+}
+
+func emitSharedIndexedDispatch(context *codegen.Context, instruction *cpu65816.Instruction, local map[decoder.DecodeKey]struct{}, m, x uint8) []string {
+	site, table := sharedDispatch(context, instruction)
 	if table == "" {
 		return nil
+	}
+	tailContext := "0u"
+	if site.Frame == codegen.CompactDispatchTail {
+		tailContext = "((uint32)_entry_s | ((uint32)_hrv << 16))"
 	}
 	context.SharedDispatchSites++
 	dispatch := fmt.Sprintf("  int _dispatch_result = sr_compact_dispatch_indexed(cpu, &%s, %s);", table, tailContext)
@@ -451,7 +490,7 @@ func dispatchCaseBody(context *codegen.Context, instruction *cpu65816.Instructio
 		context.Demands[codegen.Variant{Address: address, M: m & 1, X: x & 1}] = struct{}{}
 		name := fmt.Sprintf("%s_M%dX%d", base, m&1, x&1)
 		lines := resolvedDispatchTrace(indent, instruction, address)
-		lines = append(lines, indent+"uint8 _saved_pb = cpu->PB;", fmt.Sprintf("%scpu_trace_pb_change(cpu, 0, _saved_pb, 0x%02x, CPU_TR_JSL);", indent, byte(address>>16)), fmt.Sprintf("%scpu->PB = 0x%02x;", indent, byte(address>>16)))
+		lines = append(lines, indent+"uint8 _saved_pb = cpu->PB;", fmt.Sprintf("%scpu_trace_pb_change(cpu, 0, _saved_pb, 0x%02x, CPU_TR_JSL);", indent, byte(address>>16)), fmt.Sprintf("%scpu->PB = %s;", indent, dispatchBank(instruction, address)))
 		if !isJSRLike {
 			lines = append(lines, indent+"cpu_tailcall_inherit_return_context(_entry_s, _hrv);")
 		}
@@ -460,7 +499,7 @@ func dispatchCaseBody(context *codegen.Context, instruction *cpu65816.Instructio
 	}
 	demandAllVariants(context, address)
 	lines := resolvedDispatchTrace(indent, instruction, address)
-	lines = append(lines, indent+"uint8 _saved_pb = cpu->PB;", fmt.Sprintf("%scpu_trace_pb_change(cpu, 0, _saved_pb, 0x%02x, CPU_TR_JSL);", indent, byte(address>>16)), fmt.Sprintf("%scpu->PB = 0x%02x;", indent, byte(address>>16)), indent+"RecompReturn _r;", indent+"switch (((cpu->m_flag & 1) << 1) | (cpu->x_flag & 1)) {")
+	lines = append(lines, indent+"uint8 _saved_pb = cpu->PB;", fmt.Sprintf("%scpu_trace_pb_change(cpu, 0, _saved_pb, 0x%02x, CPU_TR_JSL);", indent, byte(address>>16)), fmt.Sprintf("%scpu->PB = %s;", indent, dispatchBank(instruction, address)), indent+"RecompReturn _r;", indent+"switch (((cpu->m_flag & 1) << 1) | (cpu->x_flag & 1)) {")
 	pre := ""
 	if !isJSRLike {
 		pre = "cpu_tailcall_inherit_return_context(_entry_s, _hrv); "

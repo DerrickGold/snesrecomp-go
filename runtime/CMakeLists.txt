@@ -505,6 +505,14 @@ if(BUILD_TESTING)
     target_link_libraries(snesrecomp_runtime_cpu_boot_protocol_test PRIVATE snesrecomp_runtime)
     add_test(NAME snesrecomp_runtime_cpu_boot_protocol COMMAND snesrecomp_runtime_cpu_boot_protocol_test)
 
+    # Which accesses run a callback of the game module, and which of them the
+    # bus functions of promoted bodies refuse.
+    add_executable(snesrecomp_runtime_promoted_host_test tests/promoted_host_test.c)
+    target_link_libraries(snesrecomp_runtime_promoted_host_test PRIVATE snesrecomp_runtime)
+    target_include_directories(snesrecomp_runtime_promoted_host_test PRIVATE
+        ${SNESRECOMP_RUNNER_PRIVATE_INCLUDE_DIRS} "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    add_test(NAME snesrecomp_runtime_promoted_host COMMAND snesrecomp_runtime_promoted_host_test)
+
     # Compare outlined call setup/cleanup against the former inline envelope,
     # both with probes compiled out and with deep/recorder probes enabled.
     foreach(call_mode IN ITEMS 0 1 fast_bus wram_calls)
@@ -513,6 +521,7 @@ if(BUILD_TESTING)
             tests/call_boundary_test.c src/core/call_boundary.c)
         target_include_directories(${call_target} PRIVATE
             ${SNESRECOMP_RUNNER_PUBLIC_INCLUDE_DIRS})
+        target_compile_definitions(${call_target} PRIVATE SNESRECOMP_PROMOTED=0)
         if(call_mode STREQUAL "fast_bus" OR call_mode STREQUAL "wram_calls")
             target_compile_definitions(${call_target} PRIVATE
                 SNESRECOMP_TRACE=0 SNESRECOMP_TRACE_RECORDER=0
@@ -572,6 +581,7 @@ if(BUILD_TESTING)
         ${SNESRECOMP_RUNNER_PUBLIC_INCLUDE_DIRS}
         ${SNESRECOMP_RUNTIME_PRIVATE_INCLUDE_DIRS})
     target_compile_definitions(snesrecomp_runtime_cpu_infra_test PRIVATE
+        SNESRECOMP_PROMOTED=0
         SNESRECOMP_WATCHDOG=0 SNESRECOMP_TRACE=0 SNESRECOMP_REVERSE_DEBUG=0)
     if(MSVC)
         target_compile_options(snesrecomp_runtime_cpu_infra_test PRIVATE /W4)
@@ -589,6 +599,7 @@ if(BUILD_TESTING)
         ${SNESRECOMP_RUNNER_PUBLIC_INCLUDE_DIRS}
         ${SNESRECOMP_RUNTIME_PRIVATE_INCLUDE_DIRS})
     target_compile_definitions(snesrecomp_runtime_cpu_infra_compact_test PRIVATE
+        SNESRECOMP_PROMOTED=0
         SNESRECOMP_COMPACT_SHIPPING=1 SNESRECOMP_WATCHDOG=0 SNESRECOMP_TRACE=0
         SNESRECOMP_TRACE_RECORDER=0 SNESRECOMP_REVERSE_DEBUG=0)
     add_test(NAME snesrecomp_runtime_cpu_infra_compact
@@ -604,6 +615,7 @@ if(BUILD_TESTING)
         ${SNESRECOMP_RUNNER_PUBLIC_INCLUDE_DIRS}
         ${SNESRECOMP_RUNTIME_PRIVATE_INCLUDE_DIRS})
     target_compile_definitions(snesrecomp_runtime_cpu_infra_watchdog_test PRIVATE
+        SNESRECOMP_PROMOTED=0
         SNESRECOMP_WATCHDOG=1 SNESRECOMP_WATCHDOG_LOOP_HEADER_LIMIT=64
         SNESRECOMP_TRACE=0 SNESRECOMP_REVERSE_DEBUG=0)
     if(MSVC)

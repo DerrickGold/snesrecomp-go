@@ -152,6 +152,7 @@ func (repo *repository) writeOutputs(options Options, results map[byte][]*emitte
 			if repo.semantic.Entries {
 				emitter.ElideBlockEntries(routines, generated)
 			}
+			promotedDeclarations := addPromoted(generated, repo, results)
 			used := make(map[string]bool)
 			mark := func(source string) {
 				for _, name := range compactSupportReference.FindAllString(source, -1) {
@@ -168,7 +169,7 @@ func (repo *repository) writeOutputs(options Options, results map[byte][]*emitte
 			header, source := repo.compactCatalog.SourcesWithRunSites(used, dispatchRows, generated)
 			functions = generated[intermediate]
 			delete(generated, intermediate)
-			header = strings.TrimSuffix(header, "#endif\n") + blockDeclarations + functionDeclarations + regionDeclarations + "#endif\n"
+			header = strings.TrimSuffix(header, "#endif\n") + blockDeclarations + functionDeclarations + regionDeclarations + promotedDeclarations + "#endif\n"
 			source += blocks + functions + regions
 			const marker = "#include \"snesrecomp/game/generated_support.h\""
 			for name, content := range generated {
@@ -180,8 +181,9 @@ func (repo *repository) writeOutputs(options Options, results map[byte][]*emitte
 			obsolete = append(obsolete,
 				filepath.Join(options.OutputDir, codegen.CompactHeader),
 				filepath.Join(options.OutputDir, codegen.CompactSource))
+			addPromotedRecords(generated, repo, addPromoted(generated, repo, results), dispatchRows)
 		}
-		generated["unresolved_stubs_v2.c"] = repo.unresolvedStubsSource()
+		generated["unresolved_stubs_v2.c"] = repo.unresolvedStubsSource() + repo.droppedStubs(generated)
 		generated["dispatch_v2.c"] = dispatchSource(dispatchRows)
 	}
 
@@ -204,6 +206,14 @@ func (repo *repository) writeOutputs(options Options, results map[byte][]*emitte
 		for name, content := range generated {
 			generated[name] = strings.Replace(content, marker, marker+"\n"+quietEntryMacros, 1)
 		}
+	}
+	if repo.promoted != nil {
+		for name, content := range generated {
+			generated[name] = splitPromotedEntries(content)
+		}
+	}
+	if repo.program != nil {
+		repo.calledBy = callsByFunction(generated)
 	}
 	if contract != "" {
 		for name, content := range generated {
@@ -241,6 +251,18 @@ func (repo *repository) writeOutputs(options Options, results map[byte][]*emitte
 		obsolete = append(obsolete, filepath.Join(options.OutputDir, scriptCallsHeader))
 	}
 
+	if options.OnlyBanks == nil {
+		old, globErr := filepath.Glob(filepath.Join(options.OutputDir, "promoted*_v2.[ch]"))
+		if globErr != nil {
+			err = globErr
+			return
+		}
+		for _, path := range old {
+			if _, keep := generated[filepath.Base(path)]; !keep {
+				obsolete = append(obsolete, path)
+			}
+		}
+	}
 	names := make([]string, 0, len(generated))
 	for name := range generated {
 		names = append(names, name)
@@ -510,6 +532,11 @@ func (repo *repository) generatedSymbols(results map[byte][]*emitter.FunctionRes
 	symbols := emitter.NewSymbolTable()
 	for _, bank := range repo.banks {
 		if err := symbols.DeclareBankEntries(bank.ID, bank.Config.Entries); err != nil {
+			return nil, err
+		}
+	}
+	for _, name := range repo.dropped {
+		if err := symbols.DeclareVariant(name); err != nil {
 			return nil, err
 		}
 	}

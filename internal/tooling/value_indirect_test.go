@@ -50,7 +50,7 @@ func TestColdIndirectValueClosure(t *testing.T) {
 	want := []uint32{0x009400, 0x009410, 0x009420, 0x009430}
 	var first ColdValueInventory
 	for n := range 2 {
-		got := AnalyzeColdValueProvenance(image, nil, graphs, graphs)
+		got := AnalyzeColdValueProvenance(image, nil, graphs, graphs, nil)
 		if !got.Converged || !slices.Equal(got.IndirectTargets, want) {
 			t.Fatalf("got %X want %X: %s", got.IndirectTargets, want, got.Summary())
 		}
@@ -88,7 +88,7 @@ func TestColdIndirectLocalStateSeedDominatesPublication(t *testing.T) {
 		}
 		graphs = append(graphs, g)
 	}
-	got := AnalyzeColdValueProvenance(image, nil, graphs, graphs)
+	got := AnalyzeColdValueProvenance(image, nil, graphs, graphs, nil)
 	if want := []uint32{0x009410, 0x009430}; !got.Converged || !slices.Equal(got.IndirectTargets, want) {
 		t.Fatalf("got %X want %X: %s", got.IndirectTargets, want, got.Summary())
 	}
@@ -110,7 +110,7 @@ func TestColdIndirectPointerBarriers(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			image, graphs := indirectValueFixture(t, tt.extra)
-			got := AnalyzeColdValueProvenance(image, nil, graphs, graphs)
+			got := AnalyzeColdValueProvenance(image, nil, graphs, graphs, nil)
 			if len(got.IndirectTargets) != 0 {
 				t.Fatalf("crossed %s: %X", tt.name, got.IndirectTargets)
 			}
@@ -140,7 +140,7 @@ func TestColdIndirectValueOwnership(t *testing.T) {
 				}
 				graphs[0] = g
 			}
-			got := AnalyzeColdValueProvenance(image, configs, graphs, graphs)
+			got := AnalyzeColdValueProvenance(image, configs, graphs, graphs, nil)
 			if len(got.IndirectTargets) != 0 {
 				t.Fatalf("crossed %s: %X", kind, got.IndirectTargets)
 			}
@@ -156,7 +156,7 @@ func TestColdIndirectMaskCycleNeedsAnIndependentSeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	graphs[0] = g
-	got := AnalyzeColdValueProvenance(image, nil, graphs, graphs)
+	got := AnalyzeColdValueProvenance(image, nil, graphs, graphs, nil)
 	if !got.Converged || len(got.IndirectTargets) != 0 {
 		t.Fatalf("unseeded next-state byte manufactured a root: %s", got.Summary())
 	}
@@ -180,7 +180,7 @@ func TestColdIndirectReadUsesMapperAndRejectsBankCrossing(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got := AnalyzeColdValueProvenance(image, nil, []*decoder.Graph{g}, []*decoder.Graph{g})
+		got := AnalyzeColdValueProvenance(image, nil, []*decoder.Graph{g}, []*decoder.Graph{g}, nil)
 		if wrap && len(got.IndirectTargets) != 0 || !wrap && !slices.Equal(got.IndirectTargets, []uint32{0xc01500}) {
 			t.Fatalf("wrap=%t mapped indirect read: %X; %s", wrap, got.IndirectTargets, got.Summary())
 		}

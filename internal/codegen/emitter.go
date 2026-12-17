@@ -23,6 +23,7 @@ type Context struct {
 	CurrentExitM          *uint8
 	CurrentExitX          *uint8
 	Compact               *CompactCatalog
+	Promoted              *CompactCatalog // the call and dispatch records of promoted bodies
 	NativeHotPaths        bool
 	TuneCompactIR         bool
 	ComposeCompactIR      bool

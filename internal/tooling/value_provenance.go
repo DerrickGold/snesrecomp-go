@@ -77,7 +77,7 @@ type coldValueEngine struct {
 	a                      *shadowCallbackAnalyzer
 	graphs                 []*decoder.Graph
 	walks                  []shadowPointerWalk
-	banks                  coldBankQueries
+	banks                  *coldBankQueries
 	stores                 map[uint16][]coldValueSite
 	callers                map[int][]coldValueSite // physical destination, not guessed bank spelling
 	dispatchers            map[int][]coldValueSite // resolved indirect transfers; memory effects only, never caller contexts
@@ -114,8 +114,12 @@ type coldValueEngine struct {
 // A dependency worklist reruns consumers when values change, even without a
 // newly decoded function. Cycles have no self-proving seed. If the bounded
 // worklist fails to converge, none of its candidate targets are admitted.
-func AnalyzeColdValueProvenance(image rom.Image, configs map[byte]*config.Config, graphs, eligible []*decoder.Graph) ColdValueInventory {
+// A cache may be nil. It only saves time.
+func AnalyzeColdValueProvenance(image rom.Image, configs map[byte]*config.Config, graphs, eligible []*decoder.Graph, cache *ColdValueCache) ColdValueInventory {
 	e := newColdValueEngine(image, configs, graphs, eligible)
+	if cache != nil {
+		e.banks = cache.queries(e.a)
+	}
 	indexed, pointers := e.consumers()
 	indirect := e.indirectConsumers()
 	e.solve()
@@ -210,7 +214,7 @@ func newColdValueEngine(image rom.Image, configs map[byte]*config.Config, graphs
 		}
 		return a.X < b.X
 	})
-	e := &coldValueEngine{image: image, a: a, graphs: native, banks: coldBankQueries{a: a}, stores: map[uint16][]coldValueSite{}, callers: map[int][]coldValueSite{}, dispatchers: map[int][]coldValueSite{}, reads: map[[2]uint32][]coldValueSite{}, bankCache: map[coldValueSite][]byte{},
+	e := &coldValueEngine{image: image, a: a, graphs: native, banks: &coldBankQueries{a: a}, stores: map[uint16][]coldValueSite{}, callers: map[int][]coldValueSite{}, dispatchers: map[int][]coldValueSite{}, reads: map[[2]uint32][]coldValueSite{}, bankCache: map[coldValueSite][]byte{},
 		entryGraphs: map[int][]int{}, slotWrites: map[uint32][]int{}, slotAncestors: map[uint32]map[int]bool{}, forwardEffects: map[int]coldForwardEffect{}, slotDefs: map[coldValueSite]coldSlotDefinitions{}, defBanks: map[coldDefinitionBankKey][]byte{}, families: map[coldReadFamily]*coldRecordFamily{},
 		contexts: []coldValueContext{{}}, contextIDs: map[coldValueContext]int{}, ids: map[coldValueQuery]int{}, queued: map[int]bool{}, current: -1, pendingDomain: map[int]bool{}, boundaries: map[string]bool{}, conditions: map[string]bool{}}
 	e.aliasFloor = make([]uint32, len(native))

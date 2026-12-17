@@ -68,8 +68,10 @@ func (known CompactDefinitions) ShareBlocks(units map[string]string, stripEntryN
 	sort.Strings(files)
 	index := make(map[string]int)
 	var groups []compactBlockGroup
-	for _, file := range files {
-		for _, candidate := range compactCandidates(file, units[file]) {
+	for _, found := range perFile(files, func(file string) []compactBlockGroup {
+		return compactCandidates(file, units[file])
+	}) {
+		for _, candidate := range found {
 			k, ok := index[candidate.body]
 			if !ok {
 				k = len(groups)

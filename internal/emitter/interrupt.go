@@ -11,6 +11,61 @@ import (
 	"github.com/DerrickGold/snesrecomp-go/internal/rom"
 )
 
+// VectorEntries lists the bank-zero addresses in the cartridge's interrupt
+// vectors. The value marks the one the machine starts at.
+func VectorEntries(image rom.Image) map[uint32]bool {
+	entries := make(map[uint32]bool)
+	for _, seed := range config.AppendAutoVectorEntries(image, nil) {
+		entries[uint32(seed.Start)] = entries[uint32(seed.Start)] || seed.Name == "I_RESET"
+	}
+	return entries
+}
+
+// Software says which of BRK and COP a program uses as calls. Most leave both
+// vectors at a bare RTI or at nothing, and then a BRK is data read as code.
+type Software struct{ BRK, COP bool }
+
+// SoftwareInterrupts looks for a handler that does something and returns.
+func SoftwareInterrupts(image rom.Image) Software {
+	handled := func(vector uint16) bool {
+		at, err := image.Offset(0, vector)
+		if err != nil || at+1 >= len(image) {
+			return false
+		}
+		pc := uint16(image[at]) | uint16(image[at+1])<<8
+		m, x := uint8(0), uint8(0)
+		for n := 0; n < 64 && pc >= 0x8000; n++ {
+			offset, err := image.Offset(0, pc)
+			if err != nil || offset >= len(image) {
+				return false
+			}
+			i, err := cpu65816.Decode(image, offset, pc, 0, m, x)
+			if err != nil || i == nil {
+				return false
+			}
+			switch i.Mnemonic {
+			case "RTI":
+				return n > 0
+			case "SEP":
+				m, x = m|uint8(i.Operand>>5&1), x|uint8(i.Operand>>4&1)
+			case "REP":
+				m, x = m&^uint8(i.Operand>>5&1), x&^uint8(i.Operand>>4&1)
+			case "JMP", "BRA", "BRL":
+				if i.Mode != cpu65816.ABS && i.Mode != cpu65816.REL && i.Mode != cpu65816.REL16 {
+					return false
+				}
+				pc = uint16(i.Operand)
+				continue
+			case "BRK", "COP", "STP", "WDM", "RTS", "RTL", "JML":
+				return false
+			}
+			pc += uint16(i.Length)
+		}
+		return false
+	}
+	return Software{BRK: handled(0xffe6), COP: handled(0xffe4)}
+}
+
 // InterruptRoots supplies hints, never new decode roots. A bounded look
 // through a fixed-width vector is enough to find a direct bank transfer.
 // The final routine still has to pass the typed frame checks on its own.

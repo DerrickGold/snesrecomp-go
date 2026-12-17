@@ -247,8 +247,10 @@ int sr_script_resume_next(CpuState *cpu, uint32 target, uint32 site, uint16 entr
     return sr_script_resume(cpu, target, site, entry_s, jsr);
 #endif
 }
+#endif
 
-/* A compact JSR (abs,X). A nonnegative result has retired the current
+#if SNESRECOMP_COMPACT_SHIPPING || SNESRECOMP_PROMOTED
+/* A JSR (abs,X) in one call. A nonnegative result has retired the current
  * activation, just like the inline indirect caller. The two hardware
  * pushes precede the table read, which can alias the stack. */
 PAIRED_TAIL_INLINE int call_indexed(CpuState *cpu, uint16 entry_stack, uint32 site,
@@ -281,7 +283,8 @@ PAIRED_TAIL_INLINE int call_indexed(CpuState *cpu, uint16 entry_stack, uint32 si
     const uint32 continuation = bank | (uint16)(site + 3u);
     const uint16 pointer = (uint16)(base + cpu->X);
 #if SNESRECOMP_FAST_WRAM_CALLS && SNESRECOMP_FAST_BUS > 1 && !defined(SNESRECOMP_FAST_BUS_IMPLEMENTATION) && \
-    !SNESRECOMP_TRACE && !SNESRECOMP_TRACE_RECORDER && !SNESRECOMP_SEMANTIC_DISPATCH_TRACE
+    !SNESRECOMP_TRACE && !SNESRECOMP_TRACE_RECORDER && !SNESRECOMP_SEMANTIC_DISPATCH_TRACE && \
+    SNESRECOMP_COMPACT_SHIPPING
     const bool defer_scope = try_return && top >= 2u && top < 0x2000u &&
                              sr_can_elide_indexed_call(cpu, pointer);
 #else
@@ -341,7 +344,9 @@ PAIRED_TAIL_INLINE int call_indexed(CpuState *cpu, uint16 entry_stack, uint32 si
 NOINLINE int sr_call_indexed(CpuState *cpu, uint16 entry_stack, uint32 site, uint16 base) {
     return call_indexed(cpu, entry_stack, site, base, false, NULL);
 }
+#endif
 
+#if SNESRECOMP_COMPACT_SHIPPING
 NOINLINE int sr_call_indexed_resolved(CpuState *cpu, uint16 entry_stack, uint32 site, uint16 base) {
     return call_indexed(cpu, entry_stack, site, base, true, NULL);
 }

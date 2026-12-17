@@ -1,6 +1,10 @@
 package tooling
 
-import "github.com/DerrickGold/snesrecomp-go/internal/decoder"
+import (
+	"maps"
+
+	"github.com/DerrickGold/snesrecomp-go/internal/decoder"
+)
 
 // Demand-driven reuse of bank/abstract-stack summaries. Re-decode a requested
 // native region without compiler body boundaries; these are analysis-only
@@ -16,6 +20,26 @@ type coldBankQueries struct {
 	summaries map[decoder.Variant]shadowDBSummary
 	queries   map[[2]decoder.Variant]ShadowRegisterEvidence
 	entryDB   map[[2]decoder.Variant]bool
+	// decoded keeps every routine once it has been read from the ROM. Entries
+	// share most of their callees, and nothing changes a program later.
+	decoded map[decoder.Variant]*shadowDBProgram
+}
+
+// ColdValueCache carries what an analysis learned from the ROM alone over to
+// the next one. The zero value is ready for use.
+type ColdValueCache struct {
+	banks   coldBankQueries
+	blocked map[int]string
+}
+
+// queries returns bank queries for an analyzer. Earlier answers stay as long as
+// the places that hold no guest code are the same.
+func (c *ColdValueCache) queries(a *shadowCallbackAnalyzer) *coldBankQueries {
+	if c.banks.a == nil || !maps.Equal(c.blocked, a.blocked) {
+		*c = ColdValueCache{blocked: maps.Clone(a.blocked)}
+	}
+	c.banks.a = a
+	return &c.banks
 }
 
 func (q *coldBankQueries) load(v decoder.Variant) {
@@ -25,18 +49,39 @@ func (q *coldBankQueries) load(v decoder.Variant) {
 	if _, ok := q.programs[v]; ok || len(q.programs) >= shadowDBProgramLimit {
 		return
 	}
-	q.programs[v] = nil
+	p, known := q.decoded[v]
+	if !known {
+		p = q.decode(v)
+		if q.decoded == nil {
+			q.decoded = map[decoder.Variant]*shadowDBProgram{}
+		}
+		q.decoded[v] = p
+	}
+	q.programs[v] = p
+	if p == nil {
+		return
+	}
+	q.summaries = nil
+	for i := range p.nodes {
+		if call := p.nodes[i].call; call != nil {
+			for _, target := range call.targets {
+				q.load(target)
+			}
+		}
+	}
+}
+
+// decode reads a routine from the ROM, or returns nil if there is none.
+func (q *coldBankQueries) decode(v decoder.Variant) *shadowDBProgram {
 	off, ok := q.a.offset(v.Address)
 	if !ok || q.a.blocked[off] != "" {
-		return
+		return nil
 	}
 	g, err := decoder.DecodeFunction(q.a.image, byte(v.Address>>16), uint16(v.Address), v.M, v.X, decoder.Options{MaxInstructions: shadowDBWorkLimit})
 	if err != nil {
-		return
+		return nil
 	}
 	p := collectShadowDBProgram(q.a.image, g)
-	q.programs[v] = p
-	q.summaries = nil
 	for i := range p.nodes {
 		n := &p.nodes[i]
 		blocked := false
@@ -48,14 +93,9 @@ func (q *coldBankQueries) load(v decoder.Variant) {
 		if blocked {
 			n.blocked = "authored_cold_bank_barrier"
 			n.call = nil
-			continue
-		}
-		if n.call != nil {
-			for _, target := range n.call.targets {
-				q.load(target)
-			}
 		}
 	}
+	return p
 }
 
 func (q *coldBankQueries) bank(g *decoder.Graph, at decoder.DecodeKey) ShadowRegisterEvidence {

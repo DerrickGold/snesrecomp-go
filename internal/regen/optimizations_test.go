@@ -89,7 +89,7 @@ func TestPresetOutputCompatibility(t *testing.T) {
 			t.Fatalf("%s changed compact baseline", level)
 		}
 	}
-	o.Optimization = optimization.Request{Level: "O3", Profile: "shipping", Overrides: []string{"no-algorithm-loops", "no-region-state", "no-graph-state"}}
+	o.Optimization = optimization.Request{Level: "O3", Profile: "shipping", Overrides: []string{"no-algorithm-loops", "no-region-state", "no-graph-state", "no-promote-state"}}
 	if m := generate(); m.Generated != control.Generated {
 		t.Fatal("disabled graph transformations still changed output")
 	}
@@ -208,5 +208,19 @@ func TestOverridesDoNotEatLegacyValidation(t *testing.T) {
 		if _, err := Run(o); err == nil || !strings.Contains(err.Error(), "--experimental-"+setting) {
 			t.Errorf("ignored legacy %s: %v", setting, err)
 		}
+	}
+}
+
+func TestPromotionReportsRequireSeparatePaths(t *testing.T) {
+	o := presetFixture(t)
+	o.Optimization.Level = "O2"
+	o.PromotedReport = filepath.Join(o.OutputDir, "reports", "detail.json")
+	o.ProgramReport = o.PromotedReport
+	if _, err := Run(o); err == nil || !strings.Contains(err.Error(), "own output path") {
+		t.Fatalf("accepted colliding reports: %v", err)
+	}
+	o.ProgramReport = o.ROMPath
+	if _, err := Run(o); err == nil || !strings.Contains(err.Error(), "own output path") {
+		t.Fatalf("accepted report over ROM: %v", err)
 	}
 }

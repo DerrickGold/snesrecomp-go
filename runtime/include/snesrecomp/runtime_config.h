@@ -5,6 +5,12 @@
 #define SNESRECOMP_HOT_CODE(name)
 #endif
 
+/* The runtime of promoted bodies. Without any such body 0 leaves it out, and
+ * what it needs elsewhere. */
+#ifndef SNESRECOMP_PROMOTED
+#define SNESRECOMP_PROMOTED 1
+#endif
+
 /* Defaults for the hosted runtime. Embedded builds may supply these settings
  * with compiler definitions or a forced include shared by the runtime and the
  * generated game. A port owns any linker section attributes it supplies. */

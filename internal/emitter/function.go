@@ -14,6 +14,7 @@ import (
 	"github.com/DerrickGold/snesrecomp-go/internal/ir"
 	"github.com/DerrickGold/snesrecomp-go/internal/ir/regions"
 	"github.com/DerrickGold/snesrecomp-go/internal/lowering"
+	"github.com/DerrickGold/snesrecomp-go/internal/promote"
 	"github.com/DerrickGold/snesrecomp-go/internal/rom"
 )
 
@@ -21,6 +22,11 @@ type FunctionOptions struct {
 	DisableCompactNZPruning bool // disables the standalone compact pass
 	EliminateDeadNZ         bool // native-only option, compact lowering already does this
 	CollectThreaded         bool
+	CollectPromoted         bool             // capture this unit for promote.Plan
+	CheckPromoted           bool             // mark the widths of every block, for the promoted-body check
+	Equivalences            bool             // compare the decodes of the other widths, for FunctionResult.Equivalences
+	Software                Software         // which software interrupts are calls
+	Promoted                *promote.Program // emit the planned promoted bodies
 	Threaded                *ir.ThreadedPlan
 	ThreadedPrefix          bool
 	Name                    string
@@ -107,6 +113,9 @@ type ScriptBinding struct {
 type FunctionResult struct {
 	ScriptBinding             *ScriptBinding
 	patterns                  *patternInput
+	PromotedUnit              *promote.Unit
+	Promoted                  *promote.Body
+	promotedResumes           []decoder.DecodeKey // the block of each of Promoted.Resumes
 	IROps                     codegen.IROperations
 	DirectWRAMTransfers       int
 	RemovedNZ                 int // explicit SetNZ removals from the standalone pass
@@ -354,10 +363,14 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 	}
 	controlFlow := cfg.Build(graph)
 	garbageEvidence := findGarbageEvidence(image, bank, start, entryM, entryX, graph, options.End)
+	var equivalences []VariantEquivalence
+	if options.Equivalences {
+		equivalences = findEquivalentVariants(image, bank, start, entryM, entryX, graph, options.End)
+	}
 	result := &FunctionResult{
 		Graph: graph, CFG: controlFlow,
 		GarbageEvidence:           garbageEvidence,
-		Equivalences:              findEquivalentVariants(image, bank, start, entryM, entryX, graph, options.End),
+		Equivalences:              equivalences,
 		SuppressedIndirectCalls:   append([]decoder.SuppressedIndirectCall(nil), graph.SuppressedIndirectCalls...),
 		ConstantZFolds:            append([]decoder.ConstantZFold(nil), graph.ConstantZFolds...),
 		DispatchTargetsSuppressed: append([]decoder.DispatchTargetSuppressed(nil), graph.DispatchTargetsSuppressed...),
@@ -368,6 +381,16 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 	}
 	if len(result.UnresolvedIndirects) > 0 && !options.UnresolvedAllowed {
 		return result, fmt.Errorf("%s has %d unresolved indirect control-flow sites", name, len(result.UnresolvedIndirects))
+	}
+	context := options.Codegen
+	if context == nil {
+		context = codegen.NewContext()
+	}
+	if options.Promoted != nil && options.OutlineFunctionEntry && result.GarbageBRK == nil && options.RegionWrapper == nil && options.Threaded == nil {
+		if err := result.emitPromoted(options, context); err != nil {
+			return result, fmt.Errorf("%s: %w", name, err)
+		}
+		controlFlow = result.CFG
 	}
 
 	order := depthFirstOrder(controlFlow)
@@ -438,9 +461,8 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 		}
 	}
 
-	context := options.Codegen
-	if context == nil {
-		context = codegen.NewContext()
+	if options.CollectPromoted && result.GarbageBRK == nil {
+		result.PromotedUnit = promotedUnit(name, graph, controlFlow, shuttles, options)
 	}
 
 	var stateFacts []ir.StateFacts
@@ -1121,7 +1143,7 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 		blocked := prefixBarriers
 		passes := context.Compact.Semantic
 		if (passes.Loops || passes.Chains || passes.Entries || passes.Callbacks || len(pending) > 0) && options.StripEntryNames && options.TailCallPC == nil && !options.HLESPCUpload && len(shuttles) == 0 {
-			barriers := stateBarriers(flow, order, controlFlow, shuttles, options)
+			barriers := result.pinPromoted(order, stateBarriers(flow, order, controlFlow, shuttles, options))
 			pinState(pending, barriers)
 			if prefixBarriers != nil {
 				barriers = prefixBarriers
@@ -1158,7 +1180,11 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 			}
 			pinState(pending, blocked)
 		}
-		order = compactBreakRuns(flow, order, blockLines)
+		blocked = result.pinPromoted(order, blocked)
+		order = compactBreakRuns(flow, order, blockLines, func(key decoder.DecodeKey) bool {
+			b := controlFlow.Blocks[key]
+			return b != nil && b.Lead != key.PC&0xffffff
+		})
 		if context.Compact.PackedFlow && options.StripEntryNames && options.TailCallPC == nil {
 			order = packFlowChecked(context.Compact, flow, order, blockLines, blocked, skip)
 		}
@@ -1200,6 +1226,19 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 			selectors[entry.Selector] = struct{}{}
 			regionSwitch = append(regionSwitch, fmt.Sprintf("    case %d: goto %s;", entry.Selector, label(key)))
 		}
+		var promoted []string
+		if result.Promoted != nil {
+			var err error
+			if promoted, err = result.enterPromoted(order, region.HelperName); err != nil {
+				return result, fmt.Errorf("%s: %w", name, err)
+			}
+			for n, key := range result.promotedResumes {
+				if _, duplicate := selectors[uint16(promotedSelector+n+1)]; duplicate {
+					return result, fmt.Errorf("%s has too many shared entries for its promoted body", name)
+				}
+				regionSwitch = append(regionSwitch, fmt.Sprintf("    case %d: goto %s;", promotedSelector+n+1, label(key)))
+			}
+		}
 		regionSwitch = append(regionSwitch,
 			"    default:",
 			fmt.Sprintf("      fprintf(stderr, \"[recomp] invalid resumable-region selector %%u in %s\\n\", (unsigned)_region_entry);", name),
@@ -1207,6 +1246,7 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 			"  }",
 		)
 		wrapper := emitFunctionEntry(name, entryPC, entryM, entryX, options, result.GarbageBRK, false)
+		wrapper = append(wrapper, promoted...)
 		wrapper = append(wrapper,
 			fmt.Sprintf("  /* resumable-region owner_pc:$%04X */", region.OwnerPC),
 			fmt.Sprintf("  return %s(cpu, _entry_s, _hrv, 0);", region.HelperName),
@@ -1264,6 +1304,13 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 				c.NoteSemantic("LOOKUP_CHAIN", entryPC)
 			}
 		}
+		if result.Promoted != nil {
+			promoted, err := result.enterPromoted(order, "")
+			if err != nil {
+				return result, fmt.Errorf("%s: %w", name, err)
+			}
+			source = append(source, promoted...)
+		}
 		source = append(source, decodedBody...)
 		source = append(source, "  RecompStackPop();", "  return RECOMP_RETURN_NORMAL;")
 		if options.HLEFunctionIf.Family != "" {
@@ -1274,6 +1321,9 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 		if options.ShareReturnBlocks && options.HLEFunction == "" && options.HLEFunctionIf.Family == "" {
 			result.collectReturnBlocks(name, order, controlFlow, blockLines)
 		}
+	}
+	if options.Promoted != nil {
+		result.Source = reportLeads(result.Source, controlFlow, options.CheckPromoted)
 	}
 	if options.HLEFunction != "" {
 		result.Source = emitHLEStub(name, options.HLEFunction, entryPC)

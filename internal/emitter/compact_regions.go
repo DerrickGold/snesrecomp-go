@@ -61,10 +61,20 @@ func (known CompactDefinitions) ShareFlowRegions(units map[string]string, flows 
 	}
 	sort.Strings(files)
 	index := make(map[string]*compactRegionGroup)
-	for _, file := range files {
-		findCompactRegions(file, units[file], index)
+	for _, found := range perFile(files, func(file string) map[string]*compactRegionGroup {
+		found := make(map[string]*compactRegionGroup)
+		findCompactRegions(file, units[file], found)
 		if len(flows) != 0 {
-			findTypedRegions(file, units[file], index, flows)
+			findTypedRegions(file, units[file], found, flows)
+		}
+		return found
+	}) {
+		for key, group := range found {
+			if all := index[key]; all != nil {
+				all.sites = append(all.sites, group.sites...)
+			} else {
+				index[key] = group
+			}
 		}
 	}
 	var groups []*compactRegionGroup
@@ -285,32 +295,8 @@ func findCompactRegions(file, source string, index map[string]*compactRegionGrou
 }
 
 func compactRegionBlockSafe(body string) bool {
-	if !compactRegionExit.MatchString(body) || !compactFunctionCallsKnown(body) ||
-		compactSpecial.MatchString(compactStatic.ReplaceAllString(body, "")) ||
-		strings.Contains(body, "_return_origin") || strings.Contains(body, "_return_word_s") {
-		return false
-	}
-	// The only owner locals in scope in the shared helper are the activation
-	// inputs. Check the other generated locals have definitions in this block.
-	code := compactLabel.ReplaceAllStringFunc(body, func(token string) string {
-		if token[0] == '"' || token[0] == '/' {
-			return " "
-		}
-		return token
-	})
-	if len(compactRegionAnyGo.FindAllString(code, -1)) != len(compactRegionGoto.FindAllString(code, -1)) {
-		return false
-	}
-	locals := map[string]bool{"_entry_s": true, "_hrv": true}
-	for _, decl := range compactRegionDecl.FindAllStringSubmatch(code, -1) {
-		locals[decl[1]] = true
-	}
-	for _, name := range compactRegionLocal.FindAllString(compactRegionField.ReplaceAllString(code, ""), -1) {
-		if !locals[name] {
-			return false
-		}
-	}
-	return true
+	return endsRegionBlock(body) && compactFunctionCallsKnown(body) && !hasSpecialLine(body) &&
+		!strings.Contains(body, "_return_origin") && !strings.Contains(body, "_return_word_s") && localsDefined(body)
 }
 
 func closedCompactRegion(root int, blocks []compactRegionBlock, predecessors [][]int) []int {
@@ -346,39 +332,4 @@ func closedCompactRegion(root int, blocks []compactRegionBlock, predecessors [][
 		}
 	}
 	return order
-}
-
-func canonicalCompactRegionBlock(body, owner string, labels map[string]string) string {
-	body = compactLabel.ReplaceAllStringFunc(body, func(token string) string {
-		if label := labels[token]; label != "" {
-			return label
-		}
-		return token
-	})
-	names := make(map[string]string)
-	body = compactTokens.ReplaceAllStringFunc(body, func(token string) string {
-		switch token[0] {
-		case '"':
-			if token == owner {
-				return "owner_name"
-			}
-			return token
-		case '/':
-			return ""
-		default:
-			if names[token] == "" {
-				names[token] = fmt.Sprintf("_local%d", len(names))
-			}
-			return names[token]
-		}
-	})
-	var normalized strings.Builder
-	for _, line := range strings.Split(body, "\n") {
-		line = strings.TrimRight(line, " \t")
-		if strings.TrimSpace(line) != "" {
-			normalized.WriteString(line)
-			normalized.WriteByte('\n')
-		}
-	}
-	return normalized.String()
 }

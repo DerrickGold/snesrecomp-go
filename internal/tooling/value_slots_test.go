@@ -46,7 +46,7 @@ func slotLifetimeFixture(t *testing.T, helper []byte) (rom.Image, []*decoder.Gra
 
 func TestColdSlotLifetimesUseReachingDefinitions(t *testing.T) {
 	image, graphs := slotLifetimeFixture(t, []byte{0x60})
-	got := AnalyzeColdValueProvenance(image, nil, graphs, graphs)
+	got := AnalyzeColdValueProvenance(image, nil, graphs, graphs, nil)
 	if want := []uint32{0x009100, 0x009110}; !got.Converged || !slices.Equal(got.IndexedTargets, want) {
 		t.Fatalf("mixed slot lifetimes: got %X want %X; %s", got.IndexedTargets, want, got.Summary())
 	}
@@ -62,7 +62,7 @@ func TestColdSlotDefinitionStopsAtWritingCallee(t *testing.T) {
 	// as the reaching definition, so the reload keeps the global publication
 	// union rather than guessing which lifetime survives.
 	image, graphs := slotLifetimeFixture(t, []byte{0x9c, 0x61, 0x1c, 0x60})
-	got := AnalyzeColdValueProvenance(image, nil, graphs, graphs)
+	got := AnalyzeColdValueProvenance(image, nil, graphs, graphs, nil)
 	if want := []uint32{0x009100, 0x009110, 0x009200, 0x009210}; !slices.Equal(got.IndexedTargets, want) {
 		t.Fatalf("got %X want %X; %s", got.IndexedTargets, want, got.Summary())
 	}
@@ -118,7 +118,7 @@ func TestColdRecordStateTablesCorrelatePublishedFields(t *testing.T) {
 	want := []uint32{0x009100, 0x009110, 0x009200, 0x009210, 0x009220, 0x009230}
 	var first ColdValueInventory
 	for n := range 2 {
-		got := AnalyzeColdValueProvenance(image, nil, graphs, graphs)
+		got := AnalyzeColdValueProvenance(image, nil, graphs, graphs, nil)
 		if !got.Converged || !slices.Equal(got.IndirectTargets, want) {
 			t.Fatalf("got %X want %X; %s", got.IndirectTargets, want, got.Summary())
 		}
@@ -162,7 +162,7 @@ func TestColdRecordStateTableBarriers(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			image, graphs := recordStateFixture(t, tt.helper, tt.witness)
-			got := AnalyzeColdValueProvenance(image, nil, graphs, graphs)
+			got := AnalyzeColdValueProvenance(image, nil, graphs, graphs, nil)
 			if len(got.IndirectTargets) != 0 {
 				t.Fatalf("admitted %X; %s", got.IndirectTargets, got.Summary())
 			}
@@ -249,7 +249,7 @@ func TestColdSlotDefinitionCallEffects(t *testing.T) {
 				roots = []uint16{0x8800}
 			}
 			graphs := decodeColdFixture(t, image, append([]uint16{0x8000, 0x8100}, roots...)...)
-			got := AnalyzeColdValueProvenance(image, nil, graphs, graphs)
+			got := AnalyzeColdValueProvenance(image, nil, graphs, graphs, nil)
 			if !slices.Equal(got.IndexedTargets, tt.want) {
 				t.Fatalf("got %X want %X; %s", got.IndexedTargets, tt.want, got.Summary())
 			}
@@ -293,7 +293,7 @@ func TestColdSlotDefinitionCrossBankTableWriter(t *testing.T) {
 		t.Fatalf("fixture: the cross-bank entry was folded into the helper graph")
 	}
 	graphs = append(graphs, helper, writer)
-	got := AnalyzeColdValueProvenance(image, nil, graphs, graphs)
+	got := AnalyzeColdValueProvenance(image, nil, graphs, graphs, nil)
 	if want := []uint32{0x009100, 0x009110, 0x009200, 0x009210}; !slices.Equal(got.IndexedTargets, want) {
 		t.Fatalf("got %X want %X; %s", got.IndexedTargets, want, got.Summary())
 	}
@@ -323,7 +323,7 @@ func TestColdSlotDefinitionCallerPathAliases(t *testing.T) {
 			copy(image[14:], tt.store)    // loader: JSR $8800 -> the write
 			copy(image[0x112:], tt.store) // initializer: JSR $8800 -> the write
 			graphs := decodeColdFixture(t, image, 0x8000, 0x8100)
-			got := AnalyzeColdValueProvenance(image, nil, graphs, graphs)
+			got := AnalyzeColdValueProvenance(image, nil, graphs, graphs, nil)
 			if !slices.Equal(got.IndexedTargets, tt.want) {
 				t.Fatalf("got %X want %X; %s", got.IndexedTargets, tt.want, got.Summary())
 			}

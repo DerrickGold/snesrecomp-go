@@ -108,6 +108,12 @@ static inline void cpu_trace_block(CpuState *cpu, uint32 pc24) {
 void cpu_trace_block(CpuState *cpu, uint32 pc24);
 #endif
 
+/* Stands at the top of a block, for the promoted-body check: the widths it has
+ * code for. */
+#ifndef SR_BLOCK_WIDTHS
+#define SR_BLOCK_WIDTHS(cpu, m, x) ((void)0)
+#endif
+
 /* Recompiler traps report once per site (or unresolved target for shared stub
  * bodies) in EVERY build. These used to be
  * silent no-ops unless SNESRECOMP_TRACE was on, which meant a trap firing

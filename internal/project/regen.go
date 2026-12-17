@@ -19,6 +19,7 @@ import (
 )
 
 type RegenOptions struct {
+	Promotion          optimization.PromotionFlags
 	OptimizationReport string
 	Optimization       optimization.Request
 	Paths
@@ -126,7 +127,16 @@ func Regenerate(options RegenOptions) (RegenReport, error) {
 		options.Optimization.Manifest = resolveUnder(paths.Root, options.Optimization.Manifest)
 	}
 	step(stdout, fmt.Sprintf("Regenerating banks (%d workers)", options.Jobs))
+	var hostSources []string
+	for _, path := range options.Promotion.HostSources {
+		hostSources = append(hostSources, resolveUnder(paths.Root, path))
+	}
 	generation, err := regen.Run(regen.Options{
+		ProgramReport:      resolveUnder(paths.Root, options.Promotion.ProgramReport),
+		PromotedReport:     resolveUnder(paths.Root, options.Promotion.PromotedReport),
+		PromoteList:        resolveUnder(paths.Root, options.Promotion.PromoteList),
+		PromoteBudget:      options.Promotion.PromoteBudget,
+		HostSources:        hostSources,
 		ReservedPaths:      []string{resolveUnder(paths.Root, options.AnalysisDBPath), paths.FuncsHeader, paths.Metadata, paths.RTSReport, paths.RTSPrevious},
 		OptimizationReport: resolveUnder(paths.Root, options.OptimizationReport),
 		Optimization:       options.Optimization,

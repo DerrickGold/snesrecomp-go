@@ -64,7 +64,7 @@ var packing = []string{"packed-narrow", "packed-flow", "packed-literals", "packe
 // Keep the parser and the pass list in both drivers' help in sync.
 var passNames = func() []string {
 	names := slices.Concat(sortedKeys(semantic), portable, sharing, packing,
-		[]string{"packed-runs", "direct-routes", "tuned-ir", "composed-ir", "direct-wram"})
+		[]string{"packed-runs", "direct-routes", "tuned-ir", "composed-ir", "direct-wram", "promote-state", "promote-check", "drop-unreached"})
 	slices.Sort(names)
 	return names
 }()
@@ -162,6 +162,12 @@ func requirements(name string) []string {
 		return []string{"compact-code"}
 	case name == "composed-ir":
 		return []string{"tuned-ir", "dead-nz"}
+	case name == "promote-state":
+		return []string{"outline-function-entry"}
+	case name == "drop-unreached":
+		return []string{"promote-state"} // whose trace it goes by
+	case name == "promote-check":
+		return []string{"promote-state"}
 	case name == "direct-routes", name == "direct-wram":
 		return []string{"compact-code", "shipping"}
 	case slices.Contains(packing, name):
@@ -197,7 +203,7 @@ func Resolve(r Request, t Target) (Plan, error) {
 	case "O1", "O2", "O3":
 		add(r.Level, portable...)
 		if r.Level != "O1" {
-			add(r.Level, "graph-state", "region-memory", "region-profit", "share-region-bodies")
+			add(r.Level, "promote-state", "graph-state", "region-memory", "region-profit", "share-region-bodies")
 			// An optimization level never changes the port's call dispatch ABI.
 			if t.Explicit["direct-routes"] || slices.Contains(r.Overrides, "direct-routes") {
 				add(r.Level, "share-call-exits")

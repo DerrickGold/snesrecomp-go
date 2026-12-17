@@ -226,20 +226,15 @@ func (known CompactDefinitions) ShareIRFunctions(units map[string]string, stripE
 }
 
 func compactFunctionCallsKnown(body string) bool {
-	for _, match := range compactCallToken.FindAllStringSubmatch(body, -1) {
-		name := match[1]
+	return calledNames(body, func(name string) bool {
 		switch name {
 		case "if", "switch", "return", "WatchdogCheck", "RecompStackPop",
-			"sr_return_native", "sr_tail_transfer", "sr_function_enter", "sr_entry_mx_check", "sr_missing_mx_variant_warn":
-			continue
+			"sr_return_native", "sr_tail_transfer", "sr_function_enter", "sr_entry_mx_check", "sr_missing_mx_variant_warn",
+			"sr_read_wram8", "sr_read_wram16", "sr_write_wram8", "sr_write_wram16":
+			return true
 		}
-		if strings.HasPrefix(name, "cpu_") || strings.HasPrefix(name, "sr_compact_") ||
-			name == "sr_read_wram8" || name == "sr_read_wram16" || name == "sr_write_wram8" || name == "sr_write_wram16" {
-			continue
-		}
-		return false
-	}
-	return true
+		return strings.HasPrefix(name, "cpu_") || strings.HasPrefix(name, "sr_compact_")
+	})
 }
 
 func canonicalCompactFunction(body, owner, entry string) string {

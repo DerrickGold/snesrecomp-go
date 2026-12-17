@@ -27,6 +27,11 @@ type compactCallSite struct {
 }
 
 func (context *Context) compactCallRoute(address uint32, baseName string) string {
+	return context.callRoute(context.Compact, address, baseName)
+}
+
+// callRoute records the bodies of a routine at all four widths.
+func (context *Context) callRoute(catalog *CompactCatalog, address uint32, baseName string) string {
 	route := compactRoute{address: address}
 	survivors := context.variantsAt(address)
 	for i, pair := range allVariants {
@@ -38,9 +43,9 @@ func (context *Context) compactCallRoute(address uint32, baseName string) string
 		}
 	}
 	name := compactSymbol("route", fmt.Sprint(route))
-	context.Compact.mu.Lock()
-	context.Compact.routes[name] = route
-	context.Compact.mu.Unlock()
+	catalog.mu.Lock()
+	catalog.routes[name] = route
+	catalog.mu.Unlock()
 	return name
 }
 

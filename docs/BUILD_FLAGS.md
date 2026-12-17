@@ -23,6 +23,9 @@ names or block history.
 | `region-profit` | Requires `graph-state` and `region-state`. Check whether the extra work saved across blocks justifies an additional guarded copy of a local path. |
 | `share-region-bodies` | Requires `region-state`. Normalize instruction-local names before sharing otherwise identical implementations. |
 | `share-call-exits` | Requires `direct-routes`. Share the activation pop and return on exceptional call exits. Also part of `shared-calls`. |
+| `promote-state` | Enabled by `-O2` and `-O3` in ordinary and compact output. Disable with `-fno-promote-state`. Requires `outline-function-entry` and a full regeneration. Gives each routine that the trace of the whole program reaches a second C body with registers and flags in locals, direct work RAM access and direct calls. Anything it cannot prove continues in the ordinary body. See [promoted code](PROMOTED_CODE.md). |
+| `drop-unreached` | Explicit opt-in at every level. Requires `promote-state`. Leaves out the width variants that trace never enters, where it enters the same routine at other widths. A transfer that gets there anyway reports the missing variant. |
+| `promote-check` | Requires `promote-state`. Marks in the ordinary bodies where the host can look, so `runtime/tests/promoted` can play the host there. Not for shipping. |
 | `direct-wram` | Enabled by compact shipping. Replace provably in-range long-address transfers with direct WRAM operations. Disabling this pass leaves guarded region helpers independent. |
 | `ipl-streams` | Compact shipping, opt-in at every level. Enables `algorithm-ir` and [guarded startup sound transfers](ANALYSIS_USAGE.md#ordered-device-loops). Retains scalar polling on unsupported runtimes. |
 | `word-streams` | Opt-in. Enables `algorithm-ir` for [X-token word transfers](ANALYSIS_USAGE.md#ordered-device-loops). Requires compact shipping and remote packet support to batch. Independent of `ipl-streams`. |
@@ -250,6 +253,9 @@ those settings change. Defaults live in
 | `SNESRECOMP_FAST_BUS_HIROM_SIZE` | Unset. Supply a verified power-of-two image size in bytes for direct upper-half HiROM mapping at bus level 2. |
 | `SNESRECOMP_FAST_BUS_DSP1_WORDS` | Defaults on with a known HiROM size, off otherwise. Coalesce eligible DSP-1 register transfers. |
 | `SNESRECOMP_FAST_WRAM_CALLS` | `0`. Combine supported dispatch calls for unobserved low-WRAM frames in shipping builds. |
+| `SNESRECOMP_PROMOTED` | `1`. Include the runtime of [promoted code](PROMOTED_CODE.md). Set `0` for `call_boundary.c` in a port that generates none. |
+| `SNESRECOMP_PROMOTED_PORTABLE` | `0`. Use C that does not depend on the byte order in promoted code even where the host's order is known to match. For tests. |
+| `SNESRECOMP_PROMOTED_COUNTS` | Unset. A power of two above the number of promoted bodies counts how often each one runs. For measurements. |
 | `SNESRECOMP_ROM_PEEK` | Off by default. A paged platform may supply `sr_platform_rom_peek` to copy resident bytes without I/O, eviction, recency or observer changes. A miss leaves the destination untouched. Speculative word uploads retain scalar polling if a span is unavailable. |
 | `SNESRECOMP_ROM_PAGING`, `SNESRECOMP_ROM_WORD_ACCESS`, `SNESRECOMP_ROM_SHADOW` | Platform-specific ROM access. Word reads default off and need the platform read16 hook. Shadow checks retain observed access. |
 | `SNESRECOMP_HDMA_WORD_WRITES` | `1`. Combine unobserved paired register writes. Zero retains byte writes. |

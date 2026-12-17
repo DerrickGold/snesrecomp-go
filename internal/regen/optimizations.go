@@ -127,7 +127,7 @@ func resolveOptimizations(o *Options) (optimization.Plan, map[uint32]struct{}, e
 
 func (o Options) validateReportPaths() error {
 	autoScripts := o.ExperimentalScriptCalls == "auto"
-	if !autoScripts && o.Optimization.Manifest == "" && o.OptimizationReport == "" {
+	if !autoScripts && o.Optimization.Manifest == "" && o.OptimizationReport == "" && o.ProgramReport == "" && o.PromotedReport == "" {
 		return nil
 	}
 	paths := []string{
@@ -135,10 +135,13 @@ func (o Options) validateReportPaths() error {
 		filepath.Join(o.ConfigDir, "compact-code.json"), filepath.Join(o.ConfigDir, "compact-hot-pcs.txt"),
 		o.ROMPath, o.LoopRegionReport, o.RegionReport, o.ROMReadHints, o.ExperimentalPackedPlacement, o.ExperimentalScriptCalls,
 	}
+	paths = append(paths, o.PromoteList)
+	paths = append(paths, o.HostSources...)
 	paths = append(paths, o.ReservedPaths...)
 	paths = append(paths, o.ObservedDispatchCensus...)
 	type reportPath struct{ flag, path string }
-	outputs := []reportPath{{"--optimization-manifest", o.Optimization.Manifest}, {"--optimization-report", o.OptimizationReport}}
+	outputs := []reportPath{{"--optimization-manifest", o.Optimization.Manifest}, {"--optimization-report", o.OptimizationReport},
+		{"--program-report", o.ProgramReport}, {"--promoted-report", o.PromotedReport}}
 	if autoScripts {
 		report := filepath.Join(o.OutputDir, scriptCallsReport)
 		if _, err := os.Lstat(report); err == nil && !isGeneratedDiscovery(report) {

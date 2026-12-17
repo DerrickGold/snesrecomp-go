@@ -23,6 +23,7 @@ const unsigned g_dispatch_table_count = 0;
 bool g_sr_ppu_headless;
 
 enum { PollPC = 0x918230, Port = 0x2140, Ptr = 0x1a, Ret = 0x822e };
+static uint8 code_bank = PollPC >> 16;
 static Apu apu, expected_apu;
 static Dsp dsp;
 static Cart cart;
@@ -129,7 +130,7 @@ static void setup_unpolled(uint8 token, uint16 base, uint16 index, uint16 remain
     g_cpu.S = 0x1efu;
     g_cpu.D = 0x0200u;
     g_cpu.DB = 0x83;
-    g_cpu.PB = PollPC >> 16;
+    g_cpu.PB = code_bank;
     g_cpu.host_return_valid = 1;
     g_cpu.P = CPU_P_M | CPU_P_I | CPU_P_Z | CPU_P_D | CPU_P_C;
     cpu_p_to_mirrors(&g_cpu);
@@ -597,6 +598,12 @@ static void compare_words(void) {
     compare_word(0xff, 0x828010, 4, 4, 3, 2, 1, SR_CART_MAPPING_LOROM);
     compare_word(0x01, 0x828020, 2, 5, 4, 4, 0, SR_CART_MAPPING_HIROM);
     compare_word(0x24, 0xc0fffc, 2, 6, 5, 5, 0, SR_CART_MAPPING_HIROM);
+    /* The generated call names the bank that owns the code. The program can
+     * run the loop from the mirror. */
+    code_bank ^= 0x80u;
+    compare_word(0x21, 0x7efffc, 0, 5, 4, 4, 0, SR_CART_MAPPING_HIROM);
+    compare_word(0xff, 0x828010, 4, 4, 3, 2, 1, SR_CART_MAPPING_LOROM);
+    code_bank ^= 0x80u;
     for (unsigned n = 0; n <= SR_APU_PACKET_WORDS; ++n) {
         compare_word(0xf7, 0x7f0000, 100, 300, 32, n, 0, SR_CART_MAPPING_LOROM);
         if (n < SR_APU_PACKET_WORDS)

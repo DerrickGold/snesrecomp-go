@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,6 +25,7 @@ import (
 	"github.com/DerrickGold/snesrecomp-go/internal/ir"
 	"github.com/DerrickGold/snesrecomp-go/internal/ir/regions"
 	"github.com/DerrickGold/snesrecomp-go/internal/optimization"
+	"github.com/DerrickGold/snesrecomp-go/internal/promote"
 	"github.com/DerrickGold/snesrecomp-go/internal/rom"
 	"github.com/DerrickGold/snesrecomp-go/internal/script"
 	"github.com/DerrickGold/snesrecomp-go/internal/tooling"
@@ -108,10 +110,17 @@ type Options struct {
 	OptimizationReport          string
 	RegionReport                string
 	LoopRegionReport            string
-	RegionRoots                 []RegionRoot
-	RegionSelectors             []uint32
-	RegionDispatch              []RegionDispatch
-	Progress                    func(string, ...any)
+	PromotedReport              string
+	ProgramReport               string // see ProgramReport
+	// PromoteBudget is the most guest instructions that fast bodies may hold, or
+	// nil. PromoteList is a file that names routines, see readPromoteList.
+	PromoteBudget   *int
+	PromoteList     string
+	HostSources     []string
+	RegionRoots     []RegionRoot
+	RegionSelectors []uint32
+	RegionDispatch  []RegionDispatch
+	Progress        func(string, ...any)
 	// ExperimentalSharedContinuations is independent of the private graph budget.
 	ExperimentalSharedContinuations int
 }
@@ -249,6 +258,14 @@ type repository struct {
 	iplStreams                         map[ir.HandlerKey]map[decoder.DecodeKey]regions.IPLStream
 	wordStreams                        map[ir.HandlerKey]map[decoder.DecodeKey]regions.WordStream
 	regionState                        map[ir.HandlerKey][]*regions.StatePlan
+	collectPromoted                    bool
+	promotedRecords                    *codegen.CompactCatalog // the compact catalog, if there is one
+	promoteCheck                       bool
+	promoteChoice                      promote.Choice
+	program                            *promote.Program          // for the program report
+	calledBy                           map[string]map[string]int // helpers by function, for the same
+	software                           emitter.Software
+	promoted                           *promote.Program
 	shareIRRoutines                    bool
 	shareResolvedDispatch              bool
 	sharedIRRoutineStats               emitter.CompactIRFunctionStats
@@ -266,15 +283,19 @@ type repository struct {
 	exitMX                             map[decoder.Variant]decoder.MX
 	allDataRegions                     []decoder.DataRegion
 	discoveryCache                     *decoder.DiscoveryCache
+	coldValues                         tooling.ColdValueCache
 	forceVariants                      map[uint32][2]uint8
 	validVariants                      map[uint32]map[[2]uint8]struct{}
 	provenEquivalent                   map[uint32]map[[2]uint8]map[[2]uint8]struct{}
+	wantEquivalences                   bool
 	exactStaticVariants                map[codegen.Variant]struct{}
 	observedVariants                   map[codegen.Variant]struct{}
 	unresolved                         map[codegen.Variant]struct{}
 	cumulativeDirty                    map[codegen.Variant]struct{}
 	cumulativeEmit                     map[codegen.Variant]struct{}
 	cumulativePrune                    map[codegen.Variant]struct{}
+	dropped                            map[codegen.Variant]string // C names of what drop-unreached left out
+	hostNames                          map[string]bool            // variants the port's own C names
 }
 
 var bankConfigRE = regexp.MustCompile(`(?i)^bank([0-9a-f]+)\.cfg$`)
@@ -336,6 +357,9 @@ func Run(options Options) (Report, error) {
 	}
 	if options.LoopRegionReport != "" && (options.OnlyBanks != nil || options.ROMReadHintsOnly) {
 		return Report{}, fmt.Errorf("--loop-region-report requires full regeneration")
+	}
+	if options.PromotedReport != "" && options.OnlyBanks != nil {
+		return Report{}, fmt.Errorf("--promoted-report requires full regeneration")
 	}
 	if options.RegionReport != "" && options.OnlyBanks != nil {
 		return Report{}, fmt.Errorf("--region-report requires whole-ROM regeneration")
@@ -667,6 +691,34 @@ func Run(options Options) (Report, error) {
 	repo.pruneProvenCallMX = options.PruneProvenCallMX
 	repo.eliminateDeadNZ = plan.Enabled["dead-nz"]
 	repo.directWRAM = plan.Enabled["direct-wram"]
+	repo.collectPromoted = plan.Enabled["promote-state"] || options.ProgramReport != ""
+	repo.promoteCheck = plan.Enabled["promote-check"]
+	if options.PromoteBudget != nil || options.PromoteList != "" {
+		if !plan.Enabled["promote-state"] {
+			return Report{}, fmt.Errorf("--promote-budget and --promote-list require -fpromote-state")
+		}
+		choice, err := readPromoteList(options.PromoteList)
+		if err != nil {
+			return Report{}, err
+		}
+		if options.PromoteBudget != nil {
+			if *options.PromoteBudget < 0 {
+				return Report{}, fmt.Errorf("--promote-budget cannot be negative")
+			}
+			choice.Limited, choice.Budget = true, *options.PromoteBudget
+		}
+		repo.promoteChoice = choice
+	}
+	if options.PromotedReport != "" && !plan.Enabled["promote-state"] {
+		return Report{}, fmt.Errorf("--promoted-report requires -fpromote-state")
+	}
+	if repo.collectPromoted && options.OnlyBanks != nil {
+		return Report{}, fmt.Errorf("-fpromote-state and --program-report trace the whole program and cannot regenerate single banks")
+	}
+	if repo.hostNames, err = namedVariants(options.HostSources); err != nil {
+		return Report{}, fmt.Errorf("--host-source: %w", err)
+	}
+	repo.software = emitter.SoftwareInterrupts(repo.image)
 	if options.ROMReadHints != "" {
 		repo.readHints = &ROMReadHints{}
 	}
@@ -763,6 +815,8 @@ func Run(options Options) (Report, error) {
 	logf("emitting %d function variants with %d workers", report.FinalEntries, options.Jobs)
 	var results map[byte][]*emitter.FunctionResult
 	var contexts []*codegen.Context
+	// Only the pruning below asks which widths decode alike.
+	repo.wantEquivalences = true
 	for prunePass := 0; prunePass < variantPrunePassLimit; prunePass++ {
 		results, contexts, err = repo.emitFunctions(options.Jobs, options.OnlyBanks)
 		if err != nil {
@@ -780,6 +834,8 @@ func Run(options Options) (Report, error) {
 				variantPrunePassLimit)
 		}
 	}
+	repo.wantEquivalences = false
+
 	loops, err := repo.loopRegions(results)
 	if err != nil {
 		return report, err
@@ -824,6 +880,37 @@ func Run(options Options) (Report, error) {
 	if semantic.RegionAddresses {
 		for _, p := range loops.State {
 			p.PlanAddresses()
+		}
+	}
+	if repo.collectPromoted {
+		program := repo.planPromoted(results)
+		repo.collectPromoted = false
+		if options.ProgramReport != "" {
+			repo.program = program
+		}
+		if plan.Enabled["promote-state"] {
+			repo.promoted = program
+		}
+	}
+	if repo.promoted != nil {
+		logf("promoted state: %s", repo.promoted.Summary())
+		logf("promoted stops: %v", repo.promoted.Stops())
+		if plan.Enabled["drop-unreached"] {
+			dropped, kept := repo.dropUnreached(results)
+			logf("unreached widths: left out %d variants, kept %d", dropped, kept)
+		}
+		if options.PromotedReport != "" {
+			if err := repo.reportPromoted(options.PromotedReport); err != nil {
+				return report, err
+			}
+		}
+		if repo.compactCatalog == nil {
+			// The compact passes below emit everything once more. Ordinary
+			// output has to do that here to get the promoted bodies.
+			repo.promotedRecords = codegen.NewCompactCatalog()
+			if results, contexts, err = repo.emitFunctions(options.Jobs, options.OnlyBanks); err != nil {
+				return report, err
+			}
 		}
 	}
 	if repo.compactCatalog != nil {
@@ -926,7 +1013,7 @@ func Run(options Options) (Report, error) {
 			repo.scriptPublicEntries = plan.public
 			logf("automatic scripts: selected %d indexed call sites", len(plan.sites))
 		}
-		if (repo.autoScriptCalls && len(repo.scriptCallSites) != 0) ||
+		if repo.promoted != nil || (repo.autoScriptCalls && len(repo.scriptCallSites) != 0) ||
 			len(repo.indexedReturns) > 0 || len(repo.threadedPrefixes) > 0 || len(repo.lookupPlans) > 0 || len(repo.iplStreams) > 0 || len(repo.wordStreams) > 0 ||
 			len(repo.regionState) > 0 || repo.semantic.NeedsInterruptFlow() || len(repo.threadedPlans) > 0 ||
 			len(repo.compactMacroSelection) > 0 || repo.semantic.Summaries || repo.semantic.Library ||
@@ -1029,6 +1116,12 @@ func Run(options Options) (Report, error) {
 	if err != nil {
 		return report, err
 	}
+	if options.ProgramReport != "" {
+		if err := repo.writeProgramReport(options.ProgramReport, results); err != nil {
+			return report, err
+		}
+	}
+
 	report.Files, report.ChangedFiles = files, changed
 	report.GeneratedSHA256 = repo.generatedSHA256
 	report.OutlinedEntries = repo.outlinedEntries
@@ -1343,6 +1436,22 @@ func (repo *repository) reportIndexProvenance(graphs []*decoder.Graph, jobs int)
 	}
 }
 
+// sideBySide runs analyses that only read the program, each on a core of its
+// own if there may be more than one job, and joins what they find in order.
+func sideBySide(jobs int, analyses ...func() []uint32) []uint32 {
+	found := make([][]uint32, len(analyses))
+	var wait sync.WaitGroup
+	for i, analysis := range analyses {
+		if jobs < 2 {
+			found[i] = analysis()
+			continue
+		}
+		wait.Go(func() { found[i] = analysis() })
+	}
+	wait.Wait()
+	return slices.Concat(found...)
+}
+
 func (repo *repository) discoverVariants(jobs int) (int, error) {
 	totalAdded := 0
 	for round := 0; round < variantDiscoveryRoundLimit; round++ {
@@ -1400,18 +1509,28 @@ func (repo *repository) discoverVariants(jobs int) (int, error) {
 			return totalAdded, firstErr
 		}
 		if repo.experimentalStoredTargets {
-			addresses := decoder.StoredAddressReferences(repo.image, graphs)
-			addresses = append(addresses, decoder.ForwardedFieldLiteralTargets(repo.image, fieldGraphs)...)
-			addresses = append(addresses, decoder.StackedFieldTableTargetsWithOpenPrefixes(repo.image, graphs, fieldGraphs, repo.allDataRegions)...)
-			addresses = append(addresses, decoder.OpenDispatchColdTargets(repo.image, fieldGraphs, repo.allDataRegions)...)
-			addresses = append(addresses, decoder.StoredTableDispatchTargets(repo.image, fieldGraphs, repo.allDataRegions)...)
-			addresses = append(addresses, decoder.LiteralLongPointerTargets(repo.image, fieldGraphs, repo.allDataRegions)...)
-			// Native stack inventories must not mine a body replaced by an
-			// authored HLE/width/control-flow policy either.
-			for _, graph := range fieldGraphs {
-				addresses = append(addresses, decoder.PushedReturnTargets(graph)...)
-				addresses = append(addresses, decoder.PEIReturnTargets(graph)...)
-			}
+			addresses := sideBySide(jobs,
+				func() []uint32 { return decoder.StoredAddressReferences(repo.image, graphs) },
+				func() []uint32 { return decoder.ForwardedFieldLiteralTargets(repo.image, fieldGraphs) },
+				func() []uint32 {
+					return decoder.StackedFieldTableTargetsWithOpenPrefixes(repo.image, graphs, fieldGraphs, repo.allDataRegions)
+				},
+				func() []uint32 { return decoder.OpenDispatchColdTargets(repo.image, fieldGraphs, repo.allDataRegions) },
+				func() []uint32 {
+					return decoder.StoredTableDispatchTargets(repo.image, fieldGraphs, repo.allDataRegions)
+				},
+				func() []uint32 {
+					return decoder.LiteralLongPointerTargets(repo.image, fieldGraphs, repo.allDataRegions)
+				},
+				func() (found []uint32) {
+					// Native stack inventories must not mine a body replaced by an
+					// authored HLE/width/control-flow policy either.
+					for _, graph := range fieldGraphs {
+						found = append(found, decoder.PushedReturnTargets(graph)...)
+						found = append(found, decoder.PEIReturnTargets(graph)...)
+					}
+					return found
+				})
 			for _, address := range addresses {
 				for m := uint8(0); m < 2; m++ {
 					for x := uint8(0); x < 2; x++ {
@@ -1456,14 +1575,19 @@ func (repo *repository) discoverVariants(jobs int) (int, error) {
 			for _, bank := range repo.banks {
 				configs[bank.ID] = bank.Config
 			}
-			targets := tooling.FiniteStoredTableTargets(repo.image, configs, graphs, fieldGraphs)
-			values := tooling.AnalyzeColdValueProvenance(repo.image, configs, graphs, fieldGraphs)
-			fmt.Fprintln(os.Stderr, "v2regen:", values.Summary())
-			targets = append(targets, values.Targets...)
-			targets = append(targets, tooling.QueuedCallbackTargets(repo.image, configs, graphs, fieldGraphs)...)
-			inventory := tooling.AnalyzeDecodedCommands(repo.image, configs, graphs, fieldGraphs)
+			targets := sideBySide(jobs,
+				func() []uint32 { return tooling.FiniteStoredTableTargets(repo.image, configs, graphs, fieldGraphs) },
+				func() []uint32 {
+					values := tooling.AnalyzeColdValueProvenance(repo.image, configs, graphs, fieldGraphs, &repo.coldValues)
+					fmt.Fprintln(os.Stderr, "v2regen:", values.Summary())
+					return values.Targets
+				},
+				func() []uint32 { return tooling.QueuedCallbackTargets(repo.image, configs, graphs, fieldGraphs) },
+				func() []uint32 {
+					return tooling.AnalyzeDecodedCommands(repo.image, configs, graphs, fieldGraphs).Targets
+				})
 			cold := make(map[codegen.Variant]variantDemandEvidence)
-			for _, address := range append(targets, inventory.Targets...) {
+			for _, address := range targets {
 				for m := uint8(0); m < 2; m++ {
 					for x := uint8(0); x < 2; x++ {
 						cold[codegen.Variant{Address: address, M: m, X: x}] = variantDemandEvidence{}
@@ -2122,7 +2246,10 @@ func (repo *repository) functionOptions(bank *bankState, entry config.Entry, dec
 	context.ForceVariantAt = repo.forceVariants
 	context.ValidVariants = repo.validVariants
 	context.ProvenEquivalent = repo.provenEquivalent
-	context.Compact = repo.compactCatalog
+	context.Compact, context.Promoted = repo.compactCatalog, repo.promotedRecords
+	if context.Compact != nil {
+		context.Promoted = context.Compact // every pass has a new one
+	}
 	context.OutlineTailTransfers = repo.outlineTailTransfers
 	context.NativeHotPaths = repo.nativeHotPaths
 	context.TuneCompactIR = repo.tuneCompactIR
@@ -2141,6 +2268,7 @@ func (repo *repository) functionOptions(bank *bankState, entry config.Entry, dec
 		exit = &copy
 	}
 	return emitter.FunctionOptions{
+		CollectPromoted: repo.collectPromoted, Equivalences: repo.wantEquivalences, Promoted: repo.promoted, CheckPromoted: repo.promoteCheck, Software: repo.software,
 		IPLStreams:      repo.iplStreams[ir.HandlerKey(entryVariant(bank.ID, entry))],
 		WordStreams:     repo.wordStreams[ir.HandlerKey(entryVariant(bank.ID, entry))],
 		ThreadedPrefix:  repo.threadedPrefixes[ir.HandlerKey(entryVariant(bank.ID, entry))],

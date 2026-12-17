@@ -148,6 +148,7 @@ staged libraries. Both paths can link the portable runner.`)
 }
 
 type regenFlags struct {
+	promotion                                                          *optimization.PromotionFlags
 	optimizationReport                                                 string
 	optimization                                                       optimization.Request
 	root, rom, cfgDir, genDir, funcs, metadata, rtsReport, rtsPrevious string
@@ -165,7 +166,7 @@ type regenFlags struct {
 }
 
 func addRegenFlags(flags *flag.FlagSet) *regenFlags {
-	values := &regenFlags{}
+	values := &regenFlags{promotion: optimization.RegisterPromotion(flags)}
 	optimization.Register(flags, &values.optimization)
 	flags.StringVar(&values.optimizationReport, "optimization-report", "", "full compact regeneration sites, hook contexts and locality hints (JSON)")
 	flags.StringVar(&values.root, "root", ".", "game project root")
@@ -208,6 +209,7 @@ func (values *regenFlags) options() project.RegenOptions {
 	paths.ToolchainDir = values.toolchainDir
 	return project.RegenOptions{
 		OptimizationReport: values.optimizationReport,
+		Promotion:          *values.promotion,
 		Optimization:       values.optimization,
 		Paths:              paths, Jobs: values.jobs, AllowStubs: values.allowStubs,
 		ExperimentalProvenAnalysis: values.provenAnalysis, ExperimentalStoredTargets: values.storedTargets, ExperimentalInternalTails: values.internalTails,

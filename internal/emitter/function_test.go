@@ -254,7 +254,7 @@ func TestSplitImmediateGarbageTrapRequiresSurvivingSibling(t *testing.T) {
 func TestEquivalentVariantCoverageIsCollected(t *testing.T) {
 	image := make(rom.Image, 0x8000)
 	copy(image, []byte{0xA2, 0x05, 0x60}) // X width changes; M does not.
-	result, err := EmitFunction(image, 0, 0x8000, 0, 1, FunctionOptions{Name: "Equivalent"})
+	result, err := EmitFunction(image, 0, 0x8000, 0, 1, FunctionOptions{Name: "Equivalent", Equivalences: true})
 	if err != nil {
 		t.Fatalf("EmitFunction: %v", err)
 	}

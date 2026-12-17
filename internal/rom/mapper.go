@@ -89,6 +89,20 @@ func (image Image) Header() Header {
 
 func (image Image) Mapper() Mapper { return image.Header().Mapper }
 
+// Chip names the coprocessor on the cartridge, or is empty. Only a header with
+// a valid checksum pair counts.
+func (image Image) Chip() string {
+	h := image.Header()
+	if h.Offset+0x40 > len(image) {
+		return ""
+	}
+	p := image[h.Offset:]
+	if (uint16(p[0x1c])|uint16(p[0x1d])<<8)^(uint16(p[0x1e])|uint16(p[0x1f])<<8) == 0xffff && p[0x16] >= 3 && p[0x16] <= 5 {
+		return "dsp"
+	}
+	return ""
+}
+
 // ValidateMapping fails closed for positively identified unsupported layouts.
 // Headerless synthetic fixtures retain their historical LoROM interpretation.
 func (image Image) ValidateMapping() error {

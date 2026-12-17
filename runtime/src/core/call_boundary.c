@@ -256,3 +256,8 @@ NOINLINE int sr_call_row(CpuState *cpu, uint16 entry_stack, const char *caller,
     return call_site(cpu, entry_stack, caller, &view);
 }
 #endif
+
+/* The runtime of promoted bodies rebuilds these envelopes. */
+#if SNESRECOMP_PROMOTED
+#include "promoted.inc"
+#endif

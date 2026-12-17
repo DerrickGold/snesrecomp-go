@@ -43,6 +43,12 @@ func TestGameAgnosticBoundary(t *testing.T) {
 			return walkErr
 		}
 		if entry.IsDir() {
+			// A linked checkout has its own boundary test and module root.
+			if path != "." {
+				if fi, err := os.Stat(filepath.Join(path, ".git")); err == nil && fi.Mode().IsRegular() {
+					return filepath.SkipDir
+				}
+			}
 			if path == ".git" || path == "build" || path == filepath.Join("runtime", "build") || path == filepath.Join("runtime", "development") {
 				return filepath.SkipDir
 			}

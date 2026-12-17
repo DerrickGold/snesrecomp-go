@@ -33,11 +33,20 @@ type compactDispatch struct {
 // transfer. Empty entries remain empty. The caller owns the continuation
 // and the handling of returns that must leave its activation.
 func (context *Context) CompactDispatchTable(site CompactDispatchSite, addresses []uint32, targets []string) string {
+	return context.dispatchTable(context.Compact, site, addresses, targets)
+}
+
+// PromotedDispatchTable does the same for a promoted body.
+func (context *Context) PromotedDispatchTable(site CompactDispatchSite, addresses []uint32, targets []string) string {
+	return context.dispatchTable(context.Promoted, site, addresses, targets)
+}
+
+func (context *Context) dispatchTable(catalog *CompactCatalog, site CompactDispatchSite, addresses []uint32, targets []string) string {
 	routes := make([]string, len(addresses))
 	hasTarget := false
 	for i, address := range addresses {
 		if address != 0 {
-			routes[i] = context.compactCallRoute(address&0xffffff, targets[i])
+			routes[i] = context.callRoute(catalog, address&0xffffff, targets[i])
 			hasTarget = true
 		}
 	}
@@ -45,9 +54,9 @@ func (context *Context) CompactDispatchTable(site CompactDispatchSite, addresses
 		return ""
 	}
 	name := compactSymbol("dispatch", fmt.Sprintf("%v:%s", site, strings.Join(routes, ",")))
-	context.Compact.mu.Lock()
-	context.Compact.dispatches[name] = compactDispatch{site: site, routes: routes}
-	context.Compact.mu.Unlock()
+	catalog.mu.Lock()
+	catalog.dispatches[name] = compactDispatch{site: site, routes: routes}
+	catalog.mu.Unlock()
 	return name
 }
 
@@ -134,7 +143,7 @@ NOINLINE int sr_compact_dispatch_indexed(CpuState *cpu, const SrCompactDispatchS
     cpu_trace_resolved_dispatch(cpu, address, site->trace_pc);
 #endif
     const uint8 saved_pb = cpu->PB;
-    const uint8 target_bank = (uint8)(address >> 16);
+    const uint8 target_bank = site->divisor == 3 ? (uint8)(address >> 16) : cpu_near_bank(cpu, (uint8)(address >> 16));
     cpu_trace_pb_change(cpu, 0, saved_pb, target_bank, CPU_TR_JSL);
     cpu->PB = target_bank;
     const unsigned mx = ((cpu->m_flag & 1u) << 1) | (cpu->x_flag & 1u);

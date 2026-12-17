@@ -3,7 +3,9 @@
 // reached with different M/X modes remains distinct.
 package cfg
 
-import "github.com/DerrickGold/snesrecomp-go/internal/decoder"
+import (
+	"github.com/DerrickGold/snesrecomp-go/internal/decoder"
+)
 
 var blockEnders = map[string]bool{
 	"RTS": true, "RTL": true, "RTI": true, "STP": true, "WAI": true, "BRK": true,
@@ -18,7 +20,14 @@ type Block struct {
 	Instructions []*decoder.DecodedInstruction
 	Successors   []decoder.DecodeKey
 	Predecessors []decoder.DecodeKey
+	// Lead is where the block would start without any split. The generated
+	// code reports that PC as its position, so a split stays invisible.
+	Lead uint32
 }
+
+// Ends says the last instruction transfers control. Other blocks run on into
+// the next one.
+func (block *Block) Ends() bool { return blockEnders[block.Last().Instruction.Mnemonic] }
 
 func (block *Block) Last() *decoder.DecodedInstruction {
 	return block.Instructions[len(block.Instructions)-1]
@@ -32,15 +41,24 @@ type Graph struct {
 	DominanceFrontier map[decoder.DecodeKey]map[decoder.DecodeKey]struct{}
 }
 
-func Build(graph *decoder.Graph) *Graph {
+func Build(graph *decoder.Graph) *Graph { return BuildSplit(graph, nil) }
+
+// Split asks for a block boundary on either side of an instruction.
+type Split struct{ Before, After bool }
+
+// BuildSplit adds boundaries that control flow alone does not call for.
+func BuildSplit(graph *decoder.Graph, split func(*decoder.DecodedInstruction) Split) *Graph {
 	predecessors := make(map[decoder.DecodeKey][]decoder.DecodeKey)
 	for _, key := range graph.Order {
 		for _, successor := range graph.Instructions[key].Successors {
 			predecessors[successor] = append(predecessors[successor], key)
 		}
 	}
-	leaders := identifyLeaders(graph, predecessors)
+	leaders := identifyLeaders(graph, predecessors, split)
 	blocks, order := buildBlocks(graph, leaders)
+	if split != nil {
+		findLeads(graph, blocks, identifyLeaders(graph, predecessors, nil))
+	}
 	dominators := computeDominators(blocks, graph.Entry)
 	return &Graph{
 		Entry:             graph.Entry,
@@ -51,11 +69,19 @@ func Build(graph *decoder.Graph) *Graph {
 	}
 }
 
-func identifyLeaders(graph *decoder.Graph, predecessors map[decoder.DecodeKey][]decoder.DecodeKey) map[decoder.DecodeKey]struct{} {
+func identifyLeaders(graph *decoder.Graph, predecessors map[decoder.DecodeKey][]decoder.DecodeKey, split func(*decoder.DecodedInstruction) Split) map[decoder.DecodeKey]struct{} {
 	leaders := map[decoder.DecodeKey]struct{}{graph.Entry: {}}
 	for _, key := range graph.Order {
 		instruction := graph.Instructions[key]
-		if !blockEnders[instruction.Instruction.Mnemonic] && len(instruction.Successors) == 1 {
+		var at Split
+		if split != nil {
+			at = split(instruction)
+		}
+		if at.Before {
+			leaders[key] = struct{}{}
+		}
+		if !blockEnders[instruction.Instruction.Mnemonic] && len(instruction.Successors) == 1 &&
+			!at.After {
 			continue
 		}
 		for _, successor := range instruction.Successors {
@@ -108,6 +134,7 @@ func buildBlocks(graph *decoder.Graph, leaders map[decoder.DecodeKey]struct{}) (
 		}
 		last := instructions[len(instructions)-1]
 		blocks[leader] = &Block{
+			Lead:         leader.PC & 0xffffff,
 			Entry:        leader,
 			Instructions: instructions,
 			Successors:   append([]decoder.DecodeKey(nil), last.Successors...),
@@ -122,6 +149,21 @@ func buildBlocks(graph *decoder.Graph, leaders map[decoder.DecodeKey]struct{}) (
 		}
 	}
 	return blocks, order
+}
+
+// findLeads walks from every natural leader through the blocks a split cut off.
+func findLeads(graph *decoder.Graph, blocks map[decoder.DecodeKey]*Block, natural map[decoder.DecodeKey]struct{}) {
+	for leader := range natural {
+		b := blocks[leader]
+		for b != nil && len(b.Successors) == 1 {
+			next := b.Successors[0]
+			if _, found := natural[next]; found || blocks[next] == nil {
+				break
+			}
+			blocks[next].Lead = leader.PC & 0xffffff
+			b = blocks[next]
+		}
+	}
 }
 
 // computeDominators implements the iterative Cooper-Harvey-Kennedy algorithm.

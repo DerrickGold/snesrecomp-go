@@ -890,6 +890,7 @@ func regenerate(args []string) error {
 	romReadHintsOnly := flags.Bool("rom-read-hints-only", false, "stop before C emission after writing --rom-read-hints")
 	optimizationReport := flags.String("optimization-report", "", "write compact sites, proof decisions, hook contexts and locality hints to JSON")
 	loopRegionReport := flags.String("loop-region-report", "", "write interprocedural loop coverage and continuation boundaries to JSON")
+	promotion := optimization.RegisterPromotion(flags)
 	regionReport := flags.String("region-report", "", "write a report of lowered IR regions and known paths to this JSON file")
 	var regionRoots []regen.RegionRoot
 	flags.Func("region-root", "group and hexadecimal guest entry GROUP=BB:AAAA (repeatable, requires --region-report)", func(value string) error {
@@ -1064,6 +1065,11 @@ func regenerate(args []string) error {
 		OptimizationReport:            *optimizationReport,
 		RegionReport:                  *regionReport,
 		LoopRegionReport:              *loopRegionReport,
+		PromotedReport:                promotion.PromotedReport,
+		ProgramReport:                 promotion.ProgramReport,
+		PromoteBudget:                 promotion.PromoteBudget,
+		PromoteList:                   promotion.PromoteList,
+		HostSources:                   promotion.HostSources,
 		RegionRoots:                   regionRoots,
 		RegionSelectors:               regionSelectors,
 		RegionDispatch:                regionDispatch,

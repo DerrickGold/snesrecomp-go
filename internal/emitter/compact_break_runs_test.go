@@ -24,7 +24,7 @@ func TestCompactBreakRunsKeepsAlternateEntryAndExit(t *testing.T) {
 	}
 	lines[order[10]] = []string{"return RECOMP_RETURN_NORMAL;"}
 	lines[order[11]] = []string{"goto " + label(order[5]) + ";"}
-	kept := compactBreakRuns(flow, order, lines)
+	kept := compactBreakRuns(flow, order, lines, func(decoder.DecodeKey) bool { return false })
 	if len(kept) != 4 || kept[0] != order[0] || kept[1] != order[5] || kept[2] != order[10] || kept[3] != order[11] {
 		t.Fatalf("unexpected labels: %v", kept)
 	}

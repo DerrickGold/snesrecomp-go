@@ -45,7 +45,7 @@ func TestColdValueSharedTableConsumers(t *testing.T) {
 	want := []uint32{0x019400, 0x019410, 0x019500, 0x019510}
 	var first ColdValueInventory
 	for n := 0; n < 2; n++ {
-		got := AnalyzeColdValueProvenance(image, nil, graphs, graphs)
+		got := AnalyzeColdValueProvenance(image, nil, graphs, graphs, nil)
 		if !got.Converged || !slices.Equal(got.Targets, want) {
 			t.Fatalf("got %X want %X; %s", got.Targets, want, got.Summary())
 		}
@@ -89,7 +89,7 @@ func TestColdValuePointerCallerCorrelation(t *testing.T) {
 		}
 		graphs = append(graphs, g)
 	}
-	got := AnalyzeColdValueProvenance(image, nil, graphs, graphs)
+	got := AnalyzeColdValueProvenance(image, nil, graphs, graphs, nil)
 	if !slices.Equal(got.Targets, []uint32{0x019500, 0x029510}) {
 		t.Fatalf("mixed callers: %X; %s", got.Targets, got.Summary())
 	}
@@ -123,7 +123,7 @@ func TestColdValueOwnershipAndCycles(t *testing.T) {
 				graphs[0] = g
 				want = nil
 			}
-			got := AnalyzeColdValueProvenance(image, configs, graphs, graphs)
+			got := AnalyzeColdValueProvenance(image, configs, graphs, graphs, nil)
 			if !got.Converged || !slices.Equal(got.Targets, want) {
 				t.Fatalf("got %X want %X; %s", got.Targets, want, got.Summary())
 			}
@@ -145,7 +145,7 @@ func TestColdValueRawMaskedWordsAreNotSavedHandlers(t *testing.T) {
 		}
 		graphs = append(graphs, g)
 	}
-	got := AnalyzeColdValueProvenance(image, nil, graphs, graphs)
+	got := AnalyzeColdValueProvenance(image, nil, graphs, graphs, nil)
 	if len(got.Targets) != 0 || !slices.Contains(got.Boundaries, "unbounded_saved_pointer_word") {
 		t.Fatalf("mask manufactured table ownership: %+v", got)
 	}
@@ -162,7 +162,7 @@ func TestColdValueKnownBankIsNotReplacedByTableHypothesis(t *testing.T) {
 		t.Fatal(err)
 	}
 	graphs[0] = g
-	got := AnalyzeColdValueProvenance(image, nil, graphs, graphs)
+	got := AnalyzeColdValueProvenance(image, nil, graphs, graphs, nil)
 	if len(got.LongPointerTargets) != 0 {
 		t.Fatalf("overrode native DB: %X", got.LongPointerTargets)
 	}
@@ -194,7 +194,7 @@ func TestColdValueBusySetterDoesNotLoseAllCallerArguments(t *testing.T) {
 		}
 		graphs = append(graphs, g)
 	}
-	got := AnalyzeColdValueProvenance(image, nil, graphs, graphs)
+	got := AnalyzeColdValueProvenance(image, nil, graphs, graphs, nil)
 	if !slices.Equal(got.LongPointerTargets, want) {
 		t.Fatalf("lost busy setter callers: %X; %s", got.LongPointerTargets, got.Summary())
 	}

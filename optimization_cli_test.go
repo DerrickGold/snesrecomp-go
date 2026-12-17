@@ -33,8 +33,10 @@ func TestPresetDriverParity(t *testing.T) {
 		{"-O0"}, {"-O1"}, {"-O2"}, {"-O2", "--compact-code", "--profile=shipping"},
 		{"-O3", "--compact-code", "--profile=shipping", "-fno-algorithm-fill"},
 		{"-Os"}, {"-Oz", "--profile=shipping"},
+		{"-O2", "-fno-promote-state"},
+		{"-O2", "-fdrop-unreached", "--host-source", "recomp", "--program-report", "reports/program.json", "--promoted-report", "reports/blocks.json", "--promote-budget", "10"},
 	} {
-		var previous []byte
+		var previous, previousProgram, previousBlocks []byte
 		for _, tool := range []string{"snesbuild", "v2regen"} {
 			folder := tool + test[0]
 			args := append([]string{"regen", "--out-dir", folder, "--optimization-manifest", folder + "/resolved.json"}, test...)
@@ -59,6 +61,19 @@ func TestPresetDriverParity(t *testing.T) {
 				t.Fatalf("drivers resolved %v differently:\n%s\n%s", test, previous, data)
 			}
 			previous = data
+			if len(test) > 1 && test[1] == "-fdrop-unreached" {
+				for name, last := range map[string]*[]byte{"program.json": &previousProgram, "blocks.json": &previousBlocks} {
+					path := filepath.Join(root, "reports", name)
+					got, err := os.ReadFile(path)
+					if err != nil || !json.Valid(got) || (*last != nil && !bytes.Equal(got, *last)) {
+						t.Fatalf("%s %s: missing, invalid or different report: %v", tool, name, err)
+					}
+					*last = got
+					if err := os.Remove(path); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
 		}
 	}
 

@@ -43,6 +43,24 @@ func TestPresets(t *testing.T) {
 	}
 }
 
+func TestPromotionLevels(t *testing.T) {
+	for _, target := range []Target{{}, {Compact: true}, {Compact: true, Shipping: true, HasNativeExceptions: true}} {
+		for _, level := range []string{"", "O0", "O1", "O2", "O3", "Os", "Oz"} {
+			want := level == "O2" || level == "O3"
+			p, err := Resolve(Request{Level: level}, target)
+			if err != nil || p.Enabled["promote-state"] != want || p.Enabled["drop-unreached"] || p.Enabled["promote-check"] {
+				t.Fatalf("%q on %+v: %v %+v", level, target, err, p)
+			}
+			for _, off := range []string{"no-promote-state", "no-outline-function-entry"} {
+				p, err := Resolve(Request{Level: level, Overrides: []string{off}}, target)
+				if err != nil || p.Enabled["promote-state"] {
+					t.Fatalf("%q: %s did not disable promotion: %v", level, off, err)
+				}
+			}
+		}
+	}
+}
+
 func TestDependencyOverrides(t *testing.T) {
 	target := Target{Compact: true, Shipping: true}
 	for _, tt := range []struct {

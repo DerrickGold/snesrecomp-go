@@ -287,6 +287,12 @@ RecompReturn sr_return_plain_long(CpuState *cpu, uint32 entry_context,
                              (return_origin), (flags)))
 #endif
 
+/* PB for a target in the bank that runs. Generated code names the bank that
+ * owns the code. The program can run it from the mirror, for its faster ROM. */
+static inline uint8 cpu_near_bank(const CpuState *cpu, uint8 bank) {
+    return (cpu->PB ^ bank) == 0x80 && (bank & 0x7fu) < 0x40u ? cpu->PB : bank;
+}
+
 static inline uint8 cpu_read_b(const CpuState *cpu) {
     return (uint8)(cpu->A >> 8);
 }
@@ -730,10 +736,10 @@ RecompReturn sr_tail_transfer(CpuState *cpu, uint32 entry, uint32 target, uint32
  * including on a missing body or an exact return to the active caller. */
 RecompReturn sr_indirect_tail_transfer(CpuState *cpu, uint32 entry,
                                       uint32 target, uint32 source_pc24);
-/* Compact indexed JSR. A negative result resumes at the live M/X.
+/* Indexed JSR in one call. A negative result resumes at the live M/X.
  * Otherwise the activation is already popped and the caller must return the result. */
-#if SNESRECOMP_COMPACT_SHIPPING
 int sr_call_indexed(CpuState *cpu, uint16 entry_stack, uint32 site, uint16 base);
+#if SNESRECOMP_COMPACT_SHIPPING
 /* Opt-in threaded continuations use the resolved first body of an indexed
  * call directly. The return and fallback contracts match sr_call_indexed. */
 int sr_call_indexed_resolved(CpuState *cpu, uint16 entry_stack, uint32 site, uint16 base);
@@ -845,6 +851,8 @@ void cpu_yield_execution(void (*yield_to_host)(void *), void *context);
 
 /* Taken self-edge of an idempotent byte poll of HVBJOY. */
 void cpu_poll_beam(CpuState *cpu);
+/* Whether the game module asked for a callback in front of every block. */
+bool sr_has_execution_checkpoint(void);
 
 /* Generated interrupt helpers check their entire stack range separately. */
 bool sr_interrupt_stack_ready(const CpuState *cpu);

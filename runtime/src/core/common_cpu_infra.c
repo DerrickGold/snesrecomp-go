@@ -31,6 +31,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* PB names the bank of the loop at pc, or its mirror for fast ROM. */
+static inline bool sr_runs_at(const CpuState *cpu, uint32 pc) {
+    const unsigned other = cpu->PB ^ (pc >> 16 & 0xffu);
+    return other == 0 || (other == 0x80u && (cpu->PB & 0x7fu) < 0x40u);
+}
+
 enum { kNativeContinuationPcMask = 0xffffff };
 
 SNESRECOMP_HOT_DISPATCH_BSS Snes *g_snes;
@@ -648,6 +654,8 @@ void cpu_poll_wait(CpuState *cpu, uint32 resume_pc24,
     g_last_recomp_func = interrupted_name;
 }
 
+bool sr_has_execution_checkpoint(void) { return s_execution_checkpoint != NULL; }
+
 /* The emitter proves that repeating the same byte cannot change the
  * predicate or live CPU state. Never suppress observable loop headers. */
 void cpu_poll_beam(CpuState *cpu) {
@@ -733,7 +741,7 @@ static void offer_ipl_stream(CpuState *cpu, uint32 pc, uint16 address,
         g_snes->forceNmi || g_snes->nmiAvail || g_snes->inIrq ||
         g_snes->hIrqEnabled || g_snes->vIrqEnabled || !cpu->_flag_I ||
         cpu->emulation || cpu->m_flag != 1u || cpu->x_flag || cpu->_flag_Z ||
-        cpu->PB != (pc >> 16) || (cpu->DB & 0x40u) || address != 0x2140u ||
+        !sr_runs_at(cpu, pc) || (cpu->DB & 0x40u) || address != 0x2140u ||
         !g_sr_apu_backend || !g_sr_apu_backend->read_ports || !g_sr_apu_backend->transfer_packets ||
         g_sr_apu_backend->port_write || g_rtl_game_audio || g_sr_apu_trace)
         return;
@@ -871,7 +879,7 @@ bool cpu_offer_apu_word_stream(CpuState *cpu, uint32 pc, uint16 address,
     if (g_sr_apu_packet_wait || cpu != &g_cpu || !g_snes || cpu->ram != g_snes->ram ||
         !sr_interrupt_stack_ready(cpu) || s_execution_checkpoint_active ||
         cpu->m_flag || cpu->x_flag != 1u || cpu->_flag_Z || cpu->X > 0xffu || cpu->Y > 0xffu ||
-        cpu->PB != (pc >> 16) || (cpu->DB & 0x40u) || address != 0x2140u ||
+        !sr_runs_at(cpu, pc) || (cpu->DB & 0x40u) || address != 0x2140u ||
         !trace_pcs || !trace_count || trace_count > 9u ||
         !g_sr_apu_backend || !g_sr_apu_backend->read_ports || !g_sr_apu_backend->transfer_packets ||
         g_sr_apu_backend->port_write || g_rtl_game_audio || g_sr_apu_trace ||
