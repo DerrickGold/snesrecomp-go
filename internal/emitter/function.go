@@ -22,6 +22,7 @@ type FunctionOptions struct {
 	EliminateDeadNZ         bool // native-only option, compact lowering already does this
 	CollectThreaded         bool
 	Threaded                *ir.ThreadedPlan
+	ThreadedPrefix          bool
 	Name                    string
 	End                     *uint16
 	EntrySOffset            int
@@ -47,6 +48,9 @@ type FunctionOptions struct {
 	InventoryRegions        bool
 	InventoryLoops          bool
 	ShareIRRoutines         bool
+	// IPLStreams contains only proofs for this owner and its exact decoder keys.
+	IPLStreams  map[decoder.DecodeKey]regions.IPLStream
+	WordStreams map[decoder.DecodeKey]regions.WordStream
 	// ParkClosedWaits opts into the runner's non-returning WAI contract.
 	ParkClosedWaits   bool
 	RegionBody        *RegionBodyOptions
@@ -93,7 +97,15 @@ type RegionCall struct {
 	Selector   uint16
 }
 
+// ScriptBinding describes a real, split conditional entry. Both paths
+// share one guest implementation and the same original entry context.
+type ScriptBinding struct {
+	PC                               uint32
+	Entry, Predicate, Body, Declined string
+}
+
 type FunctionResult struct {
+	ScriptBinding             *ScriptBinding
 	patterns                  *patternInput
 	IROps                     codegen.IROperations
 	DirectWRAMTransfers       int
@@ -101,6 +113,7 @@ type FunctionResult struct {
 	LoopUnit                  *regions.Unit
 	InterruptCallees          []uint32 // local, statically resolved edges during discovery
 	ThreadedRoutine           *ir.ThreadedRoutine
+	IndexedReturn             *ir.ThreadedReturn
 	threaded                  *threadedBody
 	entryHeads                map[string]entryHead
 	NestedFlow                *ir.RoutineFlow
@@ -440,7 +453,7 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 		}
 		if c.Semantic != (codegen.SemanticOptions{}) {
 			graph := c.Semantic.GraphState && options.StripEntryNames && result.GarbageBRK == nil
-			state := (c.Semantic.Live || graph) && counted && options.RegionBody == nil && options.HLEFunctionIf.Function == "" && options.TailCallPC == nil && !options.HLESPCUpload
+			state := (c.Semantic.Live || graph) && counted && options.RegionBody == nil && (graph || options.HLEFunctionIf.Function == "") && options.TailCallPC == nil && !options.HLESPCUpload
 			if c.SemanticLibrary == nil && c.Semantic.Boundaries && (c.Semantic.Library || (c.Semantic.Profit && state)) {
 				result.patterns = capturePatterns(order, lowered, shuttles, graph)
 			}
@@ -448,6 +461,9 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 			if state {
 				f := lowerFlow(order, controlFlow, lowered, shuttles)
 				blocked := stateBarriers(f, order, controlFlow, shuttles, options)
+				if graph {
+					localHookState(blocked, f, order, controlFlow, shuttles, options)
+				}
 				if result.patterns != nil {
 					result.patterns.blocked = blocked
 				}
@@ -479,6 +495,10 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 	wholeRuns := context.Compact != nil && (context.Compact.WholeRuns > 0 || context.Compact.Placement != nil)
 	summarize := planSharing && context.Compact.Semantic.Summaries && options.EntrySOffset == 0 &&
 		!options.HLESPCUpload && options.TailCallPC == nil && len(shuttles) == 0 && (len(order) == 1 || context.Compact.Semantic.Graphs)
+	// Keep the owner's eligibility separate from the whole-function hook
+	// check below. Callback loops replace only their own member blocks.
+	callbackEligible := summarize && context.Compact.Semantic.Callbacks
+	hooked := func(key decoder.DecodeKey) bool { return containsHook(controlFlow.Blocks[key], options) }
 	if compact && context.Compact.Semantic.Nested && context.Compact.LeafEffects == nil && !summarize {
 		switch {
 		case result.GarbageBRK != nil:
@@ -505,12 +525,18 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 		(context.Compact.InterruptRoots[entryPC] != ir.NoInterrupt || context.Compact.InterruptChildren[entryPC])
 	var irq map[decoder.DecodeKey][]ir.InterruptRun
 	captureLoops := options.InventoryLoops && options.HLEFunction == "" && result.GarbageBRK == nil
-	if captureLoops || planSharing || inventory || shareRoutine || wholeRuns || summarize || frames || routes || collectIO {
+	prefix := options.ThreadedPrefix && context.Compact != nil && options.StripEntryNames &&
+		(planSharing || options.RegionBody != nil) && options.RegionWrapper == nil && options.HLEFunction == "" && options.HLEFunctionIf.Function == "" && options.EntrySOffset == 0 && options.TailCallPC == nil && !options.HLESPCUpload && len(shuttles) == 0 && len(options.RegionCalls) == 0 && result.GarbageBRK == nil
+	if prefix || captureLoops || planSharing || inventory || shareRoutine || wholeRuns || summarize || frames || routes || collectIO {
 		flow = lowerFlow(order, controlFlow, lowered, shuttles)
 		if captureLoops {
 			result.LoopUnit = loopUnit(flow, order, controlFlow, options)
 			for i := range stateFacts {
-				result.LoopUnit.Blocks[i].State = &stateFacts[i]
+				// A local rewrite after a predicate cannot justify skipping
+				// any write observable before that predicate runs.
+				if result.LoopUnit.Blocks[i].Boundary != "hook" && !(i == flow.Entry && options.HLEFunctionIf.Function != "") {
+					result.LoopUnit.Blocks[i].State = &stateFacts[i]
+				}
 			}
 		}
 		if frames {
@@ -551,18 +577,13 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 		if summarize {
 			// Check the original instructions. A prior fusion may have
 			// hidden the PC of an instruction with a runtime hook.
-		checkHooks:
 			for _, key := range order {
-				for _, pair := range controlFlow.Blocks[key].Instructions {
-					pc := uint16(pair.Instruction.Address)
-					_, hook := options.Decode.HLEEntryPCs[pc]
-					if hook || options.HLEDispatch[pc] != "" || options.Decode.HLEDispatch[pc] != "" {
-						summarize = false
-						if context.Compact.Semantic.Nested {
-							result.SummaryObstacle = "entry-hook"
-						}
-						break checkHooks
+				if hooked(key) {
+					summarize = false
+					if context.Compact.Semantic.Nested {
+						result.SummaryObstacle = "entry-hook"
 					}
+					break
 				}
 			}
 			if summarize {
@@ -695,6 +716,23 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 				}
 			}
 			span := instructions[instructionIndex:min(endSpan, nextIO)]
+			if instructionIndex == 0 && options.Threaded != nil && context.Compact != nil && context.Compact.Semantic.Callbacks && len(span) == len(instructions) && wordShuttle == nil && len(instructions) > 2 && blockIndex < len(flow.Blocks) {
+				ordinary := true
+				for _, step := range instructions[:len(instructions)-1] {
+					pc := uint16(step.decoded.Instruction.Address)
+					if _, hook := options.Decode.HLEEntryPCs[pc]; hook || options.HLEDispatch[pc] != "" || options.Decode.HLEDispatch[pc] != "" || dispatchBoundary(step) {
+						ordinary = false
+						break
+					}
+				}
+				if ordinary {
+					if call := context.Compact.IndexedCursor(flow.Blocks[blockIndex]); call != "" {
+						lines = append(lines, call)
+						instructionIndex = len(instructions) - 2
+						continue
+					}
+				}
+			}
 			if wordShuttle == nil && context.Compact != nil && context.Compact.Semantic.Gathers && context.StripEntryNames {
 				if burst, n := compactGather(context, instructions[instructionIndex:endSpan], len(span), options, pack); n > 0 {
 					if instructionIndex+n > nextIO {
@@ -774,7 +812,16 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 				case ir.CondBranch:
 					fall, taken := successor(block.Successors, 0), successor(block.Successors, 1)
 					if taken != nil {
-						poll := memoryPollWait(block, *taken) + apuUploadPoll(block, *taken)
+						upload := apuUploadPoll(block, *taken)
+						if upload != "" && wordShuttle == nil && result.GarbageBRK == nil {
+							if stream := iplStreamPoll(block, instructions, options); stream != "" {
+								upload = stream
+								if compact {
+									context.Compact.NoteSemantic("IPL_STREAMS", key.PC)
+								}
+							}
+						}
+						poll := memoryPollWait(block, *taken) + upload
 						if wordShuttle == nil && compact && context.Compact.Semantic.BeamPolls &&
 							context.StripEntryNames && *taken == block.Entry && beamPoll(instructions) {
 							// Inspect the bank used by the read before a WRAM poll
@@ -782,7 +829,16 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 							poll = "cpu_poll_beam(cpu); " + poll
 							context.Compact.NoteSemantic("BEAM_POLLS", key.PC)
 						}
-						apuPoll := apuPortZeroPoll(block, *taken) + apuPortComparePoll(block, *taken)
+						xPoll := apuPortComparePoll(block, *taken)
+						if xPoll != "" && wordShuttle == nil && result.GarbageBRK == nil {
+							if stream := wordStreamPoll(block, instructions, options); stream != "" {
+								xPoll = stream
+								if compact {
+									context.Compact.NoteSemantic("WORD_STREAMS", key.PC)
+								}
+							}
+						}
+						apuPoll := apuPortZeroPoll(block, *taken) + xPoll
 						lines = append(lines, fmt.Sprintf("if (%s == %d%s) { %s%s }", flagExpression(op.Flag), op.TakeIf, apuPoll, poll, gotoOrTail(context, name, bank, key, *taken, local, options)))
 					}
 					if fall != nil {
@@ -824,7 +880,7 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 					terminated = true
 				case ir.IndirectGoto:
 					if len(instruction.DispatchEntries) > 0 {
-						lines = append(lines, emitIndirectDispatch(context, instruction, local)...)
+						lines = append(lines, emitDispatchWithPlan(context, instruction, local, options.Threaded)...)
 					} else if helper := options.HLEDispatch[uint16(instruction.Address)]; helper != "" {
 						lines = append(lines, fmt.Sprintf("{ extern RecompReturn %s(CpuState *cpu); RecompReturn _r = %s(cpu); RecompStackPop(); return _r; } /* hle_dispatch $%06X — host-side dispatcher */", helper, helper, instruction.Address&0xffffff))
 					} else {
@@ -1031,15 +1087,46 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 		pending = statePlacements(context.Compact, ir.HandlerKey{Address: entryPC, M: entryM, X: entryX}, order)
 	}
 	var suppressed map[decoder.DecodeKey]bool
+	if result.ThreadedRoutine != nil && options.StripEntryNames {
+		if p := flow.ThreadedReturn(); p != nil {
+			barriers := stateBarriers(flow, order, controlFlow, shuttles, options)
+			ok := true
+			id := flow.Entry
+			for i, n := range p.Nodes {
+				if barriers[id] || barriers[n.Next[p.Take[i]]] || !ordinaryTransfers(flow, id, order, blockLines[order[id]]) {
+					ok = false
+					break
+				}
+				id = n.Next[1-p.Take[i]]
+			}
+			if ok {
+				result.IndexedReturn = p
+			}
+		}
+	}
+	var prefixBarriers []bool
+	if prefix {
+		barriers := stateBarriers(flow, order, controlFlow, shuttles, options)
+		pinState(pending, barriers)
+		if context.DSP1ProjectionIR && emitProjectionResults(context.Compact, flow, order, blockLines, barriers) {
+			prefixBarriers = barriers
+		}
+		if emitThreadedPrefix(context.Compact, flow, order, blockLines, barriers) {
+			prefixBarriers = barriers
+		}
+	}
 	if planSharing {
 		var skip []bool
 		var loops []counterPlan
-		var blocked []bool
+		blocked := prefixBarriers
 		passes := context.Compact.Semantic
 		if (passes.Loops || passes.Chains || passes.Entries || passes.Callbacks || len(pending) > 0) && options.StripEntryNames && options.TailCallPC == nil && !options.HLESPCUpload && len(shuttles) == 0 {
 			barriers := stateBarriers(flow, order, controlFlow, shuttles, options)
 			pinState(pending, barriers)
-			if passes.Callbacks && summarize && emitCallbacks(context.Compact, flow, order, blockLines, barriers) {
+			if prefixBarriers != nil {
+				barriers = prefixBarriers
+			}
+			if callbackEligible && emitCallbacks(context.Compact, flow, order, blockLines, barriers, hooked) {
 				blocked = barriers
 			}
 			if passes.Loops {
@@ -1155,7 +1242,7 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 		source = append(source, result.threadedCall(options.Threaded, graph.Entry, decodedBody, nil), "}")
 		result.Source = strings.Join(source, "\n") + "\n"
 	default:
-		source := emitFunctionEntry(name, entryPC, entryM, entryX, options, result.GarbageBRK, true)
+		source := result.scriptFunctionEntry(name, entryPC, entryM, entryX, options)
 		// Insert after the normal entry and before either packed or native
 		// lowering. Keep every original label and the full RTS contract.
 		if c := context.Compact; c != nil && options.StripEntryNames && options.HLEFunction == "" && options.HLEFunctionIf.Function == "" && options.TailCallPC == nil && options.EntrySOffset == 0 && !options.HLESPCUpload && result.GarbageBRK == nil {
@@ -1212,6 +1299,57 @@ func removeBlockNZ(code []instructionIR) int {
 	return removed
 }
 
+// Only a wide, source-aware public hook in an admitted bank can take
+// part in an automatic script handoff. Selection is by immutable bank
+// and width, never by assuming that a predicate will accept. The original
+// wrapper and the decoded fallback remain present for every variant.
+func scriptHandoff(c *codegen.CompactCatalog, pc uint32, m, x uint8, sourceAware bool) bool {
+	if !c.AutoScriptCalls || !sourceAware || m != 0 || x != 0 {
+		return false
+	}
+	for site, selected := range c.ScriptCallSites {
+		if selected && site>>16 == pc>>16 {
+			return true
+		}
+	}
+	return false
+}
+
+// Split after the real predicate only for a standard wide shipping wrapper.
+// A declined predicate may have modified any guest register, including S.
+// Both the public and the prepared path must use the pre-predicate context.
+func (r *FunctionResult) scriptFunctionEntry(name string, pc uint32, m, x uint8, o FunctionOptions) []string {
+	h, cg := o.HLEFunctionIf, o.Codegen
+	if cg == nil || cg.Compact == nil || !cg.Compact.ScriptPublicEntries[pc] ||
+		!scriptHandoff(cg.Compact, pc, m, x, h.SourceAware) || !o.OutlineFunctionEntry || !o.StripEntryNames ||
+		o.EntrySOffset != 0 || h.Family != "" || h.StandaloneEntry || h.Function == "" || h.Predicate == "" ||
+		r.GarbageBRK != nil || r.DecodeBudgetStub || o.TailCallPC != nil || o.HLESPCUpload || o.HLEFunction != "" {
+		return emitFunctionEntry(name, pc, m, x, o, r.GarbageBRK, true)
+	}
+	guest := fmt.Sprintf("sr_script_guest_%06x", pc)
+	r.ScriptBinding = &ScriptBinding{pc, name, h.Predicate, h.Function, guest}
+	source := emitFunctionEntry(name, pc, m, x, o, nil, false)
+	source = append(source,
+		"  extern RecompReturn "+guest+"(CpuState *, uint32);",
+		"  return "+guest+"(cpu, _entry_context);",
+		"}",
+		"RecompReturn "+guest+"(CpuState *cpu, uint32 _entry_context) {")
+	source = append(source, entryLocals...)
+	return append(source, pendingLocals...)
+}
+
+var entryLocals = []string{
+	"  uint16 _entry_s = (uint16)_entry_context;",
+	"  uint8 _hrv = (uint8)(_entry_context >> 16);",
+	"  (void)_entry_s;",
+	"  (void)_hrv;",
+}
+
+var pendingLocals = []string{
+	"  RecompReturn _pending_skip = RECOMP_RETURN_NORMAL;",
+	"  (void)_pending_skip;  /* unused if no NLR site in this fn */",
+}
+
 func emitFunctionEntry(name string, entryPC uint32, entryM, entryX uint8, options FunctionOptions, garbageBRK *uint16, includePending bool) []string {
 	source := []string{fmt.Sprintf("RecompReturn %s(CpuState *cpu) {", name)}
 	outlined := options.OutlineFunctionEntry && garbageBRK == nil
@@ -1219,11 +1357,8 @@ func emitFunctionEntry(name string, entryPC uint32, entryM, entryX uint8, option
 		packedPC := entryPC | uint32(entryM&1)<<24 | uint32(entryX&1)<<25
 		source = append(source,
 			fmt.Sprintf("  uint32 _entry_context = sr_function_enter(cpu, %q, 0x%08Xu, %du);", name, packedPC, uint16(options.EntrySOffset)),
-			"  uint16 _entry_s = (uint16)_entry_context;",
-			"  uint8 _hrv = (uint8)(_entry_context >> 16);",
-			"  (void)_entry_s;",
-			"  (void)_hrv;",
 		)
+		source = append(source, entryLocals...)
 	} else if options.StripEntryNames {
 		source = append(source, "  RecompStackPush(NULL);")
 	} else {
@@ -1241,10 +1376,7 @@ func emitFunctionEntry(name string, entryPC uint32, entryM, entryX uint8, option
 		source = append(source, fmt.Sprintf("  sr_garbage_variant_trap(cpu, %q, 0x%06X);  /* split-immediate BRK at $%04X */", name, entryPC, *garbageBRK))
 	}
 	if includePending {
-		source = append(source,
-			"  RecompReturn _pending_skip = RECOMP_RETURN_NORMAL;",
-			"  (void)_pending_skip;  /* unused if no NLR site in this fn */",
-		)
+		source = append(source, pendingLocals...)
 	}
 	if !outlined {
 		if options.EntrySOffset == 0 {
@@ -1265,6 +1397,11 @@ func emitFunctionEntry(name string, entryPC uint32, entryM, entryX uint8, option
 		)
 	}
 	if options.HLEFunctionIf.Function != "" {
+		finish := "cpu_finish_hle_return"
+		if cg := options.Codegen; cg != nil && cg.Compact != nil &&
+			(cg.Compact.ThreadedCalls || scriptHandoff(cg.Compact, entryPC, entryM, entryX, options.HLEFunctionIf.SourceAware)) {
+			finish = "cpu_finish_hle_threaded_return"
+		}
 		parameters, arguments := "CpuState *cpu", "cpu"
 		if options.HLEFunctionIf.SourceAware {
 			source = append(source, fmt.Sprintf("  const RecompCompiledEntry _compiled_entry = {0x%06Xu, %d, %d};", entryPC, entryM&1, entryX&1))
@@ -1282,7 +1419,7 @@ func emitFunctionEntry(name string, entryPC uint32, entryM, entryX uint8, option
 			fmt.Sprintf("  if (%s(%s)) {", options.HLEFunctionIf.Predicate, arguments),
 			fmt.Sprintf("    RecompReturn _r = %s(%s);", options.HLEFunctionIf.Function, arguments),
 			"    RecompStackPop();",
-			"    return cpu_finish_hle_return(cpu, _r, _entry_s, _hrv);",
+			"    return "+finish+"(cpu, _r, _entry_s, _hrv);",
 			"  }",
 		)
 	}
@@ -1373,17 +1510,9 @@ func emitBlockStatements(key decoder.DecodeKey, lines []string) []string {
 	return statements
 }
 
-// emitRuntimeIndirectJump computes the native target and either resumes its
+// emitIndirectJump computes the native target and either resumes its
 // exact active owner or enters an existing AOT body at live M/X. A missing body
 // is still a hard diagnostic, with its actual target visible to the census.
-func emitRuntimeIndirectJumpWithLocals(context *codegen.Context, instruction *cpu65816.Instruction, local map[decoder.DecodeKey]struct{}) []string {
-	return emitRuntimeIndirectJump(context, instruction, local, nil)
-}
-
-func emitRuntimeIndirectJump(context *codegen.Context, instruction *cpu65816.Instruction, local map[decoder.DecodeKey]struct{}, plan *ir.ThreadedPlan) []string {
-	return emitIndirectJump(context, instruction, local, plan, false)
-}
-
 func emitIndirectJump(context *codegen.Context, instruction *cpu65816.Instruction, local map[decoder.DecodeKey]struct{}, plan *ir.ThreadedPlan, lowPointer bool) []string {
 	site := instruction.Address & 0xffffff
 	operand := uint16(instruction.Operand)
@@ -1438,15 +1567,23 @@ func emitIndirectJump(context *codegen.Context, instruction *cpu65816.Instructio
 			}
 		}
 	}
-	if plan != nil && instruction.Opcode == 0x7c && len(localEdges) == 0 {
+	// An open table prefix can supply local labels and still have other
+	// ROM-linked destinations. Keep one live pointer read and let return
+	// ownership and exact local edges take priority over predictions.
+	var threadedEdges []string
+	if plan != nil && instruction.Opcode == 0x7c {
 		for _, t := range plan.Guards[ir.HandlerKey{Address: site, M: instruction.M, X: instruction.X}] {
 			k := decoder.DecodeKey{PC: t.Address, M: t.M, X: t.X}
+			if _, present := local[k]; present {
+				continue
+			}
 			packed := t.Address | uint32(t.M)<<24 | uint32(t.X)<<25
-			lines = append(lines, fmt.Sprintf("  if (_trap_target == 0x%06xu && sr_try_threaded_jump(cpu, (uint32)_entry_s | ((uint32)_hrv << 16), 0x%08xu, 0x%06xu)) {", t.Address, packed, site),
+			threadedEdges = append(threadedEdges, fmt.Sprintf("  if (_trap_target == 0x%06xu && sr_try_threaded_jump(cpu, (uint32)_entry_s | ((uint32)_hrv << 16), 0x%08xu, 0x%06xu)) {", t.Address, packed, site),
 				"    _pending_skip = RECOMP_RETURN_NORMAL;", "    goto "+label(k)+";", "  }")
 		}
 	}
 	if context.NativeHotPaths && context.OutlineTailTransfers && len(localEdges) == 0 {
+		lines = append(lines, threadedEdges...)
 		context.TailTransferSites++
 		return append(lines, fmt.Sprintf("  { return sr_indirect_tail_transfer(cpu, (uint32)_entry_s | ((uint32)_hrv << 16), _trap_target, 0x%06xu); }", site), "}")
 	}
@@ -1457,6 +1594,7 @@ func emitIndirectJump(context *codegen.Context, instruction *cpu65816.Instructio
 		"  }",
 	)
 	lines = append(lines, localEdges...)
+	lines = append(lines, threadedEdges...)
 	return append(lines,
 		"  if (cpu_dispatch_has_entry(cpu, _trap_target)) {",
 		"#if SNESRECOMP_SEMANTIC_DISPATCH_TRACE",

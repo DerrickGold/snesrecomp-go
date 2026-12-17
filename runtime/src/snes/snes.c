@@ -416,7 +416,11 @@ uint8_t snes_readReg(Snes *snes, uint16_t address) {
     return snes_readReg_at(snes, address, RTL_RDNMI_UNKNOWN_READ_SITE);
 }
 
+#if SNESRECOMP_SHARED_BUS
+SNESRECOMP_HOT_VIDEO_DISPATCH(snes_readReg_at)
+#else
 SNESRECOMP_HOT_DISPATCH(snes_readReg_at)
+#endif
 uint8_t snes_readReg_at(Snes *snes, uint16_t address, uint32_t read_site_pc24) {
     uint8_t value = 0u;
     if (snes == NULL) return value;

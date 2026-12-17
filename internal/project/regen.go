@@ -30,7 +30,7 @@ type RegenOptions struct {
 	ExperimentalExactDirectCallMX                        bool
 	OutlineTailTransfers                                 bool
 	RdnmiReadSites                                       bool
-	ShipHooks                                            bool
+	ShipHooks, NoHLEHooks                                bool
 	CompactCode                                          bool
 	ShareReturnBlocks                                    bool
 	OutlineFunctionEntry                                 bool
@@ -68,6 +68,9 @@ func Regenerate(options RegenOptions) (RegenReport, error) {
 		return RegenReport{}, err
 	}
 	options.Paths = paths
+	if options.NoHLEHooks && (options.ExperimentalProvenAnalysis || strings.TrimSpace(options.AnalysisDBPath) != "") {
+		return RegenReport{}, errors.New("--no-hle-hooks cannot reuse --experimental-proven-analysis or --analysis-db facts from a different hook configuration")
+	}
 	if (options.ExperimentalProvenAnalysis || options.ExperimentalExactDirectCallMX || options.ExperimentalStoredTargets || options.ExperimentalInternalTails) && filepath.Base(paths.GeneratedDir) == "gen" && filepath.Base(filepath.Dir(paths.GeneratedDir)) == "src" {
 		return RegenReport{}, errors.New("experimental generation requires an isolated --out-dir; refusing to replace src/gen")
 	}
@@ -137,6 +140,7 @@ func Regenerate(options RegenOptions) (RegenReport, error) {
 		OutlineTailTransfers:          options.OutlineTailTransfers,
 		RdnmiReadSites:                options.RdnmiReadSites,
 		ShipHooks:                     options.ShipHooks,
+		NoHLEHooks:                    options.NoHLEHooks,
 		ShareReturnBlocks:             options.ShareReturnBlocks,
 		OutlineFunctionEntry:          options.OutlineFunctionEntry,
 		PruneProvenCallMX:             options.PruneProvenCallMX,

@@ -1,4 +1,4 @@
-# 3132 forms, 37 operation types, 119 functions with explicit IR type checks
+# 3132 forms, 37 operation types, 127 functions with explicit IR type checks
 # See docs/IR_OPERATION_AUDIT.md for the probes, operands and limitations.
 # All (+), some (~), or no (-) sampled instruction forms containing the operation.
 Operation                 Forms  EPHTDWCLSQABFXMNGR
@@ -401,8 +401,10 @@ codegen/lookup_locals.go beginLookupLocals = IncMem Read Write
 codegen/native_span.go spanOperation = IncMem Read ReadParameter ShiftRun Write WriteReg
 codegen/packed_families.go addressOperation = Read Write
 codegen/packed_flow.go PackedGraphEntries = CondBranch
+codegen/projection_result.go ProjectionResultHelper = DSP1ProjectionRead
 codegen/region_state.go algorithmMemory = BitClearMem BitSetMem IncMem Read Write
 codegen/region_state.go regionInstruction = ExchangeAccumulatorBytes IncMem Nop Read RepFlags SepFlags Write
+codegen/threaded_return.go renderIndexedReturn = IncMem Read Write
 codegen/whole_locals.go wholeLocalBody = Alu IncMem Read Write
 codegen/wram_gather.go WRAMGatherHelper = IncMem Read Write
 emitter/call_widths.go markCalls = Call
@@ -446,6 +448,7 @@ ir/dsp1_projection.go ProjectionPayloadSafe = Alu BitTest ConstI IncReg Nop Read
 ir/effects.go LocalRegisterEffect = Alu IncReg Shift ShiftRun Transfer
 ir/effects.go OperationEffects = BitClearMem BitSetMem BlockMove ConstI IncMem Nop Pull PullReg Push PushEffectiveAddress PushReg Read ReadParameter ReadReg SetNZ Write WriteReg
 ir/graph_state.go rewriteState = CondBranch
+ir/indexed_cursor.go IndexedCursor = IncReg Read SetNZ WriteReg
 ir/interrupt.go InterruptCall = Call
 ir/interrupt.go interruptReturn = Return
 ir/interrupt.go interruptSaves = RepFlags SepFlags
@@ -464,6 +467,7 @@ ir/priority_select.go selectCompare = Alu ReadReg
 ir/priority_select.go selectHead = ConstI
 ir/priority_select.go selectLoad = SetNZ WriteReg
 ir/priority_select.go selectRead = Read
+ir/projection_result.go ProjectionResult = Alu ConstI DSP1ProjectionRead Read ReadReg SetFlag SetNZ Shift ShiftRun Write WriteReg
 ir/read_sites.go AnnotateRdnmiReads = Read
 ir/region_scalar.go LookupInstruction = ExchangeAccumulatorBytes Nop RepFlags SepFlags
 ir/region_scalar.go RegionStep = ExchangeAccumulatorBytes Nop RepFlags SepFlags
@@ -490,6 +494,9 @@ ir/state_liveness.go stateTransfer = CondBranch
 ir/state_region.go DeferredStack = IncMem Read Write
 ir/template.go bindTemplate = Alu BitTest ConstI IncReg Nop Read ReadReg SetFlag SetNZ Shift ShiftRun Transfer Write WriteReg
 ir/template.go canonicalFrom = Alu BitTest ConstI DSP1Projection DSP1ProjectionRead Pull Push Read ReadParameter ReadReg SetNZ Shift Write WriteReg
+ir/threaded_prefix.go threadedPrefixNode = Alu CondBranch IncMem Write
+ir/threaded_return.go ThreadedReturn = Write
+ir/threaded_return.go threadedRTS = Return
 ir/video.go BeamPoll = Alu BitTest CondBranch ConstI Read SetNZ WriteReg
 ir/video.go byteLoad = Read SetNZ WriteReg
 ir/video.go ppuStore = ConstI ReadReg Write
@@ -504,3 +511,4 @@ ir/wram_gather.go instruction = Alu BitTest ConstI ExchangeAccumulatorBytes IncM
 ir/wram_region.go append = Alu IncMem IncReg Read Transfer Write WriteReg
 ir/wram_region.go wramBlock = CondBranch Goto
 regen/rom_hints.go indexedRead = Read Write
+regen/script_calls.go scriptProgram = Read

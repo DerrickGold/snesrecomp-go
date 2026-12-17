@@ -835,6 +835,7 @@ func regenerate(args []string) error {
 	chunkThreshold := flags.Int("bank-chunk-threshold-kib", 4096, "split banks at or above this generated size")
 	chunkSpan := flags.Int("bank-chunk-pc-span", 0x800, "stable PC span per split translation unit")
 	maxUnit := flags.Int("max-unit-kib", 4096, "divide generated units whose function source exceeds this, between whole functions; 0 disables")
+	noHLEHooks := flags.Bool("no-hle-hooks", false, "regenerate without conditional game hooks, rejecting replacements without decoded fallbacks")
 	allowStubs := flags.Bool("allow-stubs", false, "write complete output and report stubs without failing this command")
 	funcsOut := flags.String("funcs-out", "", "optional generated funcs.h path; omit to keep regen output-only")
 	provenAnalysis := flags.Bool("experimental-proven-analysis", false, "apply closed static dispatch facts and exact continuation regions in memory, retaining live direct-call M/X (requires an isolated --out-dir)")
@@ -880,13 +881,14 @@ func regenerate(args []string) error {
 	pruneProvenCallMX := flags.Bool("prune-proven-call-mx", false, "prune impossible direct-call M/X cases using block-local proofs")
 	exactDirectCallMX := flags.Bool("experimental-exact-direct-call-mx", false, "globally inferred direct-call widths, independent of analysis facts; not per-site proofs (isolated output required)")
 	storedTargets := flags.Bool("experimental-stored-targets", false, "emit open literal handler-slot address references as cold AOT roots; not a closed target proof (use isolated output)")
+	scriptCalls := flags.String("experimental-script-calls", "", "discover indexed calls with auto or load a contract from PATH and emit script_calls.h (full compact shipping)")
 	threadedContinuations := flags.Bool("experimental-threaded-continuations", false, "join ROM-linked handlers using guarded live targets (requires threaded targets and compact shipping)")
 	threadedTargets := flags.Bool("experimental-threaded-targets", false, "emit routines passed in X/Y to a call-through helper and handler addresses in threaded-interpreter scripts as cold AOT roots; an open inventory (use isolated output)")
 	parkedWaits := flags.Bool("experimental-parked-waits", false, "park closed WAI loops; requires a host adapter handling RECOMP_RETURN_PARKED_WAIT and isolated output")
 	internalTails := flags.Bool("experimental-internal-tails", false, "expose existing decoded jump destinations as cold resumable-region entries; no new code discovery (isolated output required)")
 	romReadHints := flags.String("rom-read-hints", "", "write indexed ROM read candidates from the discovered graphs to JSON")
 	romReadHintsOnly := flags.Bool("rom-read-hints-only", false, "stop before C emission after writing --rom-read-hints")
-	optimizationReport := flags.String("optimization-report", "", "write final compact optimization sites, proof decisions and helper bindings to JSON")
+	optimizationReport := flags.String("optimization-report", "", "write compact sites, proof decisions, hook contexts and locality hints to JSON")
 	loopRegionReport := flags.String("loop-region-report", "", "write interprocedural loop coverage and continuation boundaries to JSON")
 	regionReport := flags.String("region-report", "", "write a report of lowered IR regions and known paths to this JSON file")
 	var regionRoots []regen.RegionRoot
@@ -955,6 +957,9 @@ func regenerate(args []string) error {
 		return errors.New("--experimental-proven-analysis and --analysis-db are mutually exclusive")
 	}
 	useProvenAnalysis := *provenAnalysis || strings.TrimSpace(*analysisDB) != ""
+	if *noHLEHooks && useProvenAnalysis {
+		return errors.New("--no-hle-hooks cannot reuse --experimental-proven-analysis or --analysis-db facts from a different hook configuration")
+	}
 	if useProvenAnalysis || *exactDirectCallMX || *storedTargets || *threadedTargets || *parkedWaits || *internalTails || len(observedCensus) > 0 {
 		requestedOutput, pathErr := filepath.Abs(*outDir)
 		if pathErr != nil {
@@ -1003,6 +1008,7 @@ func regenerate(args []string) error {
 		ChunkThresholdBytes: max(0, *chunkThreshold) * 1024, ChunkPCSpan: max(0, *chunkSpan), OnlyBanks: only,
 		MaxUnitBytes:                  maxUnitBytes,
 		AllowStubs:                    *allowStubs,
+		NoHLEHooks:                    *noHLEHooks,
 		ProvenDispatchFacts:           provenFacts,
 		ProvenEntryFacts:              provenEntryFacts,
 		ProvenEntryTemplates:          provenEntryTemplates,
@@ -1050,6 +1056,7 @@ func regenerate(args []string) error {
 		ExperimentalStoredTargets:     *storedTargets,
 		ExperimentalThreadedTargets:   *threadedTargets,
 		ExperimentalThreadedLinks:     *threadedContinuations,
+		ExperimentalScriptCalls:       *scriptCalls,
 		ExperimentalParkedWaits:       *parkedWaits,
 		ExperimentalInternalTails:     *internalTails,
 		ROMReadHints:                  *romReadHints,

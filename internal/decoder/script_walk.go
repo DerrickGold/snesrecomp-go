@@ -639,10 +639,10 @@ func (e *evaluation) compute(n *indexNode) scriptValue {
 // inventory short of what the trace could reach. scripts is the script scan of
 // the same graphs; cache may be nil.
 func IndexedDispatchWalkTargets(image rom.Image, graphs []*Graph, regions []DataRegion, scripts *ThreadedScripts, jobs int, cache *DiscoveryCache) (targets []uint32, limits []string) {
-	return indexedDispatchWalk(image, graphs, regions, scripts, jobs, cache, nil)
+	return indexedDispatchWalk(image, graphs, regions, scripts, jobs, cache, nil, nil)
 }
 
-func indexedDispatchWalk(image rom.Image, graphs []*Graph, regions []DataRegion, scripts *ThreadedScripts, jobs int, cache *DiscoveryCache, links map[ScriptLink]struct{}) (targets []uint32, limits []string) {
+func indexedDispatchWalk(image rom.Image, graphs []*Graph, regions []DataRegion, scripts *ThreadedScripts, jobs int, cache *DiscoveryCache, links, calls map[ScriptLink]struct{}) (targets []uint32, limits []string) {
 	if cache == nil {
 		cache = NewDiscoveryCache()
 	}
@@ -851,8 +851,12 @@ func indexedDispatchWalk(image rom.Image, graphs []*Graph, regions []DataRegion,
 				if !ok || target < 0x8000 {
 					break // the end of a list
 				}
-				if links != nil && source.Address != 0 && !exit.call && w.code(bank, target) {
-					links[ScriptLink{Handler: source, Position: positionX, Next: pointer,
+				edges := links
+				if exit.call {
+					edges = calls
+				}
+				if edges != nil && source.Address != 0 && w.code(bank, target) {
+					edges[ScriptLink{Handler: source, Position: positionX, Next: pointer,
 						Site: Variant{exit.site, exit.m, exit.x}, Target: Variant{Address24(bank, target), exit.m, exit.x}}] = struct{}{}
 				}
 				if exit.pointer.op == indexRAM && w.selected[selectedRecord{bank, exit.pointer.value, pointer}] {

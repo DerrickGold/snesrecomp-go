@@ -42,24 +42,34 @@ func NativeCachePlan(reportPath, recordPath string, limits ir.CacheLimits) (ir.C
 		if inv == nil {
 			continue
 		}
-		var calls []uint32
+		var unlocated []uint32
 		for _, ref := range inv.References {
 			if ref.Kind != "call" {
 				continue
 			}
-			calls = append(calls, ref.To)
+			if ref.FromBlock == nil {
+				// Earlier reports have only the call instruction PC. It need
+				// not be the start of a block, so retain the old upper bound.
+				unlocated = append(unlocated, ref.To)
+			} else {
+				idx := *ref.FromBlock
+				if idx < 0 || idx >= len(inv.Blocks) {
+					return empty, fmt.Errorf("invalid call block in routine %06X", r.PC)
+				}
+				pc := inv.Blocks[idx].PC
+				// Packed neighbours of a candidate can call out of its loop too.
+				graph.Calls[pc] = append(graph.Calls[pc], ref.To)
+			}
 			key := [2]uint32{ref.From, ref.To}
 			if !seen[key] {
 				graph.Callers[ref.To]++
 				seen[key] = true
 			}
 		}
-		// Source sites in the report are instruction PCs, not block IDs.
-		// Conservatively include all direct targets of the owning routine.
 		for _, b := range inv.Blocks {
 			if _, ok := needed[b.PC]; ok {
 				needed[b.PC] = true
-				graph.Calls[b.PC] = append(graph.Calls[b.PC], calls...)
+				graph.Calls[b.PC] = append(graph.Calls[b.PC], unlocated...)
 			}
 		}
 		for _, loop := range inv.Loops {

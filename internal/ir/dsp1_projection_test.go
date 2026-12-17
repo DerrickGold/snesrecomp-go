@@ -46,3 +46,37 @@ func TestGuardedProjectionRequiresClosedPayload(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectionReadWindows(t *testing.T) {
+	for bank := range 256 {
+		b := byte(bank)
+		want := bank <= 0x1f || (bank >= 0x80 && bank <= 0x9f)
+		for _, offset := range []uint32{0x6000, 0x7000} {
+			for _, width := range []int{1, 2} {
+				read := Read{Seg: SegRef{Kind: Long, Bank: &b, Offset: offset}, Width: width}
+				if IsDSP1ProjectionRead(read) != want {
+					t.Fatalf("bank %02x offset %04x width %d: want %v", bank, offset, width, want)
+				}
+			}
+		}
+	}
+	bank, index := byte(0), X
+	read := Read{Seg: SegRef{Kind: Long, Bank: &bank, Offset: 0x7000}, Width: 2}
+	for name, change := range map[string]func(*Read){
+		"unknown bank":   func(r *Read) { r.Seg.Bank = nil },
+		"indexed":        func(r *Read) { r.Seg.Index = &index },
+		"parameter":      func(r *Read) { r.Seg.AddressParameter = &Parameter{Width: 4} },
+		"site":           func(r *Read) { r.SitePC = 0x808000 },
+		"site parameter": func(r *Read) { r.SiteParameter = &Parameter{Width: 4} },
+		"invalid width":  func(r *Read) { r.Width = 3 },
+		"data offset":    func(r *Read) { r.Seg.Offset = 0x6001 },
+		"status offset":  func(r *Read) { r.Seg.Offset = 0x7001 },
+		"indirect":       func(r *Read) { r.Seg.Kind = DPIndirectLong },
+	} {
+		bad := read
+		change(&bad)
+		if IsDSP1ProjectionRead(bad) {
+			t.Errorf("%s: unsafe read accepted", name)
+		}
+	}
+}

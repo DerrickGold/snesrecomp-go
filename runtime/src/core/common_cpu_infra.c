@@ -1,4 +1,5 @@
 #include "snesrecomp/platform_hooks.h"
+#include "snesrecomp/apu_packets.h"
 #include "snesrecomp/game/bootstrap.h"
 #include "snesrecomp/game/generated_support.h"
 #include "paired_tail_internal.h"
@@ -13,6 +14,7 @@
 #include "support/audio_audit_internal.h"
 #include "snes/apu.h"
 #include "snes/cart.h"
+#include "snes/cart_map.h"
 #include "snes/cpu.h"
 #include "snes/dma.h"
 #include "snes/dsp.h"
@@ -71,7 +73,7 @@ SNESRECOMP_HOT_BSS static uint64 g_tailcall_footer_serials;
 SNESRECOMP_HOT_BSS bool g_tailcall_context_valid;
 SNESRECOMP_HOT_BSS int g_hle_tail_request_depth;
 /* Serial the pending HLE request installed; meaningful only with its depth. */
-static uint64 g_hle_tail_request_serial;
+uint64 g_hle_tail_request_serial;
 SNESRECOMP_HOT_BSS PairedTailDriver *g_sr_paired_tail_driver;
 SNESRECOMP_HOT_BSS PairedTailDriver *g_sr_paired_tail_owner;
 
@@ -708,6 +710,118 @@ void cpu_offer_apu_upload(CpuState *cpu, uint32 resume_pc24, uint16 address) {
     (void)address;
 #endif
 }
+
+/* 0x10000 denotes the natural 16-bit INY rollover, with no CPY.
+ * Smaller limits come from the reader IR, never from live game data. */
+static void offer_ipl_stream(CpuState *cpu, uint32 pc, uint16 address,
+                             uint8 pointer_dp, uint16 return_word, unsigned limit) {
+    /* An adapter may deliberately decline at this PC. Preserve its entire
+     * original offer path, including its policy for observed execution. */
+    if (g_sr_apu_packet_wait) {
+        cpu_offer_apu_upload(cpu, pc, address);
+        return;
+    }
+#if SNESRECOMP_REMOTE_APU_POLLS && SNESRECOMP_COMPACT_SHIPPING && \
+    SNESRECOMP_MINIMAL_ACTIVATION_STACK && SNESRECOMP_MINIMAL_ENTRY_DIAGNOSTICS && \
+    !SNESRECOMP_TRACE && !SNESRECOMP_WATCHDOG && !SNESRECOMP_COUNT_WATCHDOG_HEADERS && \
+    !SNESRECOMP_TRACE_RECORDER && !SNESRECOMP_SEMANTIC_DISPATCH_TRACE && \
+    !defined(SNESRECOMP_CALL_STATS) && SNESRECOMP_BLOCK_TRACE_MODE == SNESRECOMP_BLOCK_TRACE_LATEST
+    /* Only the reset upload before the first game-frame interrupt. I masks
+     * IRQ, but it cannot prevent NMI or rule out an interrupt in progress. */
+    if (cpu != &g_cpu || !cpu->ram || !g_snes || cpu->ram != g_snes->ram ||
+        snes_frame_counter != 0 || g_snes->nmiEnabled || g_snes->inNmi ||
+        g_snes->forceNmi || g_snes->nmiAvail || g_snes->inIrq ||
+        g_snes->hIrqEnabled || g_snes->vIrqEnabled || !cpu->_flag_I ||
+        cpu->emulation || cpu->m_flag != 1u || cpu->x_flag || cpu->_flag_Z ||
+        cpu->PB != (pc >> 16) || (cpu->DB & 0x40u) || address != 0x2140u ||
+        !g_sr_apu_backend || !g_sr_apu_backend->read_ports || !g_sr_apu_backend->transfer_packets ||
+        g_sr_apu_backend->port_write || g_rtl_game_audio || g_sr_apu_trace)
+        return;
+    /* This specialization requires TRACE=0 and LATEST. Its inline
+     * cpu_trace_block only updates the PC. A registered checkpoint has
+     * no call here, but never batch inside a suspended host callback. */
+    if (s_execution_checkpoint_active ||
+        g_snes_register_write_hook || g_snes_hardware_read_hook ||
+        g_snes_apu_port_read_hook || !sr_interrupt_stack_ready(cpu) ||
+        sr_runner_event_enabled(SR_EVENT_MASK_DYNAMIC_DISPATCH |
+                                SR_EVENT_MASK_RECOMP_FUNCTION | SR_EVENT_MASK_AUDIO))
+        return;
+
+    /* The short leaf call must already have left this exact return word.
+     * Its push/pop then changes neither WRAM nor the host-return hint.
+     * Keep the entire pointer and stack in disjoint low bank-zero WRAM. */
+    const unsigned ptr = (unsigned)cpu->D + pointer_dp;
+    const unsigned top = cpu->S;
+    if (cpu->host_return_valid != 1u || top < 2u || top >= 0x2000u ||
+        ptr > 0x1ffdu || (ptr <= top && ptr + 2u >= top - 1u) ||
+        cpu_read16_dp(cpu, (uint16)(top - 1u)) != return_word ||
+        (unsigned)g_recomp_stack_top >= kRuntimeRecompStackCapacity ||
+        g_tailcall_context_valid || g_hle_tail_request_depth || g_cpu_owned_unwind_scope ||
+        g_sr_paired_tail_owner)
+        return;
+
+    /* B holds the first payload. Each completed write refills B from ROM.
+     * Leave the final byte, index wrap and bank crossings to scalar code. */
+    const unsigned source = (unsigned)cpu_read16_dp(cpu, (uint16)ptr) + cpu->Y;
+    if (source >= 0x10000u || cpu->X < 3u || cpu->Y >= limit) return;
+    unsigned count = cpu->X - 1u;
+    if (count > SR_APU_PACKET_WORDS) count = SR_APU_PACKET_WORDS;
+    /* Never perform the equality iteration. Both conditional bank
+     * writes and index reloads remain in their original order. */
+    if (count > limit - 1u - cpu->Y) count = limit - 1u - cpu->Y;
+    if (count > 0x10000u - source) count = 0x10000u - source;
+    uint8 ahead[SR_APU_PACKET_WORDS];
+    if (count < 2u || !sr_bus_read_rom_span(cpu->ram[ptr + 2u], (uint16)source, ahead, count))
+        return;
+    uint16 bytes[SR_APU_PACKET_WORDS];
+    bytes[0] = cpu_read_b(cpu);
+    for (unsigned i = 1; i < count; ++i) bytes[i] = ahead[i - 1u];
+
+    /* The original CMP has already been charged. The packet service owns
+     * all subsequent port timing, including unsuccessful trailing polls. */
+    SrApuPacketReply reply;
+    if (!RtlApuTransferIplBytes(cpu_read_a8(cpu), bytes, count, &reply)) return;
+    const uint8 token = (uint8)(cpu->A + reply.count);
+    if (reply.count) {
+        const uint8 payload = ahead[reply.count - 1u];
+        cpu->A = (uint16)((payload << 8) | token);
+        cpu->Y += reply.count;
+        cpu->X -= reply.count;
+        /* CMP succeeded. REP/SEP synchronize P and the leaf LDA updates
+         * its cached N/Z. INY, XBA and further compares only touch mirrors. */
+        cpu->_flag_C = 1;
+        cpu->_flag_N = payload >> 7;
+        cpu->_flag_Z = payload == 0;
+        cpu_mirrors_to_p(cpu);
+        /* A successful consuming CMP left carry set in packed P. Any
+         * CPY is strictly below its limit, clearing only the mirror.
+         * XBA supplies the final N/Z until an optional tail poll. */
+        if (limit != 0x10000u) cpu->_flag_C = 0;
+        cpu->_flag_N = token >> 7;
+        cpu->_flag_Z = token == 0;
+    }
+    if (reply.tail_polls) {
+        const uint8 value = (uint8)reply.last_reply;
+        cpu->_flag_C = token >= value;
+        cpu->_flag_N = (uint8)(token - value) >> 7;
+        cpu->_flag_Z = token == value;
+    }
+#else
+    (void)pointer_dp;
+    (void)return_word;
+    (void)limit;
+#endif
+}
+
+void cpu_offer_ipl_stream(CpuState *cpu, uint32 pc, uint16 address,
+                          uint8 pointer_dp, uint16 return_word) {
+    offer_ipl_stream(cpu, pc, address, pointer_dp, return_word, 0x10000u);
+}
+
+void cpu_offer_ipl_stream_limit(CpuState *cpu, uint32 pc, uint16 address,
+                                uint8 pointer_dp, uint16 return_word, uint16 limit) {
+    offer_ipl_stream(cpu, pc, address, pointer_dp, return_word, limit);
+}
 #endif
 
 #if defined(SNESRECOMP_PLATFORM_HOOKS) && SNESRECOMP_REMOTE_APU_POLLS
@@ -741,6 +855,111 @@ bool cpu_poll_apu_port_x(CpuState *cpu, uint32 resume_pc24, uint16 address, uint
     (void)width;
     return false;
 #endif
+}
+
+bool cpu_offer_apu_word_stream(CpuState *cpu, uint32 pc, uint16 address,
+                               uint8 pointer_dp, uint8 counter_dp,
+                               unsigned trace_count, const uint32 *trace_pcs) {
+#if SNESRECOMP_COMPACT_SHIPPING && !SNESRECOMP_TRACE && !SNESRECOMP_WATCHDOG && \
+    !SNESRECOMP_COUNT_WATCHDOG_HEADERS && !SNESRECOMP_TRACE_RECORDER && \
+    !SNESRECOMP_SEMANTIC_DISPATCH_TRACE && !defined(SNESRECOMP_CALL_STATS) && \
+    SNESRECOMP_BLOCK_TRACE_MODE != SNESRECOMP_BLOCK_TRACE_FULL
+    /* Preserve even a declining adapter's policy at the original poll.
+     * The word loop has no calls, yields or interrupt dispatch points.
+     * Ring and latest-PC traces cannot invoke a checkpoint. Never batch
+     * inside a suspended host callback or across an observable access. */
+    if (g_sr_apu_packet_wait || cpu != &g_cpu || !g_snes || cpu->ram != g_snes->ram ||
+        !sr_interrupt_stack_ready(cpu) || s_execution_checkpoint_active ||
+        cpu->m_flag || cpu->x_flag != 1u || cpu->_flag_Z || cpu->X > 0xffu || cpu->Y > 0xffu ||
+        cpu->PB != (pc >> 16) || (cpu->DB & 0x40u) || address != 0x2140u ||
+        !trace_pcs || !trace_count || trace_count > 9u ||
+        !g_sr_apu_backend || !g_sr_apu_backend->read_ports || !g_sr_apu_backend->transfer_packets ||
+        g_sr_apu_backend->port_write || g_rtl_game_audio || g_sr_apu_trace ||
+        g_snes_register_write_hook || g_snes_hardware_read_hook || g_snes_apu_port_read_hook ||
+        sr_runner_event_enabled(SR_EVENT_MASK_DYNAMIC_DISPATCH |
+                                SR_EVENT_MASK_RECOMP_FUNCTION | SR_EVENT_MASK_AUDIO))
+        goto poll;
+
+    /* Keep both direct-page operands wholly in mirrored WRAM. The last
+     * decrement and the conditional pointer carry stay in scalar code. */
+    const unsigned ptr = (unsigned)cpu->D + pointer_dp;
+    const unsigned counter = (unsigned)cpu->D + counter_dp;
+    if (ptr > 0x1ffdu || counter > 0x1ffeu ||
+        (ptr <= counter + 1u && counter <= ptr + 2u))
+        goto poll;
+    const unsigned remaining = cpu_read16_dp(cpu, (uint16)counter);
+    if (remaining < 3u) goto poll;
+    unsigned count = remaining - 1u;
+    const unsigned before_wrap = (0xffu - cpu->Y) / 2u;
+    if (count > before_wrap) count = before_wrap;
+    if (count > SR_APU_PACKET_WORDS) count = SR_APU_PACKET_WORDS;
+    if (count < 2u) goto poll;
+
+    const uint32 source = cpu_read16_dp(cpu, (uint16)ptr) | ((uint32)cpu->ram[ptr + 2u] << 16);
+    const uint32 first = source + cpu->Y;
+    const uint32 last = first + 2u * count - 1u;
+    const bool wram = first >= 0x7e0000u && last <= 0x7fffffu;
+    if (wram) {
+        /* Each DEC precedes its refill. The prefetched bytes must not
+         * include either byte of the changing countdown. */
+        const uint32 live = 0x7e0000u + counter;
+        if (first <= live + 1u && last >= live) goto poll;
+    }
+
+    /* The service needs the live payload and count-1 refills. The last
+     * refill happens only after a successful store. A declined or short
+     * packet must never load an unneeded ROM page. Bound the whole range,
+     * including the last refill, before committing any port write. */
+    uint16 words[SR_APU_PACKET_WORDS];
+    words[0] = cpu->A;
+    if (wram) {
+        for (unsigned i = 1; i < count; ++i) {
+            const unsigned off = first - 0x7e0000u + 2u * (i - 1u);
+            words[i] = cpu->ram[off] | ((uint16)cpu->ram[off + 1u] << 8);
+        }
+    } else {
+        uint8 bytes[2u * SR_APU_PACKET_WORDS];
+        if (!sr_bus_peek_rom_span(first, bytes, count * 2u)) goto poll;
+        for (unsigned i = 1; i < count; ++i)
+            words[i] = bytes[2u * i - 2u] | ((uint16)bytes[2u * i - 1u] << 8);
+    }
+    /* The failed compare is already charged. The service owns every
+     * subsequent poll, high/low word write and incremented token write. */
+    SrApuPacketReply reply;
+    if (!RtlApuTransferPackets((uint8)cpu->X, words, count, &reply)) goto poll;
+    for (unsigned i = 0; i < reply.count; ++i) {
+        for (unsigned j = 0; j < reply.packets[i].polls; ++j) cpu_trace_block(cpu, pc);
+        for (unsigned j = 0; j < trace_count; ++j) cpu_trace_block(cpu, trace_pcs[j]);
+    }
+    for (unsigned i = 0; i < reply.tail_polls; ++i) cpu_trace_block(cpu, pc);
+    if (reply.count) {
+        cpu->X = (uint8)(cpu->X + reply.count);
+        cpu_write16(cpu, 0u, (uint16)counter, (uint16)(remaining - reply.count));
+        const uint32 refill = first + 2u * (reply.count - 1u);
+        cpu->A = cpu_read16(cpu, (uint8)(refill >> 16), (uint16)refill);
+        cpu->Y += 2u * reply.count;
+        /* LDA writes cached P.N/Z. INY and CPX update only the mirrors. */
+        cpu->P = (uint8)((cpu->P & ~(CPU_P_N | CPU_P_Z)) |
+                         ((cpu->A & 0x8000u) ? CPU_P_N : 0u) | (!cpu->A ? CPU_P_Z : 0u));
+        cpu->_flag_C = 1u;
+        cpu->_flag_N = cpu->Y >> 7;
+        cpu->_flag_Z = !cpu->Y;
+    }
+    if (reply.tail_polls) {
+        const uint8 value = (uint8)reply.last_reply;
+        cpu->_flag_C = cpu->X >= value;
+        cpu->_flag_N = (uint8)(cpu->X - value) >> 7;
+        cpu->_flag_Z = cpu->X == value;
+    }
+    return false;
+poll:
+#else
+    (void)pointer_dp;
+    (void)counter_dp;
+    (void)trace_count;
+    (void)trace_pcs;
+#endif
+    return cpu_poll_apu_port_x(cpu, pc, address, 1u);
 }
 #endif
 

@@ -47,6 +47,9 @@ static inline uint16_t sr_dsp1_asr(uint16_t v) {
 
 /* The command group, bank and aliases come from the low six bits. Some
  * aliases leave a nonzero initial accumulator, including multiply-plus-one. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
 static void sr_dsp1_begin_command(SrDsp1Chip *s) {
     const uint16_t word = s->dr;
     const unsigned op = word & 63;

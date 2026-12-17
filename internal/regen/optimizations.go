@@ -103,7 +103,8 @@ func resolveOptimizations(o *Options) (optimization.Plan, map[uint32]struct{}, e
 		}
 		*b = p.Enabled[k]
 	}
-	// Existing callers keep the exact semantic flag string in their report.
+	// Preserve the legacy invocation for the emitter. The site report
+	// expands prerequisites independently of which CLI spelling was used.
 	if r.Level != "" || len(r.Overrides) > 0 {
 		o.ExperimentalSemanticIR = p.Semantic
 	}
@@ -125,17 +126,27 @@ func resolveOptimizations(o *Options) (optimization.Plan, map[uint32]struct{}, e
 }
 
 func (o Options) validateReportPaths() error {
-	if o.Optimization.Manifest == "" && o.OptimizationReport == "" {
+	autoScripts := o.ExperimentalScriptCalls == "auto"
+	if !autoScripts && o.Optimization.Manifest == "" && o.OptimizationReport == "" {
 		return nil
 	}
 	paths := []string{
 		filepath.Join(o.OutputDir, nativeFamiliesFile), filepath.Join(o.OutputDir, ".v2_regen_stamp"),
 		filepath.Join(o.ConfigDir, "compact-code.json"), filepath.Join(o.ConfigDir, "compact-hot-pcs.txt"),
-		o.ROMPath, o.LoopRegionReport, o.RegionReport, o.ROMReadHints, o.ExperimentalPackedPlacement,
+		o.ROMPath, o.LoopRegionReport, o.RegionReport, o.ROMReadHints, o.ExperimentalPackedPlacement, o.ExperimentalScriptCalls,
 	}
 	paths = append(paths, o.ReservedPaths...)
 	paths = append(paths, o.ObservedDispatchCensus...)
-	for _, out := range []struct{ flag, path string }{{"--optimization-manifest", o.Optimization.Manifest}, {"--optimization-report", o.OptimizationReport}} {
+	type reportPath struct{ flag, path string }
+	outputs := []reportPath{{"--optimization-manifest", o.Optimization.Manifest}, {"--optimization-report", o.OptimizationReport}}
+	if autoScripts {
+		report := filepath.Join(o.OutputDir, scriptCallsReport)
+		if _, err := os.Lstat(report); err == nil && !isGeneratedDiscovery(report) {
+			return fmt.Errorf("--experimental-script-calls cannot replace unrelated report %s", report)
+		}
+		outputs = append(outputs, reportPath{"--experimental-script-calls", report})
+	}
+	for _, out := range outputs {
 		if out.path == "" {
 			continue
 		}
@@ -207,7 +218,8 @@ func writeOptimizationManifest(path string, p optimization.Plan, r Report, c *co
 // can be distinguished. Keep local paths and observed game data out.
 func (o Options) additionalSettings() map[string]any {
 	values := map[string]any{
-		"ship-hooks": o.ShipHooks, "rdnmi-read-sites": o.RdnmiReadSites,
+		"no-hle-hooks": o.NoHLEHooks,
+		"ship-hooks":   o.ShipHooks, "rdnmi-read-sites": o.RdnmiReadSites,
 		"experimental-native-hotpaths":        o.ExperimentalNativeHotPaths,
 		"experimental-native-regions":         o.ExperimentalNativeRegions,
 		"experimental-native-short-runs":      o.ExperimentalNativeShortRuns,

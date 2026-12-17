@@ -333,24 +333,34 @@ static inline uint32 sr_compact_read_operand(const uint8 *p, unsigned bytes) {
 	}
 	// The serialized stream uses the final assigned IDs. Reorder
 	// bodies only after their IDs and operand widths have been fixed.
+	cutoff := catalog.PackedFastCount + 2 // 0 stops, 1 is reserved
+	split := catalog.PackedFastCount > 0 && len(keys) > catalog.PackedFastCount
+	var bus *strings.Replacer
+	if split && catalog.PackedSecondaryCalls {
+		bus = writeSharedPackedBus(c, keys[:catalog.PackedFastCount], operations)
+	}
 	writeCase := func(key string) {
 		operation := operations[key]
 		fmt.Fprintf(c, "        SR_COMPACT_RUN_CASE(%d) {\n", ids[key])
 		widths := operandWidths[key]
+		stepBody := func(step CompactRunOp) {
+			if bus != nil && int(ids[key]) < cutoff {
+				step.body = bus.Replace(step.body)
+			}
+			writeCompactRunStep(c, step, widths)
+			widths = widths[len(step.args):]
+		}
 		if operation.pair == nil {
-			writeCompactRunStep(c, operation, widths)
+			stepBody(operation)
 		} else {
 			for _, step := range operation.pair {
 				c.WriteString("            {\n")
-				writeCompactRunStep(c, step, widths)
-				widths = widths[len(step.args):]
+				stepBody(step)
 				c.WriteString("            }\n")
 			}
 		}
 		c.WriteString("            SR_COMPACT_RUN_NEXT();\n        }\n")
 	}
-	cutoff := catalog.PackedFastCount + 2 // 0 stops, 1 is reserved
-	split := catalog.PackedFastCount > 0 && len(keys) > catalog.PackedFastCount
 	if split {
 		fmt.Fprintf(h, "#define SNESRECOMP_COMPACT_FAST_COUNT %d\n", catalog.PackedFastCount)
 		// Cold handlers execute exactly one operation and hand the operand

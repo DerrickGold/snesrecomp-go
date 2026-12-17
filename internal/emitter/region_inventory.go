@@ -32,9 +32,15 @@ type RegionBlock struct {
 }
 
 type RegionTransfer struct {
-	From uint32 `json:"from"`
-	To   uint32 `json:"to"`
-	Kind string `json:"kind"`
+	// From identifies the instruction. Retain its local block index as well:
+	// one PC can have multiple width and saved-status contexts. Optional
+	// fields distinguish zero from absent data in older reports.
+	FromBlock *int   `json:"from_block,omitempty"`
+	TargetM   *uint8 `json:"target_m,omitempty"`
+	TargetX   *uint8 `json:"target_x,omitempty"`
+	From      uint32 `json:"from"`
+	To        uint32 `json:"to"`
+	Kind      string `json:"kind"`
 }
 
 type RegionBoundary struct {
@@ -56,7 +62,10 @@ func inventoryRegions(flow ir.RoutineFlow, order []decoder.DecodeKey, decoded *c
 			if edge.Target >= 0 {
 				record.Successors = append(record.Successors, edge.Target)
 			} else if !slices.Contains(last.DispatchEntries, edge.PC) {
-				inventory.References = append(inventory.References, RegionTransfer{last.Address, edge.PC, "external_successor"})
+				inventory.References = append(inventory.References, RegionTransfer{
+					From: last.Address, To: edge.PC, Kind: "external_successor",
+					FromBlock: &index, TargetM: &edge.M, TargetX: &edge.X,
+				})
 			}
 		}
 		for _, item := range decodedBlock.Instructions {
@@ -65,11 +74,16 @@ func inventoryRegions(flow ir.RoutineFlow, order []decoder.DecodeKey, decoded *c
 				inventory.OpenSites = append(inventory.OpenSites, RegionBoundary{instruction.Address, "open_dispatch"})
 			}
 			for _, target := range instruction.DispatchEntries {
-				inventory.References = append(inventory.References, RegionTransfer{instruction.Address, target, "dispatch"})
+				inventory.References = append(inventory.References, RegionTransfer{
+					From: instruction.Address, To: target, Kind: "dispatch", FromBlock: &index,
+				})
 			}
 		}
 		if call := block.Exit.Call; call != nil && call.Target != nil && !call.Indirect {
-			inventory.References = append(inventory.References, RegionTransfer{last.Address, *call.Target, "call"})
+			inventory.References = append(inventory.References, RegionTransfer{
+				From: last.Address, To: *call.Target, Kind: "call",
+				FromBlock: &index, TargetM: &call.EntryM, TargetX: &call.EntryX,
+			})
 		}
 		if block.Exit.Opaque || (len(block.Exit.Edges) == 0 && block.Exit.Return == nil) {
 			inventory.OpenSites = append(inventory.OpenSites, RegionBoundary{last.Address, "opaque_exit"})

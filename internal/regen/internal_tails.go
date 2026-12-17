@@ -116,7 +116,7 @@ func (repo *repository) exposeInternalTails(results map[byte][]*emitter.Function
 		if plan == nil {
 			continue
 		}
-		options := repo.functionOptions(o.bank, o.entry)
+		options := repo.functionOptions(o.bank, o.entry, repo.decodeOptions(o.bank, o.entry))
 		options.RegionBody = plan
 		r, err := emitter.EmitFunction(repo.image, o.bank.ID, o.entry.Start, o.entry.EntryMX.M, o.entry.EntryMX.X, options)
 		if err != nil {

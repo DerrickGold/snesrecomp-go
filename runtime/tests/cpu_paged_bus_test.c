@@ -26,6 +26,17 @@ uint16_t sr_platform_rom_read16(uint32_t offset) {
     return low | ((uint16_t)sr_platform_rom_read8(offset + 1u) << 8);
 }
 #endif
+#if SNESRECOMP_ROM_PEEK
+static unsigned peeks;
+bool sr_platform_rom_peek(uint32_t offset, void *dest, size_t size) {
+    ++peeks;
+    const size_t at = offset % sizeof page_bytes;
+    if (page_number != offset / sizeof page_bytes || size > sizeof page_bytes - at)
+        return false;
+    memcpy(dest, page_bytes + at, size);
+    return true;
+}
+#endif
 static unsigned span_copies;
 void sr_platform_rom_copy(uint32_t offset,void *dest,size_t size) {
     ++span_copies;
@@ -54,6 +65,61 @@ static void chip_write(Dsp1 *d,bool status,uint8_t value) {
     (void)d;
     unsigned i=chip_access++;
     if(i<2) {chip_bytes[i]=value;chip_status[i]=status;}
+}
+
+static unsigned chip_words;
+static uint16_t chip_read_word(Dsp1 *d, bool status) {
+    ++chip_words;
+    const uint16_t lo = chip_read(d, status);
+    return lo | ((uint16_t)chip_read(d, status) << 8);
+}
+static void chip_write_word(Dsp1 *d, bool status, uint16_t value) {
+    ++chip_words;
+    chip_write(d, status, (uint8_t)value);
+    chip_write(d, status, (uint8_t)(value >> 8));
+}
+
+static void test_peek(Cart *cart) {
+    uint8_t out[4] = {0};
+    const int type = cart->type;
+    cart->type = SR_CART_MAPPING_HIROM;
+    const uint64_t before = g_main_cpu_cycles_estimate;
+    check(!sr_bus_peek_rom_span(0x7e8000, out, 4) &&
+          !sr_bus_peek_rom_span(0x002140, out, 4) &&
+          !sr_bus_peek_rom_span(0x808000, out, 0) &&
+          !sr_bus_peek_rom_span(0xfffffe, out, 4) &&
+          !sr_bus_peek_rom_span(0x80fffe, out, 4), "unsafe peek span");
+#if SNESRECOMP_ROM_SHADOW
+    check(!sr_bus_peek_rom_span(0xc00007, out, 4), "shadow peek");
+#else
+    if (g_rom) {
+        check(sr_bus_peek_rom_span(0xc00007, out, 4) && !memcmp(out,rom+7,4), "HiROM peek");
+        check(sr_bus_peek_rom_span(0xc0fffe, out, 4) && !memcmp(out,rom+0xfffe,4), "linear crossing");
+        cart->type = SR_CART_MAPPING_LOROM;
+        check(sr_bus_peek_rom_span(0x838001, out, 4) && !memcmp(out,rom+0x18001,4), "LoROM peek");
+        check(!sr_bus_peek_rom_span(0xc00007, out, 4), "lower LoROM");
+    }
+#if SNESRECOMP_ROM_PAGING
+    else {
+        span_copies=0;
+        page_number=UINT32_MAX;
+        check(!sr_bus_peek_rom_span(0xc00007, out, 4) && page_number==UINT32_MAX &&
+              !out[0] && !out[1] && !out[2] && !out[3], "failed peek changed state");
+        sr_platform_rom_read8(7);
+#if SNESRECOMP_ROM_PEEK
+        const unsigned start=peeks;
+        check(sr_bus_peek_rom_span(0xc00007, out, 4) && !memcmp(out,rom+7,4), "resident peek");
+        check(!sr_bus_peek_rom_span(0xc0001f, out, 4) && !memcmp(out,rom+7,4) &&
+              peeks==start+2, "partial page must decline");
+#else
+        check(!sr_bus_peek_rom_span(0xc00007, out, 4), "missing peek hook");
+#endif
+        check(page_number==0 && !span_copies,"speculative read changed paging");
+    }
+#endif
+#endif
+    check(g_main_cpu_cycles_estimate==before, "peek advanced clocks");
+    cart->type = type;
 }
 
 static void test_rom_span(Cart *cart) {
@@ -154,6 +220,7 @@ int main(void) {
         if(paged) continue;
 #endif
         g_rom=paged?NULL:rom;
+        test_peek(&cart);
         test_rom_span(&cart);
         for(unsigned bank=0;bank<256;++bank) {
             for(unsigned address=0x8000;address<0xffff;++address) {
@@ -211,6 +278,36 @@ int main(void) {
                  "DSP word write reordered data/status accesses");
         }
     }
+    /* Also test a chip that provides the optional word methods. They are
+     * valid only for contiguous bytes on one port, without observers. */
+    ops.read_word = chip_read_word;
+    ops.write_word = chip_write_word;
+    const uint16_t ports[] = {0x6000, 0x6111, 0x6ffe, 0x6fff, 0x7000, 0x7ffe, 0x7fff};
+    const SrEventMask masks[] = {0, SR_EVENT_MASK_REGISTER_ACCESS, SR_EVENT_MASK_MEMORY_WRITE};
+    for (unsigned m = 0; m < sizeof masks / sizeof masks[0]; ++m) {
+        g_sr_runner_event_mask = masks[m];
+        for (unsigned i = 0; i < sizeof ports / sizeof ports[0]; ++i) {
+            const uint16_t a = ports[i];
+            const unsigned pair = SNESRECOMP_FAST_BUS_DSP1_WORDS &&
+                                  !(masks[m] & SR_EVENT_MASK_REGISTER_ACCESS) &&
+                                  a != 0x6fff && a != 0x7fff;
+            const unsigned pair_write = pair && !(masks[m] & SR_EVENT_MASK_MEMORY_WRITE);
+            chip_access = chip_words = 0;
+            const uint16_t low = (cpu_read8)(&cpu, 0x9f, a);
+            const uint16_t high = (cpu_read8)(&cpu, 0x9f, a + 1u);
+            chip_access = 0;
+            const uint16_t got = sr_bus_read16(&cpu, 0x9f, a);
+            check(got == (low | (high << 8)) && chip_words == pair,
+                  "optional DSP read selected for wrong port, policy or observer");
+            chip_access = chip_words = 0;
+            cpu_write16(&cpu, 0x9f, a, 0x8526);
+            check(chip_words == pair_write && chip_access == (a == 0x7fff ? 1u : 2u) &&
+                  chip_bytes[0] == 0x26 && chip_status[0] == (a >= 0x7000) &&
+                  (a == 0x7fff || (chip_bytes[1] == 0x85 && chip_status[1] == (a >= 0x6fff))),
+                  "optional DSP write changed byte order, port or observer");
+        }
+    }
+    g_sr_runner_event_mask = 0;
     printf("Known-HiROM bus and DSP byte-order equivalence: paging=%d\n",SNESRECOMP_ROM_PAGING);
     return failures?1:0;
 }

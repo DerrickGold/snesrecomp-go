@@ -63,14 +63,7 @@ func (g *Graph) indexedLoop(i int) *IndexedLoop {
 		p.Compare = &v
 		end--
 	}
-	for end > 0 {
-		step, ok := single[ir.IncReg](n.Body[end-1])
-		if !ok || step.Reg != p.Index {
-			break
-		}
-		p.Step += step.Delta
-		end--
-	}
+	p.Step, end = latchStep(n.Body[:end], p.Index, p.Compare != nil)
 	if p.Step == 0 {
 		return nil
 	}
@@ -138,6 +131,32 @@ func (g *Graph) indexEffects(root int, index ir.Reg) (writes, open bool) {
 		}
 	}
 	return
+}
+
+// latchStep returns the stride and the prefix before the counter update.
+// An explicit compare reads the register afresh. Independent work (for
+// example advancing a second cursor) can separate it from the update.
+// A branch testing the step flags directly must still be adjacent. The
+// caller proves the prefix and all other paths preserve the counter.
+func latchStep(body [][]ir.Op, r ir.Reg, compared bool) (step, prefix int) {
+	prefix = len(body)
+	if compared {
+		for prefix > 0 && !writesIndex(body[prefix-1:prefix], r) {
+			prefix--
+		}
+	}
+	for prefix > 0 {
+		inc, ok := single[ir.IncReg](body[prefix-1])
+		if !ok || inc.Reg != r {
+			break
+		}
+		if _, valid := ir.LocalRegisterEffect(inc); !valid {
+			return 0, len(body)
+		}
+		step += inc.Delta
+		prefix--
+	}
+	return step, prefix
 }
 
 func writesIndex(body [][]ir.Op, index ir.Reg) bool {

@@ -43,9 +43,10 @@ type ThreadedPlan struct {
 }
 
 const (
-	maxThreadedHandlers = 8
-	maxThreadedBlocks   = 96
-	maxThreadedGuards   = 3
+	maxThreadedHandlers      = 8
+	maxThreadedChainHandlers = 2 * maxThreadedHandlers
+	maxThreadedBlocks        = 96
+	maxThreadedGuards        = 3
 )
 
 func handlerLess(a, b HandlerKey) bool {
@@ -59,13 +60,14 @@ func handlerLess(a, b HandlerKey) bool {
 }
 
 // PlanThreadedRegions ranks continuations by independent ROM positions,
-// prioritizing the ordinary next-word step. Neither a frequent target nor
+// favoring adjacent handlers with zero or one operand word. Neither frequency nor
 // agreement across all seen positions proves exhaustiveness.
 func PlanThreadedRegions(routines map[HandlerKey]*ThreadedRoutine, links []HandlerLink) map[HandlerKey]*ThreadedPlan {
 	type edge struct{ from, site, to HandlerKey }
 	type rank struct {
 		edge
-		next, total int
+		adjacent, next, total int
+		selected, chained     bool
 	}
 	scores := map[edge]*rank{}
 	for _, l := range links {
@@ -84,8 +86,15 @@ func PlanThreadedRegions(routines map[HandlerKey]*ThreadedRoutine, links []Handl
 				scores[e] = &rank{edge: e}
 			}
 			scores[e].total++
-			if l.Next == l.Position+2 {
+			// A handler can consume one operand word (for example a
+			// callback pointer). Count those steps before the region
+			// budget fills with less frequent one-word links.
+			switch l.Next - l.Position {
+			case 2:
 				scores[e].next++
+				scores[e].adjacent++
+			case 4:
+				scores[e].adjacent++
 			}
 			break
 		}
@@ -96,6 +105,9 @@ func PlanThreadedRegions(routines map[HandlerKey]*ThreadedRoutine, links []Handl
 	}
 	sort.Slice(ranked, func(i, j int) bool {
 		a, b := ranked[i], ranked[j]
+		if a.adjacent != b.adjacent {
+			return a.adjacent > b.adjacent
+		}
 		if a.next != b.next {
 			return a.next > b.next
 		}
@@ -118,14 +130,18 @@ func PlanThreadedRegions(routines map[HandlerKey]*ThreadedRoutine, links []Handl
 		}
 		return groups[k]
 	}
-	for _, e := range ranked {
+	var deferred []*rank
+	attach := func(e *rank, limit int) {
 		if p := plans[e.from]; p != nil && len(p.Guards[e.site]) >= maxThreadedGuards {
-			continue
+			return
 		}
 		a, b := group(e.from), group(e.to)
 		if a[0] != b[0] {
-			if len(a)+len(b) > maxThreadedHandlers {
-				continue
+			if len(a)+len(b) > limit {
+				if limit == maxThreadedHandlers {
+					deferred = append(deferred, e)
+				}
+				return
 			}
 			members := append(append([]HandlerKey{}, a...), b...)
 			// Distinct entry points can own overlapping decoded tails.
@@ -141,7 +157,7 @@ func PlanThreadedRegions(routines map[HandlerKey]*ThreadedRoutine, links []Handl
 				}
 			}
 			if overlap || len(labels) > maxThreadedBlocks {
-				continue
+				return
 			}
 			for i, k := range members {
 				groups[k] = members
@@ -153,6 +169,43 @@ func PlanThreadedRegions(routines map[HandlerKey]*ThreadedRoutine, links []Handl
 		}
 		p := plans[e.from]
 		p.Guards[e.site] = append(p.Guards[e.site], e.to)
+		e.selected = true
+	}
+	for _, e := range ranked {
+		attach(e, maxThreadedHandlers)
+	}
+	if len(deferred) == 0 {
+		return plans
+	}
+
+	// Keep every existing guard. Allow a second join only for a chain
+	// meeting a selected edge at the same handler, widths and ROM cursor.
+	// Sharing a handler alone is insufficient: it may occur in unrelated
+	// lists. Freeze the evidence before extending any group so a new
+	// bridge cannot justify further growth. The block, overlap and
+	// per-site guard checks still apply to the entire merged region.
+	type cursor struct {
+		handler HandlerKey
+		x       uint16
+	}
+	incoming, outgoing := map[cursor]bool{}, map[cursor]bool{}
+	for _, l := range links {
+		if e := scores[edge{l.Handler, l.Site, l.Target}]; e != nil && e.selected {
+			incoming[cursor{l.Target, l.Next}] = true
+			outgoing[cursor{l.Handler, l.Position}] = true
+		}
+	}
+	for _, l := range links {
+		if incoming[cursor{l.Handler, l.Position}] || outgoing[cursor{l.Target, l.Next}] {
+			if e := scores[edge{l.Handler, l.Site, l.Target}]; e != nil {
+				e.chained = true
+			}
+		}
+	}
+	for _, e := range deferred {
+		if e.chained {
+			attach(e, maxThreadedChainHandlers)
+		}
 	}
 	return plans
 }

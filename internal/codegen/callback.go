@@ -7,10 +7,18 @@ import (
 	"github.com/DerrickGold/snesrecomp-go/internal/ir"
 )
 
+func (c *CompactCatalog) indexedHelper() string {
+	if c != nil && c.ThreadedCalls {
+		return "sr_call_indexed_resolved"
+	}
+	return "sr_call_indexed"
+}
+
 // The shared call consumes an activation only on a non-local exit. The
 // enclosing function must never pop it twice.
-func IndexedCallLines(op ir.Call) []string {
-	return []string{fmt.Sprintf("{ int _jsr = sr_call_indexed(cpu, _entry_s, 0x%06xu, 0x%04xu);", *op.SourcePC&0xffffff, *op.TableBase),
+func (c *CompactCatalog) IndexedCallLines(op ir.Call) []string {
+	expr, _ := c.indexedExpr(op, "cpu", "_entry_s")
+	return []string{"{ int _jsr = " + expr + ";",
 		"  if (_jsr >= 0) return (RecompReturn)_jsr;", "}"}
 }
 
@@ -19,6 +27,7 @@ func IndexedCallLines(op ir.Call) []string {
 // already unwound. Nothing speculative survives a guard miss.
 func (c *CompactCatalog) CallbackHelper(p *ir.CallbackLoop) string {
 	var b strings.Builder
+	var requires []string
 	fmt.Fprint(&b, `
 #if SNESRECOMP_COMPACT_SHIPPING && SNESRECOMP_FAST_BUS > 1 && !SNESRECOMP_TRACE && !SNESRECOMP_TRACE_RECORDER && !SNESRECOMP_WATCHDOG && !SNESRECOMP_COUNT_WATCHDOG_HEADERS && !defined(SNESRECOMP_FAST_BUS_IMPLEMENTATION) && SNESRECOMP_BLOCK_TRACE_MODE == SNESRECOMP_BLOCK_TRACE_LATEST
     CpuState *real = cpu;
@@ -65,7 +74,11 @@ func (c *CompactCatalog) CallbackHelper(p *ir.CallbackLoop) string {
 		}
 		if n.Call != nil {
 			commit()
-			fmt.Fprintf(&b, "        { int k = sr_call_indexed(real, entry_s, 0x%06xu, 0x%04xu);\n", *n.Call.SourcePC&0xffffff, *n.Call.TableBase)
+			expr, guard := c.indexedExpr(*n.Call, "real", "entry_s")
+			if guard != "" {
+				requires = append(requires, guard)
+			}
+			fmt.Fprintf(&b, "        { int k = %s;\n", expr)
 			b.WriteString("          if (k >= 0) return k;\n        }\n")
 			// A width change resumes at the precise original decode. On
 			// success, even for an unchanged width, reload all inputs.
@@ -101,5 +114,5 @@ func (c *CompactCatalog) CallbackHelper(p *ir.CallbackLoop) string {
 		b.WriteString("reject:\n")
 	}
 	b.WriteString("#else\n    (void)cpu; (void)entry_s;\n#endif\n    return -1;")
-	return c.helper("callback", "int", "CpuState *cpu, uint16 entry_s", b.String())
+	return c.helper("callback", "int", "CpuState *cpu, uint16 entry_s", b.String(), requires...)
 }

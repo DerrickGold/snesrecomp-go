@@ -267,3 +267,43 @@ func TestRegenerateExactCallWidthsRequireIsolatedOutput(t *testing.T) {
 		t.Fatalf("experimental mode accepted production output: %v", err)
 	}
 }
+
+func TestRegenerateWithoutGameHooks(t *testing.T) {
+	root := t.TempDir()
+	rom := make([]byte, 0x8000)
+	rom[0] = 0x60
+	if err := os.MkdirAll(filepath.Join(root, "recomp"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "bank = 00\nfunc Handler 8000 entry_mx:0,0\nhle_func_if 8000 Native Ready source\n"
+	for name, data := range map[string][]byte{"game.sfc": rom, "recomp/bank00.cfg": []byte(cfg)} {
+		if err := os.WriteFile(filepath.Join(root, name), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	options := RegenOptions{Paths: DefaultPaths(root), Jobs: 1}
+	for _, off := range []bool{false, true, false} {
+		options.NoHLEHooks = off
+		if _, err := Regenerate(options); err != nil {
+			t.Fatal(err)
+		}
+		src, err := os.ReadFile(filepath.Join(root, "src", "gen", "bank00_v2.c"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(src, []byte("Ready(")) == off || bytes.Contains(src, []byte("Native(")) == off {
+			t.Fatalf("unexpected conditional replacement, NoHLEHooks=%v", off)
+		}
+	}
+	for _, shadow := range []bool{false, true} {
+		options.NoHLEHooks = true
+		options.ExperimentalProvenAnalysis = shadow
+		options.AnalysisDBPath = ""
+		if !shadow {
+			options.AnalysisDBPath = "absent.json"
+		}
+		if _, err := Regenerate(options); err == nil || !strings.Contains(err.Error(), "--no-hle-hooks") {
+			t.Fatalf("expected rejection before loading hook-dependent analysis, got %v", err)
+		}
+	}
+}

@@ -15,13 +15,13 @@ import (
 // Scalar payloads have already been checked in the IR. Do not require
 // one particular textual form here. Even a packed block can lower its
 // last store as inline C. Hooks are excluded by the caller.
-func callbackTransfers(f ir.RoutineFlow, i int, order []decoder.DecodeKey, body []string, blocked []bool) bool {
+func callbackTransfers(catalog *codegen.CompactCatalog, f ir.RoutineFlow, i int, order []decoder.DecodeKey, body []string, blocked []bool) bool {
 	b := f.Blocks[i]
 	c := b.Exit.Call
 	if c == nil {
 		return !blocked[i] && ordinaryTransfers(f, i, order, body)
 	}
-	call := codegen.IndexedCallLines(*c)
+	call := catalog.IndexedCallLines(*c)
 	start := len(body) - len(b.Exit.Edges) - 3 - len(call)
 	if start < 0 || !slices.Equal(body[start:start+len(call)], call) {
 		return false
@@ -39,12 +39,14 @@ func callbackTransfers(f ir.RoutineFlow, i int, order []decoder.DecodeKey, body 
 	return true
 }
 
-func emitCallbacks(c *codegen.CompactCatalog, f ir.RoutineFlow, order []decoder.DecodeKey, lines map[decoder.DecodeKey][]string, barriers []bool) bool {
+func emitCallbacks(c *codegen.CompactCatalog, f ir.RoutineFlow, order []decoder.DecodeKey, lines map[decoder.DecodeKey][]string, barriers []bool, hooked func(decoder.DecodeKey) bool) bool {
 	added := false
 nextPlan:
 	for _, p := range f.CallbackLoops() {
 		for _, i := range p.Members {
-			if !callbackTransfers(f, i, order, lines[order[i]], barriers) {
+			// An indirect call is itself a state barrier. Check its original
+			// instructions for hooks independently of the transfer proof.
+			if hooked(order[i]) || !callbackTransfers(c, f, i, order, lines[order[i]], barriers) {
 				continue nextPlan
 			}
 		}

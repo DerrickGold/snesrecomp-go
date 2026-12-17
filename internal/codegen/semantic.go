@@ -12,6 +12,8 @@ import (
 // SemanticOptions is immutable once the parallel bank workers start.
 type SemanticOptions struct {
 	RegionProfit, ShareRegionBodies, ShareCallExits                     bool
+	IPLStreams                                                          bool
+	WordStreams                                                         bool
 	AlgorithmFill, AlgorithmDispatch                                    bool
 	AlgorithmIR, AlgorithmLoops                                         bool
 	RegionTraversal, RegionLookups, RegionMemory                        bool
@@ -46,6 +48,10 @@ func ParseSemanticOptions(value string) (SemanticOptions, error) {
 	}
 	for _, pass := range passes {
 		switch pass {
+		case "ipl-streams":
+			o.IPLStreams = true
+		case "word-streams":
+			o.WordStreams = true
 		case "algorithm-fill":
 			o.AlgorithmFill = true
 		case "algorithm-dispatch":

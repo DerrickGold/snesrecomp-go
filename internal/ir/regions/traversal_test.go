@@ -178,3 +178,40 @@ func TestLookupPlansRequireWholeProof(t *testing.T) {
 		t.Fatal("site-sensitive read bypassed")
 	}
 }
+
+// A register compared at the latch can have been incremented before a
+// different cursor. Its header value must survive every callee first.
+func TestTraversalSeparatedCounter(t *testing.T) {
+	v := ir.Value{ID: 1}
+	x, y := ir.X, ir.Y
+	a := unit(block(0x8000), call(0x8003, 0x9000, false), block(0x8006), ret(0x8010, false))
+	a.Blocks[0].Body = [][]ir.Op{{ir.ConstI{Out: v, Width: 2, Value: 2}, ir.WriteReg{Reg: y, Src: v}}}
+	a.Blocks[1].Body = [][]ir.Op{{*a.Blocks[1].Exit.Call}}
+	a.Blocks[2].Body = [][]ir.Op{{ir.IncReg{Reg: y, Delta: 2}}, {ir.IncReg{Reg: x, Delta: 1}}, highCompare(y, 12, 2), {ir.CondBranch{Flag: ir.ZF}}}
+	link(a, 0, 1, ir.FlowNext)
+	link(a, 1, 2, ir.FlowResume)
+	link(a, 2, 3, ir.FlowNext)
+	link(a, 2, 1, ir.FlowTaken)
+	b := unit(ret(0x9000, false))
+	b.Blocks[0].Body = [][]ir.Op{{ir.Read{Out: v, Seg: ir.SegRef{Kind: ir.AbsoluteBank, Index: &y, Offset: 0x8100}, Width: 2}, ir.WriteReg{Reg: ir.A, Src: v}}, {ir.SetFlag{Flag: ir.C}}, {*b.Blocks[0].Exit.Return}}
+	get := func() *Induction {
+		g := discover(t, a, b)
+		plans := g.TraversalPlans(false)[a.Key]
+		if len(plans) == 0 || plans[0].Traversal == nil {
+			return nil
+		}
+		return plans[0].Traversal.Index
+	}
+	if ind := get(); ind == nil || *ind != (Induction{Reg: y, Min: 2, Max: 10, Stride: 2}) {
+		t.Fatalf("lost step around second cursor: %+v", ind)
+	}
+	b.Blocks[0].Body[1][0] = ir.Transfer{Source: ir.A, Destination: y}
+	if get() != nil {
+		t.Fatal("clobbered callee index retained")
+	}
+	b.Blocks[0].Body[1][0] = ir.SetFlag{Flag: ir.C}
+	a.Blocks[2].Body[1][0] = ir.Transfer{Source: x, Destination: y}
+	if get() != nil {
+		t.Fatal("moved comparison over conflicting write")
+	}
+}

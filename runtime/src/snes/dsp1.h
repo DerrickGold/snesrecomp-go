@@ -83,6 +83,10 @@ typedef struct Dsp1Ops {
     uint8_t (*read)(Dsp1 *dsp, bool status);
     void (*write)(Dsp1 *dsp, bool status, uint8_t value);
     void (*saveload)(Dsp1 *dsp, struct SaveLoadInfo *info);
+    /* Optional low-then-high transfers to one port. Keep this layout
+     * independent of the bus policy used to build each translation unit. */
+    uint16_t (*read_word)(Dsp1 *dsp, bool status);
+    void (*write_word)(Dsp1 *dsp, bool status, uint16_t value);
 } Dsp1Ops;
 extern const Dsp1Ops g_dsp1_ops;
 

@@ -13,11 +13,18 @@ type ScriptLink struct {
 // its conditional stack facts out of discovery, ordinary call preservation,
 // and the discovery cache. Only generated live-target guards may use them.
 func ScriptLinks(image rom.Image, graphs []*Graph, regions []DataRegion, jobs int) map[ScriptLink]struct{} {
+	links, _ := ScriptTransitions(image, graphs, regions, jobs)
+	return links
+}
+
+// ScriptTransitions separates calls, which create an activation, from
+// jumps. Calls may select bodies for specialization but never join regions.
+func ScriptTransitions(image rom.Image, graphs []*Graph, regions []DataRegion, jobs int) (links, calls map[ScriptLink]struct{}) {
 	cache := NewDiscoveryCache()
 	scripts := ScanThreadedScripts(image, graphs, regions, jobs, cache)
-	links := make(map[ScriptLink]struct{})
-	indexedDispatchWalk(image, graphs, regions, scripts, jobs, cache, links)
-	return links
+	links, calls = make(map[ScriptLink]struct{}), make(map[ScriptLink]struct{})
+	indexedDispatchWalk(image, graphs, regions, scripts, jobs, cache, links, calls)
+	return links, calls
 }
 
 // savedIndex finds a single dominating, width-matched register push through
@@ -82,7 +89,21 @@ func (t *indexTracer) savedIndex(pull DecodeKey, budget int) *indexNode {
 		seen[k] = done
 		return true
 	}
-	for _, p := range t.pred[pull] {
+	// A script handler can save its cursor, call an indexed child and
+	// immediately restore X. Consider only the ordinary, same-width
+	// resume. This predicts the next handler, never the callback target
+	// or the value of the real PLX. A callee may overwrite the saved X.
+	preds := t.pred[pull]
+	if reg == "X" && len(preds) == 1 && preds[0] != t.g.Entry {
+		call := preds[0]
+		resume := call
+		resume.PC = Address24(byte(call.PC>>16), uint16(call.PC+3))
+		if d := t.g.Instructions[call]; resume == pull && d != nil && d.Instruction != nil &&
+			d.Instruction.Opcode == 0xfc && d.Instruction.DispatchOpen && len(d.Instruction.DispatchEntries) == 0 {
+			preds = t.pred[call]
+		}
+	}
+	for _, p := range preds {
 		if !visit(p) {
 			return unknown
 		}

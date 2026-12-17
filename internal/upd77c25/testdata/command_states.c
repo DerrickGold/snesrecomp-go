@@ -60,6 +60,16 @@ int main(void) {
         for (unsigned i = 0; i < CASES; ++i) {
             SrUpd77c25State a, b;
             prepare(&a, waits[w], i);
+            /* A partial access must leave every byte untouched even at a
+             * restored wait, before either dispatcher sees the command. */
+            a.sr |= SR_UPD77C25_SR_RQM;
+            memcpy(&b, &a, sizeof a);
+            g_sr_dsp1_program.run(&b);
+            if (memcmp(&a, &b, sizeof a)) {
+                fprintf(stderr, "partial access changed state at wait %03x case %u\n", waits[w], i);
+                return 1;
+            }
+            a.sr &= ~SR_UPD77C25_SR_RQM;
             memcpy(&b, &a, sizeof a);
             reference.run(&a);
             g_sr_dsp1_program.run(&b);
@@ -70,6 +80,6 @@ int main(void) {
             }
         }
     }
-    printf("%u waits, %u complete states\n", count, count * CASES);
+    printf("%u waits, %u partial transfers and %u complete states\n", count, count * CASES, count * CASES);
     return 0;
 }

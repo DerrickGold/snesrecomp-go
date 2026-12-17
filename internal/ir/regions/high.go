@@ -9,7 +9,10 @@ import "github.com/DerrickGold/snesrecomp-go/internal/ir"
 type Program struct {
 	Functions map[int]*Function
 	Loops     []StructuredLoop
-	graph     *Graph
+	// DeviceLoops summarize ordered effects at retry edges without relaxing
+	// any node barriers or the ordinary may-effect summaries.
+	DeviceLoops []*DeviceLoop `json:",omitempty"`
+	graph       *Graph
 }
 
 // Calls lists call-site node IDs, including calls that have no proven resume.
@@ -86,6 +89,10 @@ func (g *Graph) Lift() *Program {
 	}
 	for i := range g.Loops {
 		p.Loops[i] = p.liftLoop(i, effects)
+		if cycle := g.deviceLoop(i); cycle != nil {
+			cycle.WordTransfer = cycle.WordProtocol()
+			p.DeviceLoops = append(p.DeviceLoops, cycle)
+		}
 	}
 	return p
 }

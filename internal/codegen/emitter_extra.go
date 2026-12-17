@@ -140,9 +140,11 @@ func emitTransfer(op ir.Transfer) []string {
 
 func emitCall(context *Context, op ir.Call) ([]string, error) {
 	if op.Indirect {
-		if context != nil && context.Compact != nil && context.Compact.Semantic.Callbacks && context.StripEntryNames && op.SourcePC != nil && op.TableBase != nil && !op.Long {
+		if context != nil && context.Compact != nil && context.StripEntryNames &&
+			op.SourcePC != nil && op.TableBase != nil && !op.Long &&
+			(context.Compact.Semantic.Callbacks || context.Compact.scriptCall(op)) {
 			context.Compact.NoteSemantic("INDEXED_CALL", *op.SourcePC)
-			return IndexedCallLines(op), nil
+			return context.Compact.IndexedCallLines(op), nil
 		}
 		return emitIndirectCall(op)
 	}

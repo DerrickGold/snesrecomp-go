@@ -5,15 +5,29 @@
  * fields preserve the 16-bit wrap of the DSP's intermediate registers. */
 typedef struct { uint16_t m, e; } SrDsp1Float;
 
+/* Ports can group the projection and its shared arithmetic in fast
+ * executable memory. The arithmetic is the same in either location. */
+#ifndef SNESRECOMP_HOT_DSP1_PROJECTION
+#ifdef SNESRECOMP_HOT_DSP1_MATH
+/* A port with less fast memory can place the arithmetic without also
+ * placing the independent scalar input/output adapter. */
+#define SNESRECOMP_HOT_DSP1_PROJECTION(name) SNESRECOMP_HOT_DSP1_MATH(name)
+#else
+#define SNESRECOMP_HOT_DSP1_PROJECTION(name)
+#endif
+#endif
+
 static inline uint16_t sr_dsp1_mul(uint16_t x, uint16_t y) {
-    return (uint16_t)(sr_upd77c25_product(x, y) >> 16);
+    /* Only bits 15..30 survive the doubled product's high-word read.
+     * Shift once, keeping the unsigned wrap at -32768 times -32768. */
+    return (uint16_t)((uint32_t)((int32_t)(int16_t)x * (int32_t)(int16_t)y) >> 15);
 }
 
 static inline unsigned sr_dsp1_shift(uint16_t v) {
 #if defined(__GNUC__) || defined(__clang__)
-    int val = (int16_t)v;
-    unsigned mag = (unsigned)(val ^ (val >> 31));
-    return (unsigned)__builtin_clz((mag << 1) | 1u) - 16u;
+    /* The first change between adjacent bits ends the sign run. */
+    unsigned changes = (uint16_t)(v ^ ((unsigned)v << 1));
+    return (unsigned)__builtin_clz(changes | 1u) - 16u;
 #else
     unsigned n = 0;
     while (n < 15 && !((v ^ (v << 1)) & 0x8000u)) {
@@ -44,9 +58,10 @@ static inline SrDsp1Float sr_dsp1_norm(uint16_t v, uint16_t e, unsigned *cycles)
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
+SNESRECOMP_HOT_DSP1_PROJECTION(sr_dsp1_wide)
 static SrDsp1Float sr_dsp1_wide(uint32_t value, unsigned *cycles) {
     uint32_t sign = value >> 31;
-    uint32_t bits = ((value ^ (0u - sign)) << 1) | 1u;
+    uint32_t bits = (value ^ (value << 1)) | 1u;
 #if defined(__GNUC__) || defined(__clang__)
     unsigned n = (unsigned)__builtin_clz(bits);
 #else
@@ -142,8 +157,14 @@ static inline SrDsp1Float sr_dsp1_inverse(SrDsp1Float f, unsigned *cycles) {
 }
 
 /* Only the final output leaves its multiplier and flag state live. */
-static inline uint16_t sr_dsp1_clip(uint16_t value, uint16_t e, unsigned *cycles,
-                                    SrUpd77c25State *out, uint16_t saved_k) {
+/* Share normalization, rounding and saturation across all three outputs
+ * and the geometry commands. Only the last output publishes ALU state. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+SNESRECOMP_HOT_DSP1_PROJECTION(sr_dsp1_clip)
+static uint16_t sr_dsp1_clip(uint16_t value, uint16_t e,
+    unsigned *cycles, SrUpd77c25State *out, uint16_t saved_k) {
     SrDsp1Float f = sr_dsp1_norm(value, e, cycles);
     int d = (int16_t)(f.e - 15);
     *cycles += d ? 9 : 6;
@@ -190,6 +211,7 @@ static inline uint32_t sr_dsp1_coord(const uint16_t *ram, unsigned at) {
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
+SNESRECOMP_HOT_DSP1_PROJECTION(NativePhase3ac)
 static void NativePhase3ac(SrUpd77c25State *s) {
     uint16_t *r = s->ram;
     /* $3ac through $413, excluding the conditional saturation at $3f5.

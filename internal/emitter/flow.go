@@ -46,7 +46,8 @@ func lowerFlow(order []decoder.DecodeKey, graph *cfg.Graph, lowered map[decoder.
 					}
 					typed.Exit.Opaque = typed.Exit.Opaque || operation.Interrupt
 				case ir.IndirectGoto:
-					if operation.Seg.Kind == ir.AbsoluteIndirectX && instruction.Opcode == 0x7c && len(instruction.DispatchEntries) == 0 {
+					if operation.Seg.Kind == ir.AbsoluteIndirectX && instruction.Opcode == 0x7c &&
+						(len(instruction.DispatchEntries) == 0 || instruction.DispatchOpen) {
 						typed.Exit.Indexed = &ir.HandlerKey{Address: instruction.Address, M: instruction.M, X: instruction.X}
 					}
 					typed.Exit.Opaque = true

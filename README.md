@@ -274,15 +274,50 @@ are relative to `--root`. The low-level CLI uses the current directory.
 | `-foutline-tail-transfers` | Share paired tail transfers. Requires compact mode and is included in it. |
 | `-fshare-intersections`, `-fshare-ir-routines`, `-fshare-resolved-dispatch` | Share overlapping entry regions, closed routine bodies and resolved jump tables. All three require compact mode and are included in it. |
 | `--rdnmi-read-sites` | Pass guest PCs for fixed RDNMI reads to the runtime. |
+| `--no-hle-hooks` | [Measure generated game routines](#testing-without-game-hooks) without conditional replacement callbacks. Requires full regeneration and a decoded fallback for every replacement. |
 | `--ship-hooks` | Strip optional RTS diagnostics. Requires compact mode and is automatic with the shipping profile. |
 | `--analysis-db FILE`, `--experimental-proven-analysis` | Apply a ROM-bound database or derive closed dispatch and continuation facts during generation. Choose one. |
 | `--experimental-exact-direct-call-mx` | Apply globally inferred call widths. These lack per-call proof. |
 | `--experimental-internal-tails` | Expose existing decoded internal tail destinations as resumable entries. |
 | `--experimental-stored-targets` | Add candidate literal handler-slot targets as cold roots. The inventory can be incomplete. |
 
+Generation workers share a read-only snapshot of the entry addresses in
+each bank. Each worker decodes its own function and the compiler combines
+the results in a stable order. Increasing `--jobs` does not run dependent
+optimization passes out of order. To measure the entry scan on a synthetic
+bank, run `go test ./internal/regen -run '^$' -bench '^BenchmarkRegenerateSharedBank$' -benchmem`.
+
 Use an isolated `--out-dir` for experimental target and analysis passes.
 See [analysis and materialization](docs/ANALYSIS_USAGE.md) for the rules on
 configuration reduction, ROM identity and proof boundaries.
+
+### Testing without game hooks
+
+A port can use a conditional C replacement for speed, compatibility or
+instrumentation. Normally the generated entry calls its predicate and
+runs the guest body when the predicate declines. To test the generated
+code alone, add `--no-hle-hooks` to `snesbuild regen`, `snesbuild all` or
+`v2regen regen`. For example, compare these builds from the game root.
+
+```sh
+snesbuild all --compact-code --no-hle-hooks
+# Run the same checks and record the results before rebuilding.
+snesbuild all --compact-code
+```
+
+The switch removes `hle_func_if` rules in memory before graph discovery.
+Authored function roots and widths remain. The next ordinary regeneration
+restores the hooks without a configuration edit. The separate `--ship-hooks`
+option controls RTS diagnostics. Device emulation, including DSP settings,
+is unchanged. Disable any replacements registered directly by the port
+(such as an interrupt callback) in the port's build as well.
+
+Use a full regeneration with no external analysis facts. In `v2regen`,
+omit the script option or use `--experimental-script-calls auto`. Explicit
+script contracts can refer to disabled hooks. The audit rejects `hle_func`,
+`hle_dispatch`, `hle_spc_upload` and `cop_dispatch` because they lack a
+guaranteed decoded fallback. Check behavior before interpreting timings,
+especially when a callback normally fixes device synchronization.
 
 ### Low-level generation and reports
 
@@ -294,13 +329,14 @@ These flags are available in `v2regen regen`. The project driver also accepts
 | `--banks LIST` | Limit regular generation to comma-separated hexadecimal banks. Incompatible with compact generation. |
 | `--bank-chunk-threshold-kib N`, `--bank-chunk-pc-span N` | Set the size threshold and stable PC span for bank splitting. Defaults are 4096 KiB and 2048 address units. |
 | `--loop-region-report FILE` | Write the [cross-function loop graph](docs/ANALYSIS_USAGE.md#cross-function-loops) as JSON for a full regeneration. Works with native and packed bodies. |
-| `--optimization-report FILE` | Record final compact shipping sites, guarded helper selection and hardware store decisions in JSON. Requires full regeneration. |
+| `--optimization-report FILE` | Record compact sites, guard decisions, effective hook contexts and advisory [locality hints](docs/BUILD_FLAGS.md#guest-pass-overrides-and-evidence) in JSON. Requires full compact regeneration with either profile. |
 | `--region-report FILE` | Write JSON describing lowered regions and known paths. |
 | `--region-root GROUP=BB:AAAA`, `--region-selector BB:AAAA`, `--region-dispatch GROUP=SITE,TARGET` | Assign a root, derive groups from a selector, or supply a group-specific dispatch assumption. Repeat as needed with the report. |
 | `--rom-read-hints FILE`, `--rom-read-hints-only` | Report indexed reads that may identify reusable ROM data. The second flag stops before C emission. |
 | `--experimental-parked-waits` | Park closed WAI loops in isolated output. Requires a host adapter that handles `RECOMP_RETURN_PARKED_WAIT` and resumes execution on the correct interrupt. |
 | `--experimental-threaded-targets` | Add candidate handler addresses from threaded scripts and call-through helpers. Use isolated output. |
 | `--experimental-threaded-continuations` | Group ROM-linked indexed jump handlers and guard direct branches with the live target, widths and return owner. Requires `--experimental-threaded-targets` and full compact shipping output. The fast path uses `SNESRECOMP_MINIMAL_ACTIVATION_STACK=1`. [Details](docs/EXPERIMENTAL_STORED_TARGETS.md#threaded-continuations). |
+| `--experimental-script-calls auto`, `--experimental-script-calls PATH` | Specialize indexed short calls during full compact shipping generation. `auto` discovers public handlers from the final graph and ROM, preserves C wrappers and emits the adapter with compact code. A file specifies a bank, sites and explicit hook contracts. [Requirements and report](docs/EXPERIMENTAL_STORED_TARGETS.md#script-calls). |
 | `--observed-dispatches FILE` | Supply repeatable, ROM-hashed dispatch observations as candidate roots in isolated output. They do not prove reachability is complete. |
 
 ### Experimental optimizations
@@ -362,7 +398,7 @@ The semantic pass names are `fusion`, `summaries`, `calls`, `library`,
 `interrupt-registers`, `shared-proofs`, `region-state`, `graph-state`,
 `region-profit`, `share-region-bodies`, `share-call-exits`,
 `region-addresses`, `region-exits`, `region-traversal`, `region-lookups`,
-`region-memory`, `algorithm-ir`, `algorithm-loops`, `algorithm-fill` and
+`region-memory`, `algorithm-ir`, `ipl-streams`, `word-streams`, `algorithm-loops`, `algorithm-fill` and
 `algorithm-dispatch`.
 
 [Algorithm IR](docs/ANALYSIS_USAGE.md#algorithm-ir) adds typed expressions,
@@ -377,6 +413,17 @@ Compact shipping at `-O3` selects loops and fills. Dispatch requires
 `-falgorithm-dispatch`. Both need a matching runtime. See the
 [lowering and guard rules](docs/ANALYSIS_USAGE.md#experimental-algorithm-lowering)
 for runtime settings and fallback behavior.
+
+The opt-in [IPL stream pass](docs/ANALYSIS_USAGE.md#ordered-device-loops)
+uses the algorithm IR to identify token-polled sound uploads, including
+the byte reader across a call. Use `-fipl-streams` with compact shipping
+and a matching runtime. The runtime can batch a proven startup transfer
+when the platform already provides a compatible packet service. Existing
+packet callbacks keep exclusive control.
+
+The independent `-fword-streams` pass covers a word payload and a separate
+byte token. It uses the same owner and saved-status checks and requires
+remote APU polling with packet transport. Both passes are opt-in.
 
 [Graph state elimination](docs/ANALYSIS_USAGE.md#graph-state-elimination)
 drops dead register and flag definitions in ordinary control flow before

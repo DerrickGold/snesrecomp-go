@@ -16,24 +16,29 @@ import (
 // CompactCatalog is shared by the emit workers in one regeneration pass.
 // Names depend on their definitions, independently of worker ordering.
 type CompactCatalog struct {
-	emissionCounts    map[string]int
-	LookupPlans       map[ir.HandlerKey]*regions.LookupPlan
-	RegionState       map[ir.HandlerKey][]*regions.StatePlan
-	Effectiveness     *Effectiveness
-	InterruptRoots    map[uint32]ir.InterruptRoot
-	InterruptPrograms map[uint32]bool // static interrupt reachability, only for register programming
-	InterruptChildren map[uint32]bool // immutable, installed after variant pruning
-	interruptTargets  map[uint32]bool // discovery only
-	chainCounts       map[Variant]int
-	ChainOwners       map[Variant]Variant // immutable after the discovery pass
-	chainParents      map[Variant]Variant
-	chainShared       map[Variant]bool
-	SemanticLibrary   map[string]bool
-	recountPatterns   bool // collect a fresh census with a read-only trial selection
-	patterns          map[string]*semanticPattern
-	LeafEffects       map[Variant]*ir.LeafSummary
-	Semantic          SemanticOptions
-	semanticSites     map[string]map[uint32]struct{}
+	IndexedReturns      map[uint32][]*ir.ThreadedReturn
+	AutoScriptCalls     bool            // Preserve the automatic public-hook return ABI during every pass.
+	ScriptPublicEntries map[uint32]bool // selected opaque roots with a possible entered guest arm
+	ScriptCallSites     map[uint32]bool // exact 24-bit sites, either explicit or selected after pruning
+	ThreadedCalls       bool
+	emissionCounts      map[string]int
+	LookupPlans         map[ir.HandlerKey]*regions.LookupPlan
+	RegionState         map[ir.HandlerKey][]*regions.StatePlan
+	Effectiveness       *Effectiveness
+	InterruptRoots      map[uint32]ir.InterruptRoot
+	InterruptPrograms   map[uint32]bool // static interrupt reachability, only for register programming
+	InterruptChildren   map[uint32]bool // immutable, installed after variant pruning
+	interruptTargets    map[uint32]bool // discovery only
+	chainCounts         map[Variant]int
+	ChainOwners         map[Variant]Variant // immutable after the discovery pass
+	chainParents        map[Variant]Variant
+	chainShared         map[Variant]bool
+	SemanticLibrary     map[string]bool
+	recountPatterns     bool // collect a fresh census with a read-only trial selection
+	patterns            map[string]*semanticPattern
+	LeafEffects         map[Variant]*ir.LeafSummary
+	Semantic            SemanticOptions
+	semanticSites       map[string]map[uint32]struct{}
 	// NativeShortRuns uses native emission for single-instruction runs.
 	NativeShortRuns bool
 	// NativeSpans caps shared arithmetic and WRAM spans in packed runs.

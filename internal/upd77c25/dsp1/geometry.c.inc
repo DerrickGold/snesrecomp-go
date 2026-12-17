@@ -34,6 +34,9 @@ static inline SrDsp1Float sr_dsp1_divisor(SrDsp1Chip *s, uint16_t m, uint16_t e,
     return sr_dsp1_inverse(f, clocks);
 }
 
+#ifdef SNESRECOMP_HOT_DSP1_COMMAND
+SNESRECOMP_HOT_DSP1_COMMAND(sr_dsp1_camera)
+#endif
 static void sr_dsp1_camera(SrDsp1Chip *s) {
     /* Main calculation, elevation setup and two normalizations from exponent 15. */
     unsigned clocks = 188 + 18 + 2;

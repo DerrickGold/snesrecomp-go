@@ -97,6 +97,10 @@ struct Dsp1;
 struct Dsp1 *sr_dsp1_project06_begin(struct CpuState *, uint8_t);
 void sr_dsp1_project06_submit(struct Dsp1 *, uint16_t, uint16_t, uint16_t);
 uint16_t sr_dsp1_project06_read(struct CpuState *, uint8_t, uint16_t, unsigned);
+/* One 16-bit $00:7000 status read followed by three DB:$6000 words.
+ * Supply a private four-word buffer. False leaves the device, statistics
+ * and buffer unchanged, so the caller must perform the original reads. */
+bool sr_dsp1_project06_results(struct CpuState *, uint16_t *out);
 
 #ifdef __cplusplus
 }

@@ -46,3 +46,22 @@ func TestRegenFlagsSeparateAnalysisAndCallWidths(t *testing.T) {
 		}
 	}
 }
+
+func TestGameHookSwitch(t *testing.T) {
+	for _, command := range []string{"regen", "all"} {
+		flags := flag.NewFlagSet(command, flag.ContinueOnError)
+		values := addRegenFlags(flags)
+		if command == "all" {
+			addBuildFlagsForAll(flags)
+		}
+		if values.options().NoHLEHooks {
+			t.Fatalf("%s disabled hooks by default", command)
+		}
+		if err := flags.Parse([]string{"--no-hle-hooks"}); err != nil {
+			t.Fatal(err)
+		}
+		if opts := values.options(); !opts.NoHLEHooks || opts.ShipHooks || opts.CompactCode {
+			t.Fatalf("%s coupled hook policy to unrelated flags", command)
+		}
+	}
+}

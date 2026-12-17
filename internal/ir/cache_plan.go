@@ -121,6 +121,13 @@ func PlanNativeCache(g CacheGraph, records []CacheRecord, l CacheLimits) (CacheP
 		callees := map[uint32]bool{}
 		data := map[uint32]bool{}
 		reuse := 1
+		addCallees := func(pc uint32) {
+			for _, q := range g.Calls[pc] {
+				if _, candidate := parent[q]; !candidate || root(q) != key {
+					callees[q] = true
+				}
+			}
+		}
 		for _, pc := range pcs {
 			group.RecordBytes += sizes[pc]
 			group.InstructionLines += lines(sizes[pc] * l.NativeScale)
@@ -128,16 +135,15 @@ func PlanNativeCache(g CacheGraph, records []CacheRecord, l CacheLimits) (CacheP
 			if other, ok := loopData[pc]; ok {
 				group.Loop = true
 				for _, q := range other {
-					if _, candidate := parent[q]; !candidate {
+					if _, candidate := parent[q]; !candidate && !data[q] {
+						// The packed part of this loop runs in the same cache
+						// window. Count its calls without promoting its body.
+						addCallees(q)
 						data[q] = true
 					}
 				}
 			}
-			for _, q := range g.Calls[pc] {
-				if _, candidate := parent[q]; !candidate || root(q) != key {
-					callees[q] = true
-				}
-			}
+			addCallees(pc)
 		}
 		if group.Loop {
 			reuse *= 4

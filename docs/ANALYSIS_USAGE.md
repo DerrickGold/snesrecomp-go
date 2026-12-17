@@ -99,6 +99,15 @@ groups of guest entries and matching typed-IR shapes at distinct addresses.
 These matches are candidates for code sharing. Outlining still requires proof
 of entry, exit, and guest-PC-sensitive behavior.
 
+Each `inventory.references[]` entry keeps the instruction PC in `from` and
+the zero-based index into this routine's blocks in `from_block`. Use the
+index for loop membership. Calls can end a multi-instruction block and
+the same PC can occur with different saved status or widths. Direct calls
+and external successors also carry the decoded destination widths in
+`target_m` and `target_x`. A zero width bit means 16-bit operation. Dispatch
+entries omit these bits. These hints support placement only. They cannot
+justify removing a width check or counting dynamic calls.
+
 The optional `inventory.blocks[].wait` field marks candidates in their decoded
 M/X variants. It identifies a single-register increment or decrement by one
 followed by a branch on nonzero, a polling candidate with one guest bus read,
@@ -545,7 +554,7 @@ on a complete compact shipping regeneration to inspect the graph before
 selecting helpers. Combine `-falgorithm-ir` with your existing options.
 By itself it changes no emitted code.
 
-The optional `Algorithms` section contains two related views.
+The optional `Algorithms` section contains the following views.
 
 * `Functions` is keyed by the entry node of each decoder context. `Local`
   summarizes the function body and `Effects` includes transitive callees.
@@ -558,11 +567,94 @@ The optional `Algorithms` section contains two related views.
   to its entry check. `Views` groups related memory operands into fields
   with relative offsets and widths. These layouts may overlap. Pattern
   names identify opportunities and do not establish safety.
+* `DeviceLoops` describes ordered effects relative to a retry edge. `Poll`
+  identifies the anchor. `Loop` refers to a structured loop and `Exit` to
+  the external destination. Each event retains its source node and slot.
+  `Reader` describes the matched call, index, wrap arm and return residue.
+  This list can be empty even when the graph includes generic waits.
 
 Compiler clients can call `Graph.Lift()`, `Program.FunctionViews(owner)`
 and `Program.Block(node)`. The latter builds an arithmetic expression DAG
 on demand. It keeps widths, carry, accumulator high bytes and ordered bus
 effects. The graph retains the original instructions and continuations.
+
+### Ordered device loops
+
+Use `-falgorithm-ir --loop-region-report loops.json` for discovery.
+Use `-fipl-streams` for byte uploads and `-fword-streams` for word payloads
+with separate byte tokens. Both enable algorithm analysis independently
+of standard memory-loop selection. Neither is enabled by an optimization level.
+
+An ordinary function summary combines possible effects across branches.
+A transaction needs the order of those effects. The compiler anchors one
+iteration at a register compare with a retry edge and follows success through
+the counter, transfer and next read, including an ordinary matched JSR
+and RTS. This works when the count changes away from the latch. The
+device summary leaves all existing barriers and fallback code intact.
+
+In a loop report, `Algorithms.DeviceLoops` records the poll, token register,
+comparison width, destination addresses and ordered effects of one
+successful iteration. Look up node IDs in `Nodes` to recover the original
+PCs and decode contexts. A reader can be inline or a matched subroutine.
+For example, a word payload can go to one address and an 8-bit token to
+another. A memory decrement can control the exit and two index increments
+can conditionally advance a pointer. The `step-if-zero` record keeps that
+separate memory write visible. A `WordTransfer` summary additionally
+requires ordered payload and token stores, a byte cursor, a word count
+separate from the pointer, a matching carry and preserved load flags.
+Selection retains the owner, the width at the poll and the saved status
+stack. A conflicting proof for the same decoder key blocks the offer.
+
+For `-fword-streams`, a taken X8 compare at $2140 can offer a sequence
+of A16 stores to $2141 and incremented X tokens to $2140. The runtime
+requires compact shipping, platform hooks, remote APU polling and a
+compatible packet service. A registered wait handler keeps exclusive
+control even when it declines. Unsupported tracing, observers, unsafe
+memory, an overlapping countdown or a short range retain normal polling.
+A speculative ROM read requires a resident image or a platform with
+`SNESRECOMP_ROM_PEEK`. The latter must check the entire requested span
+without changing cache state. Batching stops before the final decrement
+or cursor rollover. The
+original code handles both. Each completed packet restores the equivalent
+success-block trace. A short reply commits only its completed prefix,
+including any trailing compares. Cached status and live flags can differ.
+The `WORD_STREAMS` report counts distinct poll PCs with emitted offers,
+independent of packet admission, completion and elapsed time.
+
+The supported IPL protocol uses a token in A.low and data in A.high. After a
+successful compare it increments the token, writes a word through
+$2140, decrements X and tests for the end. The continuing path exchanges
+the two accumulator bytes around a reader through [dp],Y. The reader
+advances Y, optionally handling wrap on a separate path. Analysis records
+whether a separate compare sets carry, the compare limit and the order of
+pointer increment and index reload. For an explicit nonzero CPY limit, the transfer stops before equality
+and restores the carry mirror separately from the packed status byte.
+Zero limits, limits too small for a batch, and cursors already at or
+above the limit keep the scalar path. The pass requires
+8-bit A, 16-bit indices, a closed reader, matching return and explicit
+cached status updates. A different port, hook boundary, extra side
+effect or ambiguous continuation prevents that lowering. The software
+addresses, pointer slot and return image come from the decoded program.
+
+The same branch emitter handles native and packed code. A taken retry
+offers the existing callback first. When one is installed its decision
+is final, including a decline. With no callback the matching runtime can
+use the platform's IPL byte transport. This requires platform hooks,
+remote APU polling with live scalar reads and packet support, IPL bytes,
+the compact shipping stack and
+diagnostics profile, latest-block tracing, and no incompatible observers.
+Runtime checks include reset-frame timing, interrupts, device mapping,
+the stack image, low-WRAM pointer, and a contiguous mapped ROM span.
+Transfers stop before the final byte or a wrap. The device service owns
+the elapsed port time. A short reply advances only completed bytes and
+applies any trailing compare to the live flags. All paths resume at the
+original compare. No optimization skips a header, final handshake or
+gameplay poll.
+
+`IPL_STREAMS` in `--optimization-report` counts distinct guest poll PCs
+where a replacement offer was emitted. Multiple decoder contexts can
+share an offer. Linked offers, completed packets and measured savings
+require separate observations.
 
 ### Experimental algorithm lowering
 
@@ -1343,9 +1435,17 @@ checks can still increase linked size or cache misses.
 
 ### Optimization effectiveness
 
-Full compact shipping regeneration accepts `--optimization-report FILE`.
+Full compact regeneration accepts `--optimization-report FILE` in either
+profile. See [hook contexts and locality hints](BUILD_FLAGS.md#guest-pass-overrides-and-evidence)
+for the static evidence and its limits.
 Use a separate output path for each build. This writes a versioned JSON
 file without changing the generated code or collecting guest data.
+The `enabled` list includes implied semantic passes. For example,
+`shared-calls` includes `share-call-exits` whether the request uses the
+legacy semantic list or individual switches. Older reports could omit
+prerequisites when only the legacy list was used. Check the optimization
+manifest for requested options and skips. Use sites and linked execution
+evidence to establish which enabled passes did work.
 For example, run these commands in the tool checkout with a shipping
 `compact-code.json` in the configuration directory.
 
@@ -1478,6 +1578,14 @@ example `[{"pc":32768,"bytes":20,"candidate":true},{"pc":32800,"bytes":8}]`.
 Sum the unpromoted record sizes across variants at each PC. Only flag
 eligible addresses. Provide other record sizes as context for calls and
 loop data. Use the same graph and configuration for both passes.
+
+For direct calls with a source block, `cache-plan` charges the callee to that
+block's PC. A loop's working set includes calls from its packed blocks
+even when only some blocks can be promoted. Width variants of a PC
+still share one placement decision.
+For older reports without a source block, it charges that call to every
+candidate block in the routine. This conservative fallback can overestimate
+the working set of a loop.
 
 ```sh
 go run ./cmd/v2regen cache-plan --regions regions.json --records records.json \

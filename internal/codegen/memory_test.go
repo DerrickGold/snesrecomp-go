@@ -319,3 +319,67 @@ int main(void){
  return 0;
 }`)
 }
+
+// A bounded record loop can advance the source through A between the
+// destination step and its compare. Both cursors must be proved before
+// a mapper read, including starts part way through the output buffer.
+func TestMemoryLoopSeparatedCursors(t *testing.T) {
+	x, y, bank := ir.X, ir.Y, uint8(0x83)
+	k, reg, sum := ir.Value{ID: 1}, ir.Value{ID: 2}, ir.Value{ID: 3}
+	body := func() [][]ir.Op {
+		return [][]ir.Op{
+			{ir.Read{Seg: ir.SegRef{Kind: ir.Long, Bank: &bank, Index: &x, Offset: 0xffd0}, Width: 2, Out: reg}, ir.WriteReg{Reg: ir.A, Src: reg}},
+			{ir.ReadReg{Reg: ir.A, Out: reg}, ir.Write{Seg: ir.SegRef{Kind: ir.AbsoluteBank, Offset: 0x200, Index: &y}, Src: reg, Width: 2}},
+			{ir.IncReg{Reg: y, Delta: 1}}, {ir.IncReg{Reg: y, Delta: 2}},
+			{ir.Transfer{Source: x, Destination: ir.A}}, {ir.SetFlag{Flag: ir.C}},
+			{ir.ConstI{Width: 2, Value: 7, Out: k}, ir.ReadReg{Reg: ir.A, Out: reg}, ir.Alu{Kind: ir.Add, Width: 2, LHS: reg, RHS: k, Out: &sum}, ir.WriteReg{Reg: ir.A, Src: sum}},
+			{ir.Transfer{Source: ir.A, Destination: x}},
+			{ir.ConstI{Width: 2, Value: 14, Out: k}, ir.ReadReg{Reg: y, Out: reg}, ir.Alu{Kind: ir.Compare, Width: 2, LHS: reg, RHS: k}},
+		}
+	}
+	g := memoryCycle(t, body(), ir.C)
+	l := g.Lift().Loops[0]
+	if l.Induction == nil || l.Induction.Max != 13 || l.Index != y || l.Step != 3 {
+		t.Fatalf("lost compared index %+v", l)
+	}
+	for name, alter := range map[string]func([][]ir.Op){
+		"carry":              func(b [][]ir.Op) { b[5][0] = ir.SetFlag{Flag: ir.C, Value: 1} },
+		"stale source":       func(b [][]ir.Op) { b[4][0] = ir.Transfer{Source: y, Destination: ir.A} },
+		"clobbered counter":  func(b [][]ir.Op) { b[7][0] = ir.Transfer{Source: ir.A, Destination: y} },
+		"extra source write": func(b [][]ir.Op) { b[0][1] = ir.WriteReg{Reg: x, Src: reg} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			ops := body()
+			alter(ops)
+			if len(memoryCycle(t, ops, ir.C).State) != 0 {
+				t.Fatal("unproved advance")
+			}
+		})
+	}
+	memoryHelper(t, g, `
+static unsigned addr,reads,watched;
+int sr_unobserved_wram(unsigned math){return !watched;}
+uint16 cpu_read16(CpuState *c,uint8 bank,uint16 a){
+ assert(bank==0x83 && a==addr+7*reads); reads++; return a;
+}
+int main(void){
+ static uint8 mem[0x20000],ref[0x20000];
+ /* Five reads, maximum offset 28+2. A start of 19 would overflow. */
+ for(int i=0;i<4;i++){
+  CpuState c={.S=0x1ff,.ram=mem,.X=i==0?19:0,.Y=i==1?14:0,._flag_D=i==2};
+  watched=i==3; CpuState before=c;
+  assert(!EXEC(&c,c.S) && !reads && !memcmp(mem,ref,sizeof mem) && !memcmp(&before,&c,sizeof c));
+ }
+ watched=0;
+ for(unsigned y=0;y<14;y++)for(unsigned x=0;x<=18;x++){
+  CpuState c={.S=0x1ff,.ram=mem,.X=x,.Y=y,._flag_V=1};
+  unsigned a=x,d=y; addr=0xffd0+x; reads=0;
+  do{
+   ref[0x200+d]=(uint8)(0xffd0+a); ref[0x201+d]=0xff; d+=3; a+=7;
+  }while(d<14);
+  assert(EXEC(&c,c.S)==1 && reads==(a-x)/7 && !memcmp(mem,ref,sizeof mem));
+  assert(c.A==a && c.X==a && c.Y==d && !!c._flag_Z==(d==14) && c._flag_C && !c._flag_N && !c._flag_V);
+ }
+ return 0;
+}`)
+}

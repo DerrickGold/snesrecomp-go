@@ -50,6 +50,11 @@ typedef struct SrApuBackend {
      * Return the number of reads performed, or zero to decline. */
     unsigned (*poll_ports)(Apu *apu, unsigned port, unsigned width,
                            uint16_t token, uint32_t long_polls);
+    /* Trusted synchronous batch of the same reads and writes as the
+     * scalar path. Report the timing of the completed prefix in order,
+     * never more than request.count, then any unsuccessful tail polls.
+     * Automatic IPL transfers also require live read_ports for the scalar
+     * boundary and any retries after a partial reply. */
     void (*transfer_packets)(const struct SrApuPacketRequest *, struct SrApuPacketReply *);
 } SrApuBackend;
 /* An optional adapter hook can handle a verified token-upload loop at its
@@ -116,6 +121,11 @@ uint8_t sr_platform_rom_read8(uint32_t offset);
 uint16_t sr_platform_rom_read16(uint32_t offset);
 #endif
 void sr_platform_rom_copy(uint32_t offset, void *dest, size_t size);
+#if SNESRECOMP_ROM_PEEK
+/* An optional speculative copy. No I/O, callbacks, counters or changes
+ * to replacement order. On failure leave dest entirely untouched. */
+bool sr_platform_rom_peek(uint32_t offset, void *dest, size_t size);
+#endif
 bool sr_platform_rom_patch(uint32_t offset, const void *bytes, size_t size);
 #endif
 

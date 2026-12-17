@@ -196,15 +196,8 @@ func (p *StatePlan) memoryBounds(facts []indexFacts) map[ir.Reg]memoryBound {
 	if r != ir.X && r != ir.Y || !addressBase(ir.SegRef{Index: &r}).invariant(facts[latch].changed) {
 		return bounds
 	}
-	step := 0
-	for ; end >= 0; end-- {
-		op, ok := single[ir.IncReg](b.Body[end])
-		if !ok || op.Reg != r {
-			break
-		}
-		step += op.Delta
-	}
-	if step == 0 || step > int(limit) || step < -int(limit) || writesIndex(b.Body[:end+1], r) {
+	step, prefix := latchStep(b.Body[:end+1], r, compare)
+	if step == 0 || step > int(limit) || step < -int(limit) || writesIndex(b.Body[:prefix], r) {
 		return bounds
 	}
 	ind := &Induction{Reg: r, Stride: 1}
@@ -269,16 +262,23 @@ func (p *StatePlan) cursorAdvance(r ir.Reg) (int, bool) {
 		}
 		seen[i] = 1
 		b := p.Blocks[i]
-		for _, ops := range b.Body {
+		for j, ops := range b.Body {
 			for _, raw := range ops {
 				if addressBase(ir.SegRef{Index: &r}).invariant(ir.RegionIndexWrites(raw)) {
 					continue
 				}
-				op, ok := raw.(ir.IncReg)
-				if !ok || op.Delta < -65535 || op.Delta > 65535 || total < 0 && op.Delta > 0 || total > 0 && op.Delta < 0 {
+				// Reuse the affine proof for equal-width, binary arithmetic
+				// through A. The original flag and register writes still run.
+				var delta int
+				if op, ok := raw.(ir.IncReg); ok {
+					delta = op.Delta
+				} else {
+					delta = p.indexStep(b, j, raw)
+				}
+				if delta == 0 || delta < -65535 || delta > 65535 || total < 0 && delta > 0 || total > 0 && delta < 0 {
 					return false
 				}
-				total += op.Delta
+				total += delta
 			}
 		}
 		for _, dst := range []int{b.Next, b.Taken} {

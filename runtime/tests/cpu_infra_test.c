@@ -243,7 +243,7 @@ int cpu_dispatch_has_entry(CpuState *cpu, uint32 pc) {
 static SrNativeContinuationLeaf test_indirect_leaf;
 #if SNESRECOMP_COMPACT_SHIPPING
 static uint32 indexed_target;
-static int indexed_visits, indexed_traps, indexed_lookups;
+static int indexed_visits, indexed_traps, indexed_lookups, indexed_direct;
 static RecompReturn indexed_result;
 
 RecompReturn sr_unresolved_goto_warn(CpuState *cpu, uint32 source, uint32 target,
@@ -1533,22 +1533,38 @@ static void test_physical_footer_nested(void) {
     }
 }
 
+#if SNESRECOMP_COMPACT_SHIPPING
+static RecompReturn indexed_dispatch(CpuState *cpu, uint32 pc24, uint16 miss_stack,
+        uint32 source_pc24, SrNativeContinuationLeaf resolved) {
+    uint16 entry = 0;
+    uint8 hrv = 0;
+    check(pc24 == indexed_target && source_pc24 == 0x8100 && miss_stack == 0x1fd &&
+          g_cpu_return_scope && cpu_take_tailcall_entry_context(cpu, &entry, &hrv) &&
+          entry == 0x1fd && hrv == 1, "indexed call owns the exact stack and return");
+    check(resolved == (g_sr_runner_event_mask || SNESRECOMP_SEMANTIC_DISPATCH_TRACE
+                       ? NULL : test_indirect_leaf), "resolved call honors dispatch observers");
+    ++indexed_visits;
+    cpu->x_flag = 1;
+    return indexed_result;
+}
+
+RecompReturn sr_dispatch_indexed_first(CpuState *cpu, uint32 target, uint32 site,
+        SrNativeContinuationLeaf leaf) {
+    const PairedTailDriver *driver = g_sr_paired_tail_driver;
+    check(driver && driver->cpu == cpu && driver->entry_stack == cpu->S &&
+          driver->activation_depth == g_recomp_stack_top && !g_sr_paired_tail_owner &&
+          g_tailcall_context_valid && !g_tailcall_context.native_leaf,
+          "direct indexed entry installs an owner without queueing a registry leaf");
+    ++indexed_direct;
+    return indexed_dispatch(cpu, target, cpu->S, site, leaf);
+}
+#endif
+
 RecompReturn cpu_dispatch_pc_from(CpuState *cpu, uint32 pc24,
         uint16 miss_stack, uint32 source_pc24) {
 #if SNESRECOMP_COMPACT_SHIPPING
-    if (indexed_target) {
-        uint16 entry = 0;
-        uint8 hrv = 0;
-        SrNativeContinuationLeaf resolved = sr_take_dispatch_leaf(cpu, pc24);
-        check(pc24 == indexed_target && source_pc24 == 0x8100 && miss_stack == 0x1fd &&
-              g_cpu_return_scope && cpu_take_tailcall_entry_context(cpu, &entry, &hrv) &&
-              entry == 0x1fd && hrv == 1, "indexed call owns the exact stack and return");
-        check(resolved == (g_sr_runner_event_mask || SNESRECOMP_SEMANTIC_DISPATCH_TRACE
-                           ? NULL : test_indirect_leaf), "resolved call honors dispatch observers");
-        ++indexed_visits;
-        cpu->x_flag = 1;
-        return indexed_result;
-    }
+    if (indexed_target)
+        return indexed_dispatch(cpu, pc24, miss_stack, source_pc24, sr_take_dispatch_leaf(cpu, pc24));
 #endif
     if (physical_active) return physical_dispatch(cpu, pc24);
     SrNativeContinuationLeaf leaf = sr_take_native_continuation_leaf(pc24);
@@ -1890,6 +1906,36 @@ static uint64 probe_transfer_token(bool hle, bool native, uint8 hrv) {
           "token probe transfer completes once with the entry context");
     RecompStackPop();
     return token_probe_seen ? token_probe_seen - base : 0;
+}
+
+static void test_plain_tail_header(void) {
+    const uint16 stack = 0xa55a;
+    for (unsigned live = 0; live < 256; ++live) {
+        const uint8 hrv = (uint8)live;
+        const SrTailcallEntryContext plain = {
+            .entry_stack = stack, .inherited_hrv = hrv, .live_hrv = hrv};
+        check(sr_plain_tail_header(&plain, stack, hrv), "accept the exact inherited context");
+        check(!sr_plain_tail_header(&plain, stack ^ 1u, hrv) &&
+              !sr_plain_tail_header(&plain, stack ^ 0x100u, hrv), "compare both stack bytes");
+        SrTailcallEntryContext c = plain;
+        c.inherited_hrv ^= 1u;
+        check(!sr_plain_tail_header(&c, stack, hrv), "reject different inherited HRV");
+        c = plain;
+        c.live_hrv ^= 1u;
+        check(!sr_plain_tail_header(&c, stack, hrv), "reject different live HRV");
+        c = plain;
+        c.live_pb = 0x80;
+        check(!sr_plain_tail_header(&c, stack, hrv), "reject a live program bank");
+        c = plain;
+        c.preserve_live_transport = true;
+        check(!sr_plain_tail_header(&c, stack, hrv), "reject preserved transport");
+        c = plain;
+        c.transport_applied = true;
+        check(!sr_plain_tail_header(&c, stack, hrv), "reject applied transport");
+        c = plain;
+        c.physical_footer = true;
+        check(!sr_plain_tail_header(&c, stack, hrv), "reject a physical footer");
+    }
 }
 
 static void test_hle_tail_single_install(void) {
@@ -2968,7 +3014,17 @@ static void test_resolved_indirect_transfer(void) {
 }
 
 #if SNESRECOMP_COMPACT_SHIPPING
-static void test_indexed_call(void) {
+/* This fixture retains diagnostics and a full block trace. */
+static int unexpected_guard(CpuState *cpu, uint32 target) {
+    (void)cpu;
+    (void)target;
+    check(0, "indexed guards require fast shipping configuration");
+    return 0;
+}
+
+enum IndexedMode { INDEXED_PLAIN, INDEXED_RESOLVED, INDEXED_GUARDED };
+
+static void test_indexed_call(enum IndexedMode mode) {
     /* The table aliases the two return bytes. Read it after both pushes.
      * Also exercise 16-bit wrapping on both pointer arithmetic and reads. */
     const RecompReturn results[] = {RECOMP_RETURN_NORMAL, RECOMP_RETURN_SKIP_2,
@@ -2985,11 +3041,24 @@ static void test_indexed_call(void) {
         g_ram[0] = 0x90;
         indexed_target = i == 3 ? 0x9012 : 0x8102;
         indexed_result = results[i];
-        indexed_visits = indexed_traps = indexed_lookups = 0;
+        indexed_visits = indexed_traps = indexed_lookups = indexed_direct = 0;
         test_indirect_leaf = i == 4 ? NULL : indirect_test_leaf;
         g_sr_runner_event_mask = i == 3 ? SR_EVENT_MASK_DYNAMIC_DISPATCH : 0;
         RecompStackPush("indexed caller");
-        int result = sr_call_indexed(&cpu, 0x210, 0x8100, i == 3 ? 0xffff : 0xfffe);
+        uint16 base = i == 3 ? 0xffff : 0xfffe;
+        int result;
+        if (mode == INDEXED_GUARDED)
+            result = sr_call_indexed_guarded(&cpu, 0x210, 0x8100, base, unexpected_guard);
+        else if (mode == INDEXED_RESOLVED)
+            result = sr_call_indexed_resolved(&cpu, 0x210, 0x8100, base);
+        else
+            result = sr_call_indexed(&cpu, 0x210, 0x8100, base);
+#if SNESRECOMP_SEMANTIC_DISPATCH_TRACE || SNESRECOMP_TRACE || SNESRECOMP_TRACE_RECORDER
+        check(!indexed_direct, "tracing retains ordinary dispatch");
+#else
+        check(indexed_direct == (mode != INDEXED_PLAIN && i < 3),
+              "direct entry requires opt-in and no observer");
+#endif
         check(result == exits[i] && g_recomp_stack_top == (result < 0 ? 1 : 0) &&
               g_cpu_return_scope == NULL && !g_tailcall_context_valid,
               "indexed call ends its scope once and only retires an escaping caller");
@@ -3001,12 +3070,39 @@ static void test_indexed_call(void) {
         indexed_target = g_sr_runner_event_mask = 0;
     }
 }
+
+static void test_indexed_handoff(void) {
+    CpuState cpu = {0};
+    cpu.S = 0x1ff;
+    cpu.ram = g_ram;
+    indexed_target = 0x8102;
+    indexed_visits = indexed_direct = indexed_lookups = 0;
+    test_indirect_leaf = indirect_test_leaf;
+    RecompStackPush("indexed caller");
+    PairedTailDriver parent = {NULL, &cpu, 0x1fd, 1, g_recomp_stack_top};
+    g_sr_paired_tail_driver = &parent;
+    int result = sr_call_indexed_resolved(&cpu, 0x210, 0x8100, 0x1fe);
+    check(result == RECOMP_RETURN_TAILCALL && g_sr_paired_tail_driver == &parent &&
+          !indexed_direct && !indexed_visits && indexed_lookups == 1 &&
+          g_tailcall_pc24 == indexed_target && g_tailcall_miss_s == parent.entry_stack &&
+          !g_cpu_return_scope && !g_recomp_stack_top,
+          "a suspended matching owner takes the indexed handoff");
+    cpu.x_flag = 1;
+    check(!sr_take_dispatch_leaf(&cpu, indexed_target) && cpu_take_tailcall_return_context(NULL, NULL),
+          "a deferred indexed handoff revalidates live widths and retains ownership");
+    g_sr_paired_tail_driver = NULL;
+    indexed_target = 0;
+    test_indirect_leaf = NULL;
+}
 #endif
 
 int main(void) {
     test_resolved_indirect_transfer();
 #if SNESRECOMP_COMPACT_SHIPPING
-    test_indexed_call();
+    test_indexed_call(INDEXED_PLAIN);
+    test_indexed_call(INDEXED_RESOLVED);
+    test_indexed_call(INDEXED_GUARDED);
+    test_indexed_handoff();
 #endif
     test_reset_tail();
     test_owned_ancestor_unwind();
@@ -3022,6 +3118,7 @@ int main(void) {
     test_outlined_tail_transfer();
     test_paired_tail_driver();
     test_hle_tail_return();
+    test_plain_tail_header();
     test_hle_tail_single_install();
     test_hle_footer_single_install();
     test_hle_tail_serial_guard();

@@ -109,12 +109,9 @@ func (g *Graph) induction(l *IndexedLoop, p *StatePlan, in []indexFacts) *Induct
 		if l.Compare != nil {
 			end--
 		}
-		for end > 0 {
-			inc, ok := single[ir.IncReg](body[end-1])
-			if !ok || inc.Reg != l.Index {
-				break
-			}
-			end--
+		step, end := latchStep(body[:end], l.Index, l.Compare != nil)
+		if step == 0 || step != l.Step || end > len(b.Body) {
+			return nil
 		}
 		state, depth := in[i], b.StackIn
 		for _, ops := range b.Body[:end] {

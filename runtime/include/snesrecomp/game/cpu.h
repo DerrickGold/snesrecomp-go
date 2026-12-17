@@ -388,6 +388,8 @@ uint16 cpu_read16(CpuState *cpu, uint8 bank, uint16 address);
 #define SNESRECOMP_HAS_ROM_SPAN 0
 #endif
 int sr_bus_read_rom_span(uint8 bank, uint16 address, void *dest, uint32 length);
+/* Unobserved mapped bytes only. A miss never loads a page. */
+int sr_bus_peek_rom_span(uint32 start, void *dest, uint32 length);
 /* Carry the issuing guest PC to a possible RDNMI side effect. Other addresses
  * use the normal bus path, including live bank decoding. */
 uint8 cpu_read8_at(CpuState *cpu, uint8 bank, uint16 address, uint32 read_site_pc24);
@@ -732,6 +734,18 @@ RecompReturn sr_indirect_tail_transfer(CpuState *cpu, uint32 entry,
  * Otherwise the activation is already popped and the caller must return the result. */
 #if SNESRECOMP_COMPACT_SHIPPING
 int sr_call_indexed(CpuState *cpu, uint16 entry_stack, uint32 site, uint16 base);
+/* Opt-in threaded continuations use the resolved first body of an indexed
+ * call directly. The return and fallback contracts match sr_call_indexed. */
+int sr_call_indexed_resolved(CpuState *cpu, uint16 entry_stack, uint32 site, uint16 base);
+/* Optional generated short-return specialization of sr_call_indexed_resolved.
+ * After the JSR pushes and live pointer fetch, try_return may handle only an
+ * exact public target at the live widths, with no hooks, helper calls, stack
+ * accesses that change the return bytes, or other visible control effects.
+ * Return 1 after committing its body and last guest block, leaving S, PB and
+ * HRV untouched. Return 0 without any effects to enter the ordinary target.
+ * The runtime owns both the real pushes and the final stack restoration. */
+int sr_call_indexed_guarded(CpuState *cpu, uint16 entry_stack, uint32 site, uint16 base,
+                            int (*try_return)(CpuState *, uint32));
 /* After a live address match, check ownership and M/X (target bits 24/25)
  * before entering a sibling label. A miss has no side effects. */
 int sr_try_threaded_jump(CpuState *cpu, uint32 entry, uint32 target_mx, uint32 site);
@@ -816,6 +830,10 @@ int cpu_invoke_rts_leaf(CpuState *cpu, RecompReturn (*leaf)(CpuState *),
  * and unpaired transfers propagate. Game HLEs return tokens, never call this. */
 RecompReturn cpu_finish_hle_return(CpuState *cpu, RecompReturn result,
                                  uint16 entry_stack, uint8 hrv);
+/* Threaded wrapper opt-in. An exact plain handoff to the current driver
+ * can reuse its request's entry token. All other semantics are identical. */
+RecompReturn cpu_finish_hle_threaded_return(CpuState *cpu, RecompReturn result,
+                                          uint16 entry_stack, uint8 hrv);
 /* Suspend an intact compiled activation on this execution thread while the
  * host schedules another tick. The callback must resume at this exact call;
  * no frame-pacing longjmp, machine replacement, or reset-and-resume. Nested
@@ -858,13 +876,34 @@ void cpu_poll_wait(CpuState *cpu, uint32 resume_pc24,
 bool cpu_poll_apu_port_zero(CpuState *cpu, uint32 resume_pc24, uint16 address);
 #if defined(SNESRECOMP_PLATFORM_HOOKS) && SNESRECOMP_REMOTE_APU_POLLS
 bool cpu_poll_apu_port_x(CpuState *cpu, uint32 resume_pc24, uint16 address, uint8 width);
+/* Taken CPX/BNE edge of a proven X8-token, A16-payload loop. trace_pcs
+ * lists the success blocks up to the next compare, excluding rollover.
+ * True means the original poll service matched and scalar code must
+ * execute the success path. A consumed packet always retries the CPX. */
+bool cpu_offer_apu_word_stream(CpuState *cpu, uint32 pc, uint16 address,
+                               uint8 pointer_dp, uint8 counter_dp,
+                               unsigned trace_count, const uint32 *trace_pcs);
 #else
 #define cpu_poll_apu_port_x(cpu, resume_pc24, address, width) false
+#define cpu_offer_apu_word_stream(...) false
 #endif
 #if defined(SNESRECOMP_PLATFORM_HOOKS) && SNESRECOMP_APU_IPL_BYTES
 void cpu_offer_apu_upload(CpuState *cpu, uint32 resume_pc24, uint16 address);
+/* Taken CMP/BNE edge only. The compiler proves the A8 token increment,
+ * paired port write, X16 countdown and XBA/JSR/XBA refill. pointer_dp is
+ * the operand of the leaf's LDA [dp],Y and return_word is the JSR's
+ * stacked PC. An installed upload hook retains exclusive ownership.
+ * Always branch back to the original compare after this offer. */
+void cpu_offer_ipl_stream(CpuState *cpu, uint32 pc, uint16 address,
+                          uint8 pointer_dp, uint16 return_word);
+/* CPY after the reader increment sets carry independently of the port.
+ * The transfer stops before equality. Zero declines automatic batching. */
+void cpu_offer_ipl_stream_limit(CpuState *cpu, uint32 pc, uint16 address,
+                                uint8 pointer_dp, uint16 return_word, uint16 limit);
 #else
 #define cpu_offer_apu_upload(cpu, resume_pc24, address) ((void)0)
+#define cpu_offer_ipl_stream(cpu, pc, address, pointer_dp, return_word) ((void)0)
+#define cpu_offer_ipl_stream_limit(cpu, pc, address, pointer_dp, return_word, limit) ((void)0)
 #endif
 int cpu_dispatch_has_entry(CpuState *cpu, uint32 pc24);
 /* Bounded bring-up diagnostics for computed targets that have no live M/X

@@ -88,3 +88,60 @@ func TestProjectionLoweringBeforePackedEmission(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectionReadBanksBeforePackedEmission(t *testing.T) {
+	// Byte, word and mirrored long reads must keep their literal banks.
+	// The absolute read still uses DB even in the same instruction run.
+	data := []byte{
+		0xaf, 0, 0x70, 0, 0xc2, 0x20,
+		0xaf, 0, 0x70, 0x80, 0xaf, 0, 0x60, 0x9f, 0xad, 0, 0x60,
+		// Outside the DSP-1 bank range, wrong offset, indexed.
+		0xaf, 0, 0x70, 0x20, 0xaf, 1, 0x60, 0x9f, 0xbf, 0, 0x70, 0, 0x60,
+	}
+	for _, packed := range []bool{false, true} {
+		for _, enabled := range []bool{false, true} {
+			context := codegen.NewContext()
+			context.DSP1ProjectionIR = enabled
+			context.TuneCompactIR = true
+			context.ComposeCompactIR = true
+			context.Compact = codegen.NewCompactCatalog()
+			if packed {
+				context.Compact = codegen.NewProfiledCompactCatalog(map[uint32]struct{}{0x8100: {}})
+			}
+			source := emitTestFunction(t, data, FunctionOptions{Name: "ProjectionReads", Codegen: context})
+			_, support := context.Compact.Sources(nil)
+			if packed && !strings.Contains(source, "sr_compact_run_block(") {
+				t.Fatal("projection reads escaped packed emission")
+			}
+			text := source + support
+			if !enabled {
+				if strings.Contains(text, "sr_dsp1_project06_read(cpu,") {
+					t.Errorf("packed=%t: lowered reads with projection disabled", packed)
+				}
+				continue
+			}
+			if got := strings.Count(text, "sr_dsp1_project06_read(cpu,"); got != 4 {
+				t.Errorf("packed=%t: got %d projection calls, want 4", packed, got)
+			}
+			for _, want := range []string{"0x00, 0x7000u, 1u", "0x80, 0x7000u, 2u", "0x9f, 0x6000u, 2u", "cpu->DB, 0x6000u, 2u"} {
+				if !strings.Contains(text, "sr_dsp1_project06_read(cpu, "+want+")") {
+					t.Errorf("packed=%t missing projection read %s", packed, want)
+				}
+			}
+		}
+	}
+}
+
+func TestProjectionLongStatusKeepsPollWait(t *testing.T) {
+	// REP #$20 / LDA $00:7000 / BPL back to the read / RTS.
+	data := []byte{0xc2, 0x20, 0xaf, 0, 0x70, 0, 0x10, 0xfa, 0x60}
+	context := codegen.NewContext()
+	context.DSP1ProjectionIR = true
+	context.Compact = codegen.NewCompactCatalog()
+	source := emitTestFunction(t, data, FunctionOptions{Name: "ProjectionWait", Codegen: context})
+	_, support := context.Compact.Sources(nil)
+	if !strings.Contains(source+support, "sr_dsp1_project06_read(cpu, 0x00, 0x7000u, 2u)") ||
+		!strings.Contains(source, "cpu_poll_wait(cpu, 0x008002u, 0x007000u, 2u); goto L_8002_") {
+		t.Fatal("long status poll lost its bank or wait edge:\n" + source)
+	}
+}

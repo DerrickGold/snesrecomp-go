@@ -19,7 +19,7 @@ var (
 	topLevelFunctionRE      = regexp.MustCompile(`(?m)^(?:RecompReturn|void)\s+([A-Za-z_]\w*)\(CpuState \*cpu\) \{`)
 	variantSuffixRE         = regexp.MustCompile(`_M[01]X[01]$`)
 	syntheticNameRE         = regexp.MustCompile(`^bank_([0-9A-Fa-f]{2})_([0-9A-Fa-f]{4})$`)
-	compactSupportReference = regexp.MustCompile(`\bsr_compact_(?:op|macro|gather|ppu_writes|irq_dma|irq_registers|proof|interrupt|counted_loop|region_state|scatter|lookup_chain|callback|chain|decimal|route|sequence|dispatch|callsite)_[0-9a-f]{24}\b`)
+	compactSupportReference = regexp.MustCompile(`\bsr_compact_(?:op|macro|gather|ppu_writes|irq_dma|irq_registers|proof|interrupt|counted_loop|region_state|scatter|lookup_chain|callback|handler_prefix|indexed_return|indexed_cursor|script_call|projection_result|chain|decimal|route|sequence|dispatch|callsite)_[0-9a-f]{24}\b`)
 	regionOwnerPCRE         = regexp.MustCompile(`/\*\s*resumable-region owner_pc:\$([0-9A-Fa-f]{4})\s*\*/`)
 )
 
@@ -97,8 +97,9 @@ func (repo *repository) writeOutputs(options Options, results map[byte][]*emitte
 		generated[name] = share(generated[name])
 	}
 
+	var dispatchRows []codegen.DispatchRow
 	if options.OnlyBanks == nil {
-		dispatchRows := repo.dispatchRows()
+		dispatchRows = repo.dispatchRows()
 		if repo.compactCatalog != nil {
 			routines := make([]*emitter.FunctionResult, 0)
 			for _, bank := range repo.banks {
@@ -212,6 +213,34 @@ func (repo *repository) writeOutputs(options Options, results map[byte][]*emitte
 		}
 	}
 
+	if options.scriptCalls != nil && options.scriptCalls.auto {
+		plan := options.scriptCalls.plan
+		generated[scriptCallsHeader], repo.scriptRoutes = plan.bind(dispatchRows, results[plan.bank])
+		generated[scriptCallsReport] = plan.report
+		// Ordinary generated users need no hand-written C owner. Ports
+		// that already own an indexed loop can place the implementation
+		// with that owner instead, including its local section attributes.
+		if _, ok := generated[codegen.CompactSource]; ok {
+			generated[codegen.CompactSource] += `
+#if !defined(SNESRECOMP_SCRIPT_OWNER_EXTERNAL) || !SNESRECOMP_SCRIPT_OWNER_EXTERNAL
+#include "script_calls.h"
+#endif
+`
+		}
+	} else if options.OnlyBanks == nil {
+		if path := filepath.Join(options.OutputDir, scriptCallsReport); isGeneratedDiscovery(path) {
+			obsolete = append(obsolete, path)
+		}
+	}
+	if options.scriptCalls != nil && !options.scriptCalls.auto {
+		generated[scriptCallsHeader], err = repo.generateScriptCalls(options.scriptCalls, results)
+		if err != nil {
+			return
+		}
+	} else if options.scriptCalls == nil && options.OnlyBanks == nil {
+		obsolete = append(obsolete, filepath.Join(options.OutputDir, scriptCallsHeader))
+	}
+
 	names := make([]string, 0, len(generated))
 	for name := range generated {
 		names = append(names, name)
@@ -219,6 +248,9 @@ func (repo *repository) writeOutputs(options Options, results map[byte][]*emitte
 	sort.Strings(names)
 	// Hash final emitted units as well as the pre-sharing semantic hash.
 	// Compiler identities may agree even when layout or representation differs.
+	if repo.reportOptimizations {
+		repo.sharedUnits = sharedBankReferences(names, generated)
+	}
 	if options.Optimization.Manifest != "" || options.OptimizationReport != "" {
 		h := sha256.New()
 		for _, name := range names {
@@ -862,4 +894,32 @@ func (repo *repository) nameAt(address uint32) string {
 		return name
 	}
 	return fmt.Sprintf("bank_%02X_%04X", byte(address>>16), uint16(address))
+}
+
+// sharedBankReferences measures static fan-in after all body sharing. Count
+// each final bank unit once per compact support symbol. Include neither
+// declarations in shared headers nor definitions in the compact unit.
+// This is advisory only. A source reference may not survive the linker.
+func sharedBankReferences(names []string, generated map[string]string) map[string][]string {
+	refs := map[string][]string{}
+	for _, name := range names {
+		if !strings.HasPrefix(name, "bank") || !strings.HasSuffix(name, "_v2.c") {
+			continue
+		}
+		seen := map[string]bool{}
+		for _, symbol := range compactSupportReference.FindAllString(generated[name], -1) {
+			if !seen[symbol] {
+				refs[symbol] = append(refs[symbol], name)
+				seen[symbol] = true
+			}
+		}
+	}
+	for key, units := range refs {
+		if len(units) < 2 {
+			delete(refs, key)
+			continue
+		}
+		sort.Strings(units)
+	}
+	return refs
 }

@@ -6,6 +6,51 @@ separates ordinary generation, compact defaults, shipping settings and
 experiments. Start from the same ROM, bank files, compiler and runtime
 revision. Keep derived artifacts inside the consuming project's build tree.
 
+## Measure recovery of hand-written replacements
+
+Inventory every registration by bank, guest address, widths, implementation
+and predicate. Include direct calls inside larger hooks, interrupt overrides,
+build-time replacements and experimental implementations outside the active
+registry. Track both addresses and algorithm families. One callback can hide
+several algorithms, and several addresses can use the same C function.
+
+For each workload measure three builds on the same input and time window.
+
+| Build | Game replacements | Compiler passes |
+| --- | --- | --- |
+| Control | All replacements under test disabled | Fixed baseline |
+| Hand-written reference | Full tested set enabled | Same baseline |
+| Generated candidate | Same replacements disabled as the control | Baseline plus the generic passes under test |
+
+Hold required platform services and game behavior changes fixed and list
+them. Check generated sources, linker symbols and active call paths. The
+`--no-hle-hooks` switch covers conditional replacements. It cannot restore a
+missing guest routine or turn off a separately linked interrupt handler. Use
+a verified decoded reference for unconditional replacements. If a faithful
+reference is unavailable, report the gap instead of calling the run hook-free.
+
+Report mean work saved as
+`(control − candidate) / (control − hand-written reference)` when the
+denominator is positive and large enough to distinguish from noise. Label
+each percentage with the game, window, compiler revision and exact hook set.
+Keep per-family experiments separate from whole-workload measurements.
+Never sum overlapping parent and child savings. A baseline that already
+includes earlier passes measures only the additional recovery.
+
+Compare the `game_hooks` inventory in the [optimization report](BUILD_FLAGS.md#guest-pass-overrides-and-evidence)
+against the intended set for each build. Check M/X widths separately.
+A wide entry can decode successfully while another width only traps.
+Confirm embedded helpers and service calls against target sources and
+symbols. Turn off only the performance replacements for decoded controls.
+
+Track discovery, proof, emission, execution, fallback, correctness and
+measured gain separately. Require an adversarial test of each guard and
+exercise both packed and native callers. Use replays to validate results,
+never to teach the compiler which addresses, values or outcomes to expect.
+An installed callback may intentionally change behavior. Preserve its
+predicate, mutations, accepted path and guest fallback unless the project
+explicitly authorizes a different contract.
+
 ## 1. Establish a reference
 
 Run `go test ./...` in the toolchain checkout. The

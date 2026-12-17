@@ -14,6 +14,8 @@ var semantic = map[string][]string{
 	"algorithm-dispatch":  {"algorithm-loops"},
 	"algorithm-loops":     {"algorithm-ir", "graph-state", "region-memory"},
 	"algorithm-ir":        nil,
+	"ipl-streams":         {"algorithm-ir"},
+	"word-streams":        {"algorithm-ir"},
 	"graph-state":         nil,
 	"region-profit":       {"graph-state", "region-state"},
 	"share-region-bodies": {"region-state"},

@@ -24,6 +24,8 @@ names or block history.
 | `share-region-bodies` | Requires `region-state`. Normalize instruction-local names before sharing otherwise identical implementations. |
 | `share-call-exits` | Requires `direct-routes`. Share the activation pop and return on exceptional call exits. Also part of `shared-calls`. |
 | `direct-wram` | Enabled by compact shipping. Replace provably in-range long-address transfers with direct WRAM operations. Disabling this pass leaves guarded region helpers independent. |
+| `ipl-streams` | Compact shipping, opt-in at every level. Enables `algorithm-ir` and [guarded startup sound transfers](ANALYSIS_USAGE.md#ordered-device-loops). Retains scalar polling on unsupported runtimes. |
+| `word-streams` | Opt-in. Enables `algorithm-ir` for [X-token word transfers](ANALYSIS_USAGE.md#ordered-device-loops). Requires compact shipping and remote packet support to batch. Independent of `ipl-streams`. |
 | `direct-routes` and the [semantic passes](../README.md#experimental-optimizations) | Compact shipping output. The preset resolver expands prerequisite passes. For example, `-falgorithm-dispatch` adds the algorithm loop analysis, graph state and region memory chain. No preset selects this dispatch experiment. |
 
 The resolver adds pass dependencies and respects explicit exclusions.
@@ -101,6 +103,42 @@ inputs and variant sets before attributing a change to optimization.
 `semantic_sha256` identifies the semantic source before final sharing.
 `generated_sha256` covers the final emitted C and header units by sorted
 filename and contents. Compare linked image sizes and timings separately.
+
+The optional `--optimization-report` works with both diagnostic and
+shipping compact profiles during full regeneration. The diagnostic
+profile keeps its normal tracing and entry behavior. Reporting does
+not switch profiles or enable a pass. The report includes the following
+evidence before linking.
+
+- `game_hooks` counts effective parsed declarations in `authored` and
+  lists `kept` and `suppressed` separately. Each entry records its
+  directive, bank, target or site when present, implementation and
+  predicate when applicable, and final graph `contexts` with numeric
+  24-bit PC and M/X bits. A context can describe a decoded entry or
+  instruction, a stub, a garbage trap or a missing graph. Empty contexts
+  mean no exact match survived. The compiler cannot see arbitrary target
+  C rewrites or know that a retained callback ran.
+- `shared_helper_dependencies` maps a defined compact helper to the
+  sorted names of distinct surviving helpers that directly require it.
+  Fewer than two referrers omit the entry. This is a dependency list.
+  It omits calls outside that graph, including calls from bank bodies.
+- `shared_bank_references` maps compact support symbols to the distinct
+  final generated bank source files that mention them. Only symbols
+  referenced by two or more such files are included. The file count is
+  sensitive to bank splitting. It does not measure call frequency or
+  count references from the central compact unit.
+- `shared_script_routes` describes the final checked routing table for
+  automatic script calls when available. `readers` are the runtime entry
+  points that can use the table on the fast path. `table_slots` includes
+  empty hash slots. `destinations`, `continuations` and `public_bindings`
+  list distinct numeric 24-bit PCs. Binding keeps the public predicate
+  and fallback. A missing wide row can prevent table emission.
+
+Use these optional locality hints to propose groups for a linker
+experiment. Verify the final symbol map and linked sizes. A compiler
+may inline or discard functions. A high number of static references
+does not establish frequent execution. Keep the same generated input
+when testing layout alone. Record hardware and compiler changes separately.
 
 `exercised` starts as JSON null. To annotate it, generate a compact shipping
 build with both `--optimization-report build/sites.json` and
@@ -208,9 +246,11 @@ those settings change. Defaults live in
 | Bus, audio and scanlines | Default and effect |
 | --- | --- |
 | `SNESRECOMP_FAST_BUS` | `0` general bus, `1` specialized bank-zero calls, `2` inline eligible low RAM reads and shipping stores. Measure the instruction footprint. |
+| `SNESRECOMP_SHARED_BUS` | `0`. At bus level 2 in a shipping build, outline mapped access and observer paths. Split executors with separate secondary calls can also share repeated primary memory operations. Check the linked size and timing together. |
 | `SNESRECOMP_FAST_BUS_HIROM_SIZE` | Unset. Supply a verified power-of-two image size in bytes for direct upper-half HiROM mapping at bus level 2. |
 | `SNESRECOMP_FAST_BUS_DSP1_WORDS` | Defaults on with a known HiROM size, off otherwise. Coalesce eligible DSP-1 register transfers. |
 | `SNESRECOMP_FAST_WRAM_CALLS` | `0`. Combine supported dispatch calls for unobserved low-WRAM frames in shipping builds. |
+| `SNESRECOMP_ROM_PEEK` | Off by default. A paged platform may supply `sr_platform_rom_peek` to copy resident bytes without I/O, eviction, recency or observer changes. A miss leaves the destination untouched. Speculative word uploads retain scalar polling if a span is unavailable. |
 | `SNESRECOMP_ROM_PAGING`, `SNESRECOMP_ROM_WORD_ACCESS`, `SNESRECOMP_ROM_SHADOW` | Platform-specific ROM access. Word reads default off and need the platform read16 hook. Shadow checks retain observed access. |
 | `SNESRECOMP_HDMA_WORD_WRITES` | `1`. Combine unobserved paired register writes. Zero retains byte writes. |
 | `SNESRECOMP_HDMA_REPEAT_FAST` | `0`. Reuse an active descriptor for eligible repeated WRAM transfers. |
@@ -227,6 +267,16 @@ The port supplies section attributes and a matching linker layout.
 - `SNESRECOMP_HOT_CODE`, `SNESRECOMP_HOT_TRANSFER`, `SNESRECOMP_HOT_DISPATCH`
   and `SNESRECOMP_HOT_PACKED_HELPER` select function placement.
 - `SNESRECOMP_HOT_VIDEO` and `SNESRECOMP_HOT_VIDEO_DISPATCH` select video code.
+  With shared bus placement, general register reads use the latter class and
+  guarded script returns use the transfer class. A port can check
+  `SNESRECOMP_HAS_SHARED_BUS` after including the runtime configuration
+  header. Match the runtime and generator before budgeting the saved space.
+- `SNESRECOMP_HOT_DSP1_MATH(name)` places just the generated projection
+  arithmetic. `SNESRECOMP_HOT_DSP1_PROJECTION(name)` takes precedence and
+  also places the scalar projection reader. `SNESRECOMP_DSP1_FAST_STORAGE`
+  gives one native DSP instance a dedicated writable region. Other instances
+  and interpreter checks keep their normal allocation. These macros are
+  optional. No firmware or guest address is inferred from their presence.
 - `SNESRECOMP_HOT_BSS`, `SNESRECOMP_HOT_DATA`, `SNESRECOMP_HOT_DISPATCH_BSS`
   and `SNESRECOMP_HOT_DISPATCH_DATA` select state placement.
 - `SNESRECOMP_COMPACT_OPERATIONS_O2=1` selects scoped GCC `-O2` for shared

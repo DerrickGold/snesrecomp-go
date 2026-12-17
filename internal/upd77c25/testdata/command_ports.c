@@ -10,7 +10,7 @@
 extern const SrDsp1Program g_sr_dsp1_program;
 static Dsp1 *checked, *native;
 static unsigned op, round_no, pc, latch, seen[2048], bytes[256];
-static uint64_t accesses;
+static uint64_t accesses, resumes;
 
 static void require(int ok, const char *message) {
     if (ok) return;
@@ -20,6 +20,10 @@ static void require(int ok, const char *message) {
 }
 
 static void observe(SrUpd77c25State *s) {
+    /* A reset starts with RQM clear. All subsequent nonstalled
+     * transfers in this run originate at a verified host wait. */
+    require(!(s->sr & SR_UPD77C25_SR_RQM), "redispatched a partial word");
+    ++resumes;
     g_sr_dsp1_program.run(s);
     pc = s->pc;
     latch = s->dr;
@@ -158,8 +162,10 @@ int main(int argc, char **argv) {
     for (unsigned i = 0; i < 2048; ++i) waits += seen[i];
     for (unsigned i = 0; i < 256; ++i) require(bytes[i], "missing command byte");
     require(waits == 85, "incomplete wait coverage");
-    printf("256 command bytes, %u waits, %llu checks, %llu cycles\n", waits,
-           (unsigned long long)accesses, (unsigned long long)dsp1_cycle_count(checked));
+    require(resumes < accesses, "no partial words skipped");
+    printf("256 command bytes, %u waits, %llu checks, %llu cycles, %llu native runs\n", waits,
+           (unsigned long long)accesses, (unsigned long long)dsp1_cycle_count(checked),
+           (unsigned long long)resumes);
     dsp1_free(native);
     dsp1_free(checked);
     return 0;

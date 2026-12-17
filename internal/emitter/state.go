@@ -7,6 +7,20 @@ import (
 	"github.com/DerrickGold/snesrecomp-go/internal/ir"
 )
 
+func containsHook(b *cfg.Block, opt FunctionOptions) bool {
+	for _, p := range b.Instructions {
+		pc := uint16(p.Instruction.Address)
+		if _, ok := opt.Decode.HLEEntryPCs[pc]; ok || opt.HLEDispatch[pc] != "" || opt.Decode.HLEDispatch[pc] != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func statePoll(b *cfg.Block, taken decoder.DecodeKey) bool {
+	return memoryPollWait(b, taken) != "" || apuUploadPoll(b, taken) != "" || apuPortZeroPoll(b, taken) != "" || apuPortComparePoll(b, taken) != ""
+}
+
 // Inspect the original guest records, including PCs hidden by composition.
 // Leave every dispatch, poll and hook boundary fully observable.
 func stateBarriers(f ir.RoutineFlow, order []decoder.DecodeKey, g *cfg.Graph, shuttles map[decoder.DecodeKey]*returnWordShuttle, opt FunctionOptions) []bool {
@@ -17,18 +31,64 @@ func stateBarriers(f ir.RoutineFlow, order []decoder.DecodeKey, g *cfg.Graph, sh
 			blocked[i] = true
 			continue
 		}
-		for _, p := range b.Instructions {
-			pc := uint16(p.Instruction.Address)
-			if _, ok := opt.Decode.HLEEntryPCs[pc]; ok || opt.HLEDispatch[pc] != "" || opt.Decode.HLEDispatch[pc] != "" {
-				blocked[i] = true
-				break
-			}
+		if containsHook(b, opt) {
+			blocked[i] = true
+			continue
 		}
-		if taken := successor(b.Successors, 1); taken != nil && (memoryPollWait(b, *taken) != "" || apuUploadPoll(b, *taken) != "" || apuPortZeroPoll(b, *taken) != "" || apuPortComparePoll(b, *taken) != "") {
+		if taken := successor(b.Successors, 1); taken != nil && statePoll(b, *taken) {
 			blocked[i] = true
 		}
 	}
 	return blocked
+}
+
+// A full region must not bypass a hook. Scalar liveness can nevertheless
+// remove private writes on the guest side of an exact call boundary.
+// Do this only for the original entry after its predicate has declined,
+// or a final dispatch which is itself a full observer in the IR.
+func localHookState(blocked []bool, f ir.RoutineFlow, order []decoder.DecodeKey, g *cfg.Graph, shuttles map[decoder.DecodeKey]*returnWordShuttle, opt FunctionOptions) {
+	for i, key := range order {
+		if !blocked[i] || shuttles[key] != nil {
+			continue
+		}
+		b := g.Blocks[key]
+		if len(b.Instructions) == 0 || !containsHook(b, opt) {
+			continue
+		}
+		if taken := successor(b.Successors, 1); taken != nil && statePoll(b, *taken) {
+			continue
+		}
+		allow := false
+		for j, p := range b.Instructions {
+			pc := uint16(p.Instruction.Address)
+			_, entry := opt.Decode.HLEEntryPCs[pc]
+			dispatch := opt.HLEDispatch[pc] != "" || opt.Decode.HLEDispatch[pc] != ""
+			if !entry && !dispatch {
+				continue
+			}
+			// Re-entry and a second interception require independent proofs.
+			if allow || entry == dispatch {
+				allow = false
+				break
+			}
+			if entry {
+				allow = key == g.Entry && j == 0 && len(b.Predecessors) == 0 &&
+					opt.HLEFunctionIf.Function != "" && !f.Blocks[i].Exit.Opaque
+			} else {
+				code := f.Blocks[i].Instructions
+				if j == len(b.Instructions)-1 && f.Blocks[i].Exit.Opaque &&
+					len(code) > 0 && len(code[len(code)-1]) == 1 {
+					_, allow = code[len(code)-1][0].(ir.IndirectGoto)
+				}
+			}
+			if !allow {
+				break
+			}
+		}
+		if allow {
+			blocked[i] = false
+		}
+	}
 }
 
 // Keep instruction slots and block exits intact through the last liveness

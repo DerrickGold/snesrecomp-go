@@ -6,6 +6,7 @@ import (
 	"github.com/DerrickGold/snesrecomp-go/internal/codegen"
 	"github.com/DerrickGold/snesrecomp-go/internal/cpu65816"
 	"github.com/DerrickGold/snesrecomp-go/internal/decoder"
+	"github.com/DerrickGold/snesrecomp-go/internal/ir"
 )
 
 func dispatchBaseName(context *codegen.Context, address uint32) string {
@@ -93,13 +94,17 @@ func emitJSLDispatch(context *codegen.Context, instruction *cpu65816.Instruction
 }
 
 func emitIndirectDispatch(context *codegen.Context, instruction *cpu65816.Instruction, local map[decoder.DecodeKey]struct{}) []string {
+	return emitDispatchWithPlan(context, instruction, local, nil)
+}
+
+func emitDispatchWithPlan(context *codegen.Context, instruction *cpu65816.Instruction, local map[decoder.DecodeKey]struct{}, plan *ir.ThreadedPlan) []string {
 	if instruction.DispatchOpen && instruction.Mnemonic == "JMP" {
 		for _, target := range instruction.DispatchEntries {
 			if target != 0 {
 				demandAllVariants(context, target)
 			}
 		}
-		return emitRuntimeIndirectJumpWithLocals(context, instruction, local)
+		return emitIndirectJump(context, instruction, local, plan, false)
 	}
 	if instruction.DispatchIndexReg != "A" {
 		return emitIndexedIndirectDispatch(context, instruction, local)

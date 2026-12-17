@@ -72,6 +72,14 @@
  * of a bank directly, reading either the resident image or the platform ROM
  * pager. This is an explicit mapper/size contract, not inferred from a replay.
  * Shadow-validation builds retain the general observed/checking path. */
+/* Share repeated packed bus tests to free executable storage on split
+ * targets. A platform can allocate the saved space to other hot routines.
+ * Keep this off on ports without a corresponding placement policy. */
+#define SNESRECOMP_HAS_SHARED_BUS 1
+#ifndef SNESRECOMP_SHARED_BUS
+#define SNESRECOMP_SHARED_BUS 0
+#endif
+
 #ifndef SNESRECOMP_FAST_BUS
 #define SNESRECOMP_FAST_BUS 0
 #endif
@@ -106,6 +114,10 @@
 #define SNESRECOMP_HDMA_WORD_WRITES 1
 #endif
 
+/* A platform can guarantee a cache-only physical ROM peek. */
+#ifndef SNESRECOMP_ROM_PEEK
+#define SNESRECOMP_ROM_PEEK 0
+#endif
 /* Optional fast paths. Word access requires the platform read16 hook.
  * HDMA repeat reuses an active descriptor for unobserved WRAM pairs. */
 #ifndef SNESRECOMP_ROM_WORD_ACCESS

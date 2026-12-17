@@ -30,6 +30,7 @@ extern uint32_t g_sr_dsp1_projection_stats[5];
 Dsp1* sr_dsp1_project06_begin(CpuState*, uint8_t);
 void sr_dsp1_project06_submit(Dsp1*, uint16_t, uint16_t, uint16_t);
 uint16_t sr_dsp1_project06_read(CpuState*, uint8_t, uint16_t, unsigned);
+bool sr_dsp1_project06_results(CpuState*, uint16_t*);
 }
 #endif
 
@@ -171,6 +172,7 @@ struct Dsp1 {
   SrUpd77c25State state{};  // the translated program's
   std::uint64_t checked = 0;
   bool diverged = false;
+  bool native_wait = false;
 #if defined(SNESRECOMP_DSP1_DIRECT_PROJECTION)
   bool project_firmware = false;
   bool project_active = false;
@@ -189,6 +191,19 @@ struct Dsp1 {
     delete interpreter;
   }
 
+  // A successful run stops on a host wait. The low byte of a word
+  // leaves RQM set and only updates DR/DRS, so the same wait is still
+  // pending. A stalled program has no such guarantee. The interpreter
+  // and lockstep checks still see each individual access.
+  void runNative() {
+    native->run(&state);
+    native_wait = !state.stalled;
+  }
+
+  void resumeNative() {
+    if (!native_wait || !(state.sr & SR_UPD77C25_SR_RQM)) runNative();
+  }
+
   void resetNative() {
 #if defined(SNESRECOMP_DSP1_DIRECT_PROJECTION)
     project_active = false;
@@ -199,7 +214,7 @@ struct Dsp1 {
     state.sr = 0;
     state.rp = 0x3FF;
     state.stalled = 0;
-    native->run(&state);
+    runNative();
   }
 
   void powerOnNative() {
@@ -240,6 +255,28 @@ struct Dsp1 {
   }
 };
 
+namespace {
+
+#if defined(SNESRECOMP_DSP1_FAST_STORAGE)
+// Single-threaded ports may place the first native-only device in fast
+// CPU-accessible memory. Keep the ownership marker in ordinary storage.
+// Checked devices still use the interpreter's allocation path.
+alignas(Dsp1) unsigned char nativeStorage[sizeof(Dsp1)] SNESRECOMP_DSP1_FAST_STORAGE;
+Dsp1* nativeOwner = nullptr;
+#endif
+
+Dsp1* createNativeDevice() {
+#if defined(SNESRECOMP_DSP1_FAST_STORAGE)
+  if (!nativeOwner) {
+    nativeOwner = new (nativeStorage) Dsp1;
+    return nativeOwner;
+  }
+#endif
+  return new (std::nothrow) Dsp1;
+}
+
+}  // namespace
+
 extern "C" {
 
 Dsp1* dsp1_create(const uint8_t* firmware, size_t firmware_byte_size,
@@ -276,7 +313,7 @@ Dsp1* dsp1_create_translated(const SrDsp1Program* program, const uint8_t* check_
     return nullptr;
   Dsp1* dsp = check_firmware != nullptr
                   ? dsp1_create(check_firmware, firmware_byte_size, layout)
-                  : new (std::nothrow) Dsp1;
+                  : createNativeDevice();
   if (dsp == nullptr) return nullptr;
   dsp->native = program;
 #if defined(SNESRECOMP_DSP1_DIRECT_PROJECTION)
@@ -288,7 +325,16 @@ Dsp1* dsp1_create_translated(const SrDsp1Program* program, const uint8_t* check_
   return dsp;
 }
 
-void dsp1_free(Dsp1* dsp) { delete dsp; }
+void dsp1_free(Dsp1* dsp) {
+#if defined(SNESRECOMP_DSP1_FAST_STORAGE)
+  if (dsp && dsp == nativeOwner) {
+    dsp->~Dsp1();
+    nativeOwner = nullptr;
+    return;
+  }
+#endif
+  delete dsp;
+}
 
 void dsp1_reset(Dsp1* dsp) {
   if (dsp == nullptr) return;
@@ -309,7 +355,7 @@ uint8_t dsp1_read(Dsp1* dsp, bool status) {
   std::uint8_t value = 0;
   if (dsp->native != nullptr) {
     value = sr_upd77c25_host_read(&dsp->state, status);
-    if (!status) dsp->native->run(&dsp->state);
+    if (!status) dsp->resumeNative();
   }
   if (dsp->interpreter != nullptr) {
     value = dsp->interpreter->chip.hostRead(status);
@@ -329,7 +375,7 @@ void dsp1_write(Dsp1* dsp, bool status, uint8_t value) {
 #endif
   if (dsp->native != nullptr) {
     sr_upd77c25_host_write(&dsp->state, value);
-    dsp->native->run(&dsp->state);
+    dsp->resumeNative();
   }
   if (dsp->interpreter != nullptr) {
     dsp->interpreter->chip.hostWrite(value);
@@ -368,6 +414,8 @@ void dsp1_saveload(Dsp1* dsp, SaveLoadInfo* info) {
   if (dsp->interpreter != nullptr) dsp->interpreter->chip.restore(state);
   if (dsp->native != nullptr) {
     fromInterpreter(state, dsp->state);
+    // A restored PC has not been verified as a jump-on-RQM wait.
+    if (!info->saving) dsp->native_wait = false;
     if (dsp->interpreter != nullptr) dsp->state.cycles = dsp->interpreter->cycles;
   }
 }
@@ -386,7 +434,57 @@ uint64_t dsp1_cycle_count(const Dsp1* dsp) {
   return dsp->interpreter != nullptr ? dsp->interpreter->cycles : dsp->state.cycles;
 }
 
-const Dsp1Ops g_dsp1_ops = {dsp1_free, dsp1_reset, dsp1_read, dsp1_write, dsp1_saveload};
+#if SNESRECOMP_FAST_BUS_DSP1_WORDS
+// At a verified word wait the low byte sets DRS and leaves RQM set, so
+// resumeNative() executes no instructions between the two bytes. The high
+// byte completes DR, clears both bits and resumes the program exactly once.
+// At every other phase use the ordinary accesses, including both checks
+// against the interpreter when a verification image is attached.
+static inline bool canTransferWord(const Dsp1* dsp) {
+  constexpr unsigned protocol = SR_UPD77C25_SR_RQM | SR_UPD77C25_SR_DRS | SR_UPD77C25_SR_DRC;
+  return dsp && dsp->native_wait && !dsp->interpreter && !dsp->state.stalled &&
+         (dsp->state.sr & protocol) == SR_UPD77C25_SR_RQM;
+}
+
+static uint16_t dsp1ReadWord(Dsp1* dsp, bool status) {
+  if (!canTransferWord(dsp)) {
+    const uint16_t low = dsp1_read(dsp, status);
+    return low | (uint16_t(dsp1_read(dsp, status)) << 8);
+  }
+  if (status) {
+    const uint16_t high = dsp->state.sr >> 8;
+    return high | (high << 8);
+  }
+  const uint16_t value = dsp->state.dr;
+  dsp->state.sr &= ~SR_UPD77C25_SR_RQM;
+  dsp->runNative();
+  return value;
+}
+
+static void dsp1WriteWord(Dsp1* dsp, bool status, uint16_t value) {
+  if (status) return;  // Both status writes are ignored by the chip.
+  if (!canTransferWord(dsp)) {
+    dsp1_write(dsp, false, uint8_t(value));
+    dsp1_write(dsp, false, uint8_t(value >> 8));
+    return;
+  }
+#if defined(SNESRECOMP_DSP1_DIRECT_PROJECTION)
+  dsp->project_active = false;
+#endif
+  dsp->state.dr = value;
+  dsp->state.sr &= ~SR_UPD77C25_SR_RQM;
+  dsp->runNative();
+}
+#endif
+
+const Dsp1Ops g_dsp1_ops = {
+    dsp1_free, dsp1_reset, dsp1_read, dsp1_write, dsp1_saveload,
+#if SNESRECOMP_FAST_BUS_DSP1_WORDS
+    dsp1ReadWord, dsp1WriteWord
+#else
+    nullptr, nullptr
+#endif
+};
 
 bool cart_attach_dsp1_device(Cart *cart, Dsp1 *dsp) {
     if (cart == NULL || dsp == NULL || cart->type != SR_CART_MAPPING_HIROM) {
@@ -423,7 +521,8 @@ bool cart_attach_dsp1_program(Cart *cart, const struct SrDsp1Program *program,
 // Direct projection protocol for the verified DSP-1 firmware.
 static Dsp1* projectDevice(uint8_t bank, uint16_t address) {
   Cart* cart = g_snes ? g_snes->cart : nullptr;
-  return cart && cart_chip_window(cart, bank, address) ? cart->dsp1 : nullptr;
+  return cart && cart_chip_window(cart, bank, address) &&
+         cart->dsp1_ops == &g_dsp1_ops ? cart->dsp1 : nullptr;
 }
 
 static void projectOracleWrite(Dsp1* dsp, uint8_t value) {
@@ -477,8 +576,8 @@ void sr_dsp1_project06_submit(Dsp1* dsp, uint16_t x, uint16_t y, uint16_t z) {
   s.sr = 0;
   s.pc = 0x3ac;
   s.cycles += 22u;
-  dsp->native->run(&s);
-  dsp->project_active = s.pc == 0x414 && !s.stalled;
+  dsp->runNative();
+  dsp->project_active = dsp->project_firmware && s.pc == 0x414 && !s.stalled;
   ++g_sr_dsp1_projection_stats[0];
   if (dsp->interpreter) {
     projectOracleWrite(dsp, 6);
@@ -491,20 +590,81 @@ void sr_dsp1_project06_submit(Dsp1* dsp, uint16_t x, uint16_t y, uint16_t z) {
   }
 }
 
-SNESRECOMP_HOT_DISPATCH(sr_dsp1_project06_read)
-uint16_t sr_dsp1_project06_read(CpuState* cpu, uint8_t bank, uint16_t address, unsigned width) {
-  Dsp1* dsp = projectDevice(bank, address);
-  if (!dsp || !dsp->project_active || dsp->state.stalled ||
-      (g_sr_runner_event_mask & SR_EVENT_MASK_REGISTER_ACCESS) ||
-      !(dsp->state.sr & SR_UPD77C25_SR_RQM) ||
-      (dsp->state.pc != 0x414 && dsp->state.pc != 0x416 && dsp->state.pc != 0)) {
-    return width == 1 ? cpu_read8(cpu, bank, address) : cpu_read16(cpu, bank, address);
+// Collapse only the complete, uninterrupted response. The generated caller
+// has proved there are no intervening observable operations. An error sink
+// alone cannot observe these valid transfers. Lockstep keeps its byte checks.
+#if defined(SNESRECOMP_HOT_SCRIPT_CALLS) && SNESRECOMP_HOT_SCRIPT_CALLS
+SNESRECOMP_HOT_DISPATCH(sr_dsp1_project06_results)
+#endif
+bool sr_dsp1_project06_results(CpuState* cpu, uint16_t* out) {
+  if (!cpu || !out || cpu->m_flag || cpu->emulation ||
+      (g_sr_runner_event_mask & ~SR_EVENT_MASK_ERROR)) return false;
+  Cart* cart = g_snes ? g_snes->cart : nullptr;
+  if (!cart || !cart_chip_window(cart, 0, 0x7000) ||
+      !cart_chip_window(cart, cpu->DB, 0x6000) || cart->dsp1_ops != &g_dsp1_ops) return false;
+  Dsp1* dsp = cart->dsp1;
+  if (!dsp || !dsp->native || dsp->interpreter || !dsp->project_firmware ||
+      !dsp->project_active || dsp->diverged) return false;
+  SrUpd77c25State& s = dsp->state;
+  constexpr unsigned protocol = SR_UPD77C25_SR_RQM | SR_UPD77C25_SR_DRS | SR_UPD77C25_SR_DRC;
+  if (s.stalled || s.pc != 0x414 || (s.sr & protocol) != SR_UPD77C25_SR_RQM) return false;
+
+  const uint16_t status = s.sr >> 8;
+  out[0] = status | (status << 8);
+  out[1] = s.dr;
+  out[2] = s.ram[s.dp];
+  // $414 decrements only the low nibble. $416 leaves DP unchanged.
+  s.dp = (s.dp & 0xf0u) | ((s.dp - 1u) & 15u);
+  out[3] = s.ram[s.dp];
+  // Same parked command port as $414 -> $416 -> $000 -> $004.
+  s.sr = 0x8400;
+  s.dr = 0x0080;
+  s.acc_b = 0x00c0;
+  s.pc = 4;
+  s.cycles += 2u + 3u + 4u;
+  dsp->project_active = false;
+  g_sr_dsp1_projection_stats[1] += 6;
+  g_sr_dsp1_projection_stats[2] += 2;
+  return true;
+}
+
+// Advance only when the entire data word has been consumed. The caller
+// validates the live phase on each access, including after ordinary bus I/O.
+static inline uint16_t projectDataWord(Dsp1* dsp) {
+  SrUpd77c25State& s = dsp->state;
+  const uint16_t result = s.dr;
+  if (s.pc == 0x414) {
+    // $414-$415 latch the second result and decrement DP's low nibble.
+    s.dr = s.ram[s.dp];
+    s.dp = (s.dp & 0xf0u) | ((s.dp - 1u) & 15u);
+    s.pc = 0x416;
+    s.cycles += 2;
+  } else if (s.pc == 0x416) {
+    // $416-$418 latch the last result and park on the command epilogue.
+    s.dr = s.ram[s.dp];
+    s.pc = 0;
+    s.cycles += 3;
+  } else {
+    // $000-$003 restore the command byte port and its ready response.
+    s.sr = 0x8400;
+    s.dr = 0x0080;
+    s.acc_b = 0x00c0;
+    s.pc = 4;
+    s.cycles += 4;
+    dsp->project_active = false;
   }
+  return result;
+}
+
+// Keep the general bus decoder and the byte/lockstep protocol out of the
+// ordinary native word path, including in builds with link-time inlining.
+static NOINLINE uint16_t projectBusRead(CpuState* cpu, uint8_t bank, uint16_t address, unsigned width) {
+  return width == 1 ? cpu_read8(cpu, bank, address) : cpu_read16(cpu, bank, address);
+}
+
+static NOINLINE uint16_t projectByteOrCheckedRead(Dsp1* dsp, uint16_t address, unsigned width) {
   SrUpd77c25State& s = dsp->state;
   const bool status = address == 0x7000;
-  if (!status && width == 2 && (s.sr & SR_UPD77C25_SR_DRS))
-    return cpu_read16(cpu, bank, address);
-
   uint16_t result;
   if (status) {
     result = static_cast<uint8_t>(s.sr >> 8);
@@ -515,28 +675,9 @@ uint16_t sr_dsp1_project06_read(CpuState* cpu, uint8_t bank, uint16_t address, u
       result = static_cast<uint8_t>(s.dr);
       s.sr |= SR_UPD77C25_SR_DRS;
     } else {
-      result = width == 1 ? static_cast<uint8_t>(s.dr >> 8) : s.dr;
-      s.sr &= ~SR_UPD77C25_SR_DRS;
-      if (s.pc == 0x414) {
-        // $414-$415 latch the second result and decrement DP's low nibble.
-        s.dr = s.ram[s.dp];
-        s.dp = (s.dp & 0xf0u) | ((s.dp - 1u) & 15u);
-        s.pc = 0x416;
-        s.cycles += 2;
-      } else if (s.pc == 0x416) {
-        // $416-$418 latch the last result and park on the command epilogue.
-        s.dr = s.ram[s.dp];
-        s.pc = 0;
-        s.cycles += 3;
-      } else {
-        // $000-$003 restore the command byte port and its ready response.
-        s.sr = 0x8400;
-        s.dr = 0x0080;
-        s.acc_b = 0x00c0;
-        s.pc = 4;
-        s.cycles += 4;
-        dsp->project_active = false;
-      }
+      if (width == 1) s.sr &= ~SR_UPD77C25_SR_DRS;
+      result = projectDataWord(dsp);
+      if (width == 1) result >>= 8;
     }
     g_sr_dsp1_projection_stats[1] += width;
   }
@@ -553,6 +694,38 @@ uint16_t sr_dsp1_project06_read(CpuState* cpu, uint8_t bank, uint16_t address, u
     ++g_sr_dsp1_projection_stats[4];
   }
   return result;
+}
+
+#if defined(SNESRECOMP_HOT_DSP1_PROJECTION)
+// Public callbacks may consume just one byte or word while generated code
+// reads a whole response. Ports can reserve space for both access paths.
+SNESRECOMP_HOT_DSP1_PROJECTION(sr_dsp1_project06_read)
+#elif !defined(SNESRECOMP_HOT_SCRIPT_CALLS) || !SNESRECOMP_HOT_SCRIPT_CALLS
+SNESRECOMP_HOT_DISPATCH(sr_dsp1_project06_read)
+#endif
+uint16_t sr_dsp1_project06_read(CpuState* cpu, uint8_t bank, uint16_t address, unsigned width) {
+  // Both canonical ports share the same chip window. Mirrors, overlapping
+  // reads and observed accesses must use the caller's original bus address.
+  if ((address != 0x6000 && address != 0x7000) ||
+      (g_sr_runner_event_mask & SR_EVENT_MASK_REGISTER_ACCESS)) {
+    return projectBusRead(cpu, bank, address, width);
+  }
+  Dsp1* dsp = projectDevice(bank, 0x6000);
+  constexpr unsigned protocol = SR_UPD77C25_SR_RQM | SR_UPD77C25_SR_DRC;
+  if (!dsp || !dsp->project_active || dsp->state.stalled ||
+      (dsp->state.sr & protocol) != SR_UPD77C25_SR_RQM ||
+      (dsp->state.pc != 0x414 && dsp->state.pc != 0x416 && dsp->state.pc != 0) ||
+      (address == 0x6000 && width == 2 && (dsp->state.sr & SR_UPD77C25_SR_DRS))) {
+    return projectBusRead(cpu, bank, address, width);
+  }
+  if (width != 2 || dsp->interpreter) return projectByteOrCheckedRead(dsp, address, width);
+  if (address == 0x7000) {
+    g_sr_dsp1_projection_stats[2] += 2;
+    const uint16_t status = dsp->state.sr >> 8;
+    return status | (status << 8);
+  }
+  g_sr_dsp1_projection_stats[1] += 2;
+  return projectDataWord(dsp);
 }
 
 }  // extern "C"

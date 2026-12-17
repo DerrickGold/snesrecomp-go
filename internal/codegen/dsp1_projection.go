@@ -5,6 +5,17 @@ import (
 	"github.com/DerrickGold/snesrecomp-go/internal/ir"
 )
 
+func emitDSP1ProjectionRead(op ir.DSP1ProjectionRead) ([]string, error) {
+	if !ir.IsDSP1ProjectionRead(op.Read) {
+		return nil, fmt.Errorf("invalid DSP-1 projection read: %+v", op.Read)
+	}
+	bank, _, err := addressExpression(op.Seg)
+	if err != nil {
+		return nil, err
+	}
+	return []string{fmt.Sprintf("uint%d %s = sr_dsp1_project06_read(cpu, %s, 0x%04xu, %du);", op.Width*8, valueName(op.Out), bank, op.Seg.Offset, op.Width)}, nil
+}
+
 func emitDSP1Projection(context *Context, op ir.DSP1Projection) ([]string, error) {
 	return emitProjection(context, op, false)
 }

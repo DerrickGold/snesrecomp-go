@@ -219,6 +219,22 @@ if(BUILD_TESTING)
     add_test(NAME snesrecomp_runtime_dsp1
         COMMAND snesrecomp_runtime_dsp1_test)
 
+    add_executable(snesrecomp_runtime_dsp1_storage_test
+        tests/dsp1_storage_test.cpp tests/runner_event_stub.c)
+    target_link_libraries(snesrecomp_runtime_dsp1_storage_test PRIVATE snesrecomp_runtime)
+    add_test(NAME snesrecomp_runtime_dsp1_storage
+        COMMAND snesrecomp_runtime_dsp1_storage_test)
+
+    # Direct projection is normally selected by the consuming port. Build
+    # this device explicitly so its protocol is covered without a game image.
+    add_executable(snesrecomp_runtime_dsp1_project06_test
+        tests/dsp1_project06_test.c tests/runner_event_stub.c src/snes/dsp1_unit.cpp)
+    target_compile_definitions(snesrecomp_runtime_dsp1_project06_test PRIVATE
+        SNESRECOMP_DSP1_DIRECT_PROJECTION=1)
+    target_link_libraries(snesrecomp_runtime_dsp1_project06_test PRIVATE snesrecomp_runtime)
+    add_test(NAME snesrecomp_runtime_dsp1_project06
+        COMMAND snesrecomp_runtime_dsp1_project06_test)
+
     add_executable(snesrecomp_runtime_rom_test tests/rom_test.c)
     target_link_libraries(snesrecomp_runtime_rom_test PRIVATE
         snesrecomp_runtime)
@@ -389,6 +405,43 @@ if(BUILD_TESTING)
     target_link_libraries(snesrecomp_runtime_threaded_test PRIVATE snesrecomp_runtime)
     add_test(NAME snesrecomp_runtime_threaded COMMAND snesrecomp_runtime_threaded_test)
 
+    # Link real entry, driver, registry, memory and RTS code with the
+    # shipping ABI. A synthetic dispatch table supplies the generated bodies.
+    add_executable(snesrecomp_runtime_indexed_guard_test
+        tests/indexed_guard_test.c src/core/cpu_state.c src/core/paired_tail.c
+        src/core/common_cpu_infra.c src/core/call_boundary.c src/core/return_boundary.c)
+    target_compile_definitions(snesrecomp_runtime_indexed_guard_test PRIVATE
+        SNESRECOMP_COMPACT_SHIPPING=1 SNESRECOMP_MINIMAL_ACTIVATION_STACK=1
+        SNESRECOMP_MINIMAL_ENTRY_DIAGNOSTICS=1 SNESRECOMP_FAST_BUS=2
+        SNESRECOMP_FAST_WRAM_CALLS=1 SNESRECOMP_BLOCK_TRACE_MODE=2
+        SNESRECOMP_TRACE=0 SNESRECOMP_TRACE_RECORDER=0 SNESRECOMP_WATCHDOG=0
+        SNESRECOMP_COUNT_WATCHDOG_HEADERS=0)
+    target_link_libraries(snesrecomp_runtime_indexed_guard_test PRIVATE snesrecomp_runtime)
+    add_test(NAME snesrecomp_runtime_indexed_guard COMMAND snesrecomp_runtime_indexed_guard_test)
+
+    # Exercise both compact trace policies. Byte IPL offers require LATEST.
+    foreach(stream ipl_stream word_stream_paged)
+        set(stream_target snesrecomp_runtime_${stream}_test)
+        add_executable(${stream_target} tests/ipl_stream_test.c src/core/cpu_state.c
+            src/core/common_cpu_infra.c src/core/common_rtl.c src/snes/apu.c src/snes/snes.c)
+        target_compile_definitions(${stream_target} PRIVATE
+            SNESRECOMP_PLATFORM_HOOKS=1 SNESRECOMP_APU_IPL_BYTES=1 SNESRECOMP_REMOTE_APU_POLLS=1
+            SNESRECOMP_COMPACT_SHIPPING=1 SNESRECOMP_MINIMAL_ACTIVATION_STACK=1
+            SNESRECOMP_MINIMAL_ENTRY_DIAGNOSTICS=1 SNESRECOMP_FAST_BUS=2
+            SNESRECOMP_TRACE=0 SNESRECOMP_TRACE_RECORDER=0
+            SNESRECOMP_WATCHDOG=0 SNESRECOMP_COUNT_WATCHDOG_HEADERS=0)
+        if(stream STREQUAL "word_stream_paged")
+            target_sources(${stream_target} PRIVATE src/snes/cart.c)
+            target_compile_definitions(${stream_target} PRIVATE SNESRECOMP_BLOCK_TRACE_MODE=1
+                SNESRECOMP_ROM_PAGING=1 SNESRECOMP_ROM_PEEK=1)
+        else()
+            target_compile_definitions(${stream_target} PRIVATE SNESRECOMP_BLOCK_TRACE_MODE=2)
+        endif()
+        target_link_libraries(${stream_target} PRIVATE snesrecomp_runtime)
+        add_test(NAME snesrecomp_runtime_${stream} COMMAND ${stream_target})
+        set_tests_properties(snesrecomp_runtime_${stream} PROPERTIES ENVIRONMENT "SNESRECOMP_APU_PROFILE=0")
+    endforeach()
+
     # Cross storage representations and observer paths without a game fixture.
     # Use the same byte-level oracles with the shortcuts enabled and disabled.
     foreach(storage IN ITEMS resident paged)
@@ -420,7 +473,7 @@ if(BUILD_TESTING)
         endforeach()
     endforeach()
 
-    foreach(storage IN ITEMS resident paged shadow paged_byte_dsp paged_words)
+    foreach(storage IN ITEMS resident paged shadow paged_byte_dsp paged_words paged_words_shared)
         set(bus_target snesrecomp_runtime_cpu_paged_bus_${storage})
         add_executable(${bus_target} tests/cpu_paged_bus_test.c tests/cpu_paged_bus_cpp.cpp src/core/cpu_state.c)
         target_include_directories(${bus_target} PRIVATE ${SNESRECOMP_RUNTIME_PRIVATE_INCLUDE_DIRS})
@@ -434,9 +487,12 @@ if(BUILD_TESTING)
         if(storage STREQUAL "shadow")
             target_compile_definitions(${bus_target} PRIVATE SNESRECOMP_ROM_SHADOW=1)
         endif()
-        if(storage STREQUAL "paged_words")
+        if(storage MATCHES "^paged_words")
             target_compile_definitions(${bus_target} PRIVATE
-                SNESRECOMP_ROM_WORD_ACCESS=1 SNESRECOMP_COMPACT_SHIPPING=1)
+                SNESRECOMP_ROM_WORD_ACCESS=1 SNESRECOMP_COMPACT_SHIPPING=1 SNESRECOMP_ROM_PEEK=1)
+        endif()
+        if(storage STREQUAL "paged_words_shared")
+            target_compile_definitions(${bus_target} PRIVATE SNESRECOMP_SHARED_BUS=1)
         endif()
         if(storage STREQUAL "paged_byte_dsp")
             target_compile_definitions(${bus_target} PRIVATE SNESRECOMP_FAST_BUS_DSP1_WORDS=0)
@@ -525,6 +581,18 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME snesrecomp_runtime_cpu_infra
         COMMAND snesrecomp_runtime_cpu_infra_test)
+
+    # Exercise indexed-call fallbacks with real paired-tail ownership.
+    get_target_property(_cpu_infra_sources snesrecomp_runtime_cpu_infra_test SOURCES)
+    add_executable(snesrecomp_runtime_cpu_infra_compact_test ${_cpu_infra_sources})
+    target_include_directories(snesrecomp_runtime_cpu_infra_compact_test PRIVATE
+        ${SNESRECOMP_RUNNER_PUBLIC_INCLUDE_DIRS}
+        ${SNESRECOMP_RUNTIME_PRIVATE_INCLUDE_DIRS})
+    target_compile_definitions(snesrecomp_runtime_cpu_infra_compact_test PRIVATE
+        SNESRECOMP_COMPACT_SHIPPING=1 SNESRECOMP_WATCHDOG=0 SNESRECOMP_TRACE=0
+        SNESRECOMP_TRACE_RECORDER=0 SNESRECOMP_REVERSE_DEBUG=0)
+    add_test(NAME snesrecomp_runtime_cpu_infra_compact
+        COMMAND snesrecomp_runtime_cpu_infra_compact_test)
 
     # The same contract with the diagnostic watchdog compiled in, and a small
     # loop-header budget so its trip is exercised.
@@ -637,6 +705,8 @@ if(BUILD_TESTING)
         snesrecomp_runtime_snapshot_load_test
         snesrecomp_runtime_cart_test
         snesrecomp_runtime_dsp1_test
+        snesrecomp_runtime_dsp1_storage_test
+        snesrecomp_runtime_dsp1_project06_test
         snesrecomp_runtime_rom_test
         snesrecomp_runtime_dma_test
         snesrecomp_runtime_snes_test
@@ -656,6 +726,9 @@ if(BUILD_TESTING)
         snesrecomp_runtime_cpu_state_test
         snesrecomp_runtime_cpu_state_fast_bus_test
         snesrecomp_runtime_threaded_test
+        snesrecomp_runtime_indexed_guard_test
+        snesrecomp_runtime_ipl_stream_test
+        snesrecomp_runtime_word_stream_paged_test
         snesrecomp_runtime_support_test
         snesrecomp_runtime_sha256_test
         snesrecomp_runtime_ppu_test
@@ -675,6 +748,7 @@ if(BUILD_TESTING)
         foreach(_target
                 snesrecomp_runtime_cpu_infra_test
                 snesrecomp_runtime_cpu_infra_watchdog_test
+                snesrecomp_runtime_cpu_infra_compact_test
                 snesrecomp_runtime_diagnostic_test
                 snesrecomp_runtime_cpu_trace_test
                 snesrecomp_runtime_spc_upload_test)

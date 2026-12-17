@@ -208,7 +208,7 @@ func EmitOperation(context *Context, operation ir.Op) ([]string, error) {
 	case ir.DSP1Projection:
 		return emitDSP1Projection(context, op)
 	case ir.DSP1ProjectionRead:
-		return []string{fmt.Sprintf("uint%d %s = sr_dsp1_project06_read(cpu, cpu->DB, 0x%04xu, %du);", op.Width*8, valueName(op.Out), op.Seg.Offset, op.Width)}, nil
+		return emitDSP1ProjectionRead(op)
 	case ir.ShiftRun:
 		if _, valid := ir.LocalRegisterEffect(op); !valid {
 			return nil, fmt.Errorf("invalid IR shift run %+v", op)

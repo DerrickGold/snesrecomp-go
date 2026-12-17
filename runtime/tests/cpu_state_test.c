@@ -280,6 +280,29 @@ static RecompReturn threaded_handler(CpuState *cpu) {
     return RECOMP_RETURN_SKIP_1;
 }
 
+static void test_indexed_dispatch(void) {
+    CpuState cpu = {0};
+    cpu.S = 0x1fd;
+    cpu.host_return_valid = 1;
+    cpu.x_flag = 1;
+    const unsigned before = handler_calls;
+    SrNativeContinuationLeaf leaf = sr_lookup_indirect_dispatch(&cpu, 0x818000);
+    check(leaf == handler_m0x1 &&
+          sr_dispatch_indexed_first(&cpu, 0x818000, 0x818400, leaf) == RECOMP_RETURN_SKIP_1 &&
+          handler_calls == before + 1 && handler_pb == 0x81 && !handler_hrv,
+          "resolved indexed entry retains the actual PB on a mirrored target");
+    check(sr_dispatch_indexed_first(&cpu, 0x028000, 0x028400, tail_handler) ==
+          RECOMP_RETURN_SKIP_1 && handler_calls == before + 2 && handler_pb == 1,
+          "an ordinary outward tail uses the registry after a resolved first call");
+    PairedTailDriver parent = {NULL, &cpu, cpu.S, 1, 0};
+    g_sr_paired_tail_owner = &parent;
+    check(sr_dispatch_indexed_first(&cpu, 0x028000, 0x028400, tail_handler) ==
+          RECOMP_RETURN_TAILCALL && handler_calls == before + 2 &&
+          g_sr_paired_tail_owner == &parent && g_tailcall_pc24 == 0x018000,
+          "an adopted indexed tail stays pending for its owner");
+    g_sr_paired_tail_owner = NULL;
+}
+
 static void test_threaded_jump(void) {
     CpuState cpu = {0};
     cpu.S = 0x1f0u;
@@ -879,5 +902,8 @@ int main(void) {
     test_missing_dispatch_diagnostic_excludes_continuations();
     test_recovered_branch_handlers();
     test_recovered_handler_continuation();
+#if SNESRECOMP_COMPACT_SHIPPING && SNESRECOMP_MINIMAL_ACTIVATION_STACK
+    test_indexed_dispatch();
+#endif
     return failures == 0 ? 0 : 1;
 }

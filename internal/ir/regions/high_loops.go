@@ -105,18 +105,7 @@ func (p *Program) recurrence(l *StructuredLoop, effects []FunctionEffects) {
 	if r != ir.X && r != ir.Y {
 		return
 	}
-	step := 0
-	for end > 0 {
-		op, ok := single[ir.IncReg](n.Body[end-1])
-		if !ok || op.Reg != r {
-			break
-		}
-		if _, valid := ir.LocalRegisterEffect(op); !valid {
-			return
-		}
-		step += op.Delta
-		end--
-	}
+	step, end := latchStep(n.Body[:end], r, compare)
 	limit := uint32(0xffff) >> (8 * n.Last.X)
 	if step == 0 || step > int(limit) || step < -int(limit) {
 		return

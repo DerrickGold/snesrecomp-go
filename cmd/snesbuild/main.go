@@ -157,7 +157,7 @@ type regenFlags struct {
 	allowStubs, runTests, noTests                                      bool
 	outlineTailTransfers                                               bool
 	rdnmiReadSites                                                     bool
-	shipHooks                                                          bool
+	shipHooks, noHLEHooks                                              bool
 	compactCode                                                        bool
 	shareReturnBlocks, outlineFunctionEntry                            bool
 	exactDirectCallMX, pruneProvenCallMX                               bool
@@ -167,7 +167,7 @@ type regenFlags struct {
 func addRegenFlags(flags *flag.FlagSet) *regenFlags {
 	values := &regenFlags{}
 	optimization.Register(flags, &values.optimization)
-	flags.StringVar(&values.optimizationReport, "optimization-report", "", "final compact shipping optimization sites and guard decisions (JSON)")
+	flags.StringVar(&values.optimizationReport, "optimization-report", "", "full compact regeneration sites, hook contexts and locality hints (JSON)")
 	flags.StringVar(&values.root, "root", ".", "game project root")
 	flags.StringVar(&values.rom, "rom", "game.sfc", "ROM path, relative to project root")
 	flags.BoolVar(&values.provenAnalysis, "experimental-proven-analysis", false, "apply closed static dispatch and continuation facts (isolated output required)")
@@ -182,6 +182,7 @@ func addRegenFlags(flags *flag.FlagSet) *regenFlags {
 	flags.StringVar(&values.analysisDB, "analysis-db", "", "ROM-hashed static-analysis database, relative to project root")
 	flags.BoolVar(&values.outlineTailTransfers, "outline-tail-transfers", false, "share generated paired-tail transfers (requires --compact-code)")
 	flags.BoolVar(&values.rdnmiReadSites, "rdnmi-read-sites", false, "supply guest PCs for fixed RDNMI reads")
+	flags.BoolVar(&values.noHLEHooks, "no-hle-hooks", false, "regenerate without conditional game hooks, rejecting replacements without decoded fallbacks")
 	flags.BoolVar(&values.shipHooks, "ship-hooks", false, "strip optional RTS dispatch diagnostics (requires --compact-code)")
 	flags.BoolVar(&values.compactCode, "compact-code", false, "opt in to size-oriented native code generation")
 	flags.BoolVar(&values.shareReturnBlocks, "share-return-blocks", false, "merge equivalent terminal blocks in each emitted C unit")
@@ -215,6 +216,7 @@ func (values *regenFlags) options() project.RegenOptions {
 		OutlineTailTransfers: values.outlineTailTransfers,
 		RdnmiReadSites:       values.rdnmiReadSites,
 		ShipHooks:            values.shipHooks,
+		NoHLEHooks:           values.noHLEHooks,
 		ShareReturnBlocks:    values.shareReturnBlocks,
 		OutlineFunctionEntry: values.outlineFunctionEntry,
 		PruneProvenCallMX:    values.pruneProvenCallMX,

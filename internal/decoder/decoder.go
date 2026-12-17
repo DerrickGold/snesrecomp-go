@@ -50,7 +50,7 @@ func DecodeFunction(image rom.Image, bank byte, start uint16, entryM, entryX uin
 			continue
 		}
 		if item.Kind == "jump" {
-			if _, sibling := options.SiblingEntryPCs[pc]; sibling {
+			if _, sibling := options.SiblingEntryPCs[pc]; sibling && (!options.SharedEntryPCs || pc != start) {
 				_, resumePC := options.InternalResumePCs[pc]
 				_, resumeEdge := options.InternalResumeEdges[ResumeEdge{
 					Source: Variant{Address: item.Predecessor.PC & 0xffffff, M: item.Predecessor.M & 1, X: item.Predecessor.X & 1},

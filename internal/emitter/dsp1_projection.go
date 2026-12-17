@@ -17,10 +17,7 @@ func lowerDSP1Projection(instructions []instructionIR) []instructionIR {
 		entry := instructions[i]
 		ops := append([]ir.Op(nil), entry.ops...)
 		for j, operation := range ops {
-			if read, ok := operation.(ir.Read); ok && read.Seg.Kind == ir.AbsoluteBank &&
-				(read.Seg.Offset == 0x6000 || read.Seg.Offset == 0x7000) && read.Seg.Index == nil &&
-				read.Seg.AddressParameter == nil && read.SitePC == 0 && read.SiteParameter == nil &&
-				(read.Width == 1 || read.Width == 2) {
+			if read, ok := operation.(ir.Read); ok && ir.IsDSP1ProjectionRead(read) {
 				ops[j] = ir.DSP1ProjectionRead{Read: read}
 			}
 		}

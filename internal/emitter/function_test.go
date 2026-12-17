@@ -23,6 +23,36 @@ func emitTestFunction(t *testing.T, data []byte, options FunctionOptions) string
 	return result.Source
 }
 
+func TestScriptHandoffKeepsOtherHooksOnOrdinaryReturn(t *testing.T) {
+	for _, tc := range []struct {
+		name                             string
+		m, x                             uint8
+		source, selected, threaded, fast bool
+	}{
+		{"public", 0, 0, true, true, false, true},
+		{"other bank", 0, 0, true, false, false, false},
+		{"M8", 1, 0, true, true, false, false},
+		{"X8", 0, 1, true, true, false, false},
+		{"no source", 0, 0, false, true, false, false},
+		{"independent threaded proof", 1, 1, false, false, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := codegen.NewCompactCatalog()
+			c.AutoScriptCalls = true
+			c.ThreadedCalls = tc.threaded
+			c.ScriptCallSites = map[uint32]bool{0x018252: true, 0x008211: tc.selected}
+			opts := FunctionOptions{Codegen: &codegen.Context{Compact: c},
+				HLEFunctionIf: config.HLEFunctionIf{Function: "Body", Predicate: "Ready", SourceAware: tc.source}}
+			source := strings.Join(emitFunctionEntry("Entry", 0x008000, tc.m, tc.x, opts, nil, true), "\n")
+			if strings.Contains(source, "cpu_finish_hle_threaded_return(") != tc.fast ||
+				strings.Contains(source, "cpu_finish_hle_return(") == tc.fast ||
+				strings.Count(source, "if (Ready(") != 1 || strings.Count(source, "_r = Body(") != 1 {
+				t.Fatalf("unexpected public hook entry: %s", source)
+			}
+		})
+	}
+}
+
 func TestConditionalHLEKeepsNativeFallback(t *testing.T) {
 	source := emitTestFunction(t, []byte{0xA9, 0x05, 0x60}, FunctionOptions{
 		Name: "Conditional",

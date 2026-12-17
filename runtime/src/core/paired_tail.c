@@ -1,5 +1,6 @@
 #include "snesrecomp/game/cpu.h"
 #include "snesrecomp/game/generated_support.h"
+#include "snesrecomp/game/script.h"
 #include "snesrecomp/game/trace.h"
 #include "paired_tail_internal.h"
 #include "runner_internal.h"
@@ -49,6 +50,27 @@ RecompReturn cpu_dispatch_physical_footer_from(CpuState *cpu, uint32 pc24,
         .preserve_live_transport = true, .physical_footer = true,
         .native_leaf_pc = pc24, .native_leaf = footer};
     return dispatch_physical_footer(cpu, pc24, source_pc24, &context, 0);
+}
+
+RecompReturn cpu_finish_hle_threaded_return(CpuState *cpu, RecompReturn result,
+        uint16 entry_stack, uint8 hrv) {
+#if SNESRECOMP_COMPACT_SHIPPING && SNESRECOMP_MINIMAL_ACTIVATION_STACK && \
+    !SNESRECOMP_SEMANTIC_DISPATCH_TRACE && !SNESRECOMP_TRACE && !SNESRECOMP_TRACE_RECORDER
+    if (!g_hle_tail_request_depth || g_hle_tail_request_depth != g_recomp_stack_top + 1)
+        return result;
+    /* A plain HLE request already installed this exact transfer. With the
+     * same active driver and unmoved S, the ordinary path would just rewrite
+     * the context in place under its original serial and hand the request up.
+     * Consume only the wrapper's ownership, leaving the entry token live. */
+    if (result == RECOMP_RETURN_TAILCALL && sr_plain_hle_handoff(cpu, entry_stack, hrv) &&
+        !sr_runner_event_enabled(SR_EVENT_MASK_DYNAMIC_DISPATCH | SR_EVENT_MASK_EXECUTION_BLOCK |
+            SR_EVENT_MASK_RECOMP_FUNCTION)) {
+        SR_CALL_STAT(SR_STAT_PAIRED_HANDED_UP);
+        sr_tail_request(g_tailcall_pc24, entry_stack, g_tailcall_src24);
+        return result;
+    }
+#endif
+    return cpu_finish_hle_return(cpu, result, entry_stack, hrv);
 }
 
 RecompReturn cpu_finish_hle_return(CpuState *cpu, RecompReturn result,
@@ -146,11 +168,97 @@ RecompReturn sr_indirect_tail_transfer(CpuState *cpu, uint32 entry,
     return sr_tail_transfer(cpu, entry, target, source_pc24);
 }
 
+#if defined(__GNUC__) || defined(__clang__)
+#define PAIRED_TAIL_INLINE static inline __attribute__((always_inline))
+#else
+#define PAIRED_TAIL_INLINE static inline
+#endif
+
+PAIRED_TAIL_INLINE RecompReturn paired_tail_body(CpuState *cpu, uint32 pc24,
+        uint16 entry_stack, uint8 hrv, uint32 source_pc24,
+        bool preserve_live_transport, uint8 live_hrv, uint8 live_pb,
+        uint32 native_leaf_pc, SrNativeContinuationLeaf native_leaf,
+        uint64 hle_request_serial, bool direct_first);
+
 #if SNESRECOMP_COMPACT_SHIPPING
+/* A generated script already pushed a real two-byte return, read the
+ * table and perhaps followed one or more indexed jumps. Do not repeat any
+ * guest effects, pull a caller's saved X, or retire the parent wrapper. */
+#ifdef SNESRECOMP_COMPACT_COLD_ATTRIBUTES
+SNESRECOMP_COMPACT_COLD_ATTRIBUTES
+#endif
+NOINLINE int sr_script_resume(CpuState *cpu, uint32 target, uint32 site,
+                              uint16 entry_s, uint32 jsr) {
+    CpuReturnScope scope;
+    const uint16 stack = cpu->S;
+    const uint32 continuation = (jsr & 0xff0000u) | (uint16)(jsr + 3u);
+    cpu_return_scope_begin(&scope, cpu, continuation, entry_s, 2u);
+    const SrNativeContinuationLeaf leaf = sr_lookup_indirect_dispatch(cpu, target);
+    RecompReturn result;
+    if (!leaf) {
+        if (site == jsr) {
+            cpu_return_scope_end(&scope);
+            cpu_trace_trapped_dispatch(cpu, target, site);
+            return (int)cpu_trace_unresolved_goto_trap(cpu, site, target,
+                "unresolved indirect JSR target", "AOT call registry");
+        }
+        cpu_trace_trapped_dispatch(cpu, target, site);
+        result = cpu_trace_unresolved_indirect_jump(cpu, site);
+    } else {
+#if SNESRECOMP_SEMANTIC_DISPATCH_TRACE
+        cpu_trace_resolved_dispatch(cpu, target, site);
+#endif
+        if (site != jsr) cpu->PB = (uint8)(target >> 16);
+#if !SNESRECOMP_SEMANTIC_DISPATCH_TRACE
+        if (!sr_runner_event_enabled(SR_EVENT_MASK_DYNAMIC_DISPATCH)) {
+            result = paired_tail_resolved(cpu, target, stack, 1u, site,
+                                          sr_resolved_leaf_key(cpu, target), leaf);
+        } else
+#endif
+        {
+            result = cpu_dispatch_paired_tail_from(cpu, target, stack, 1u, site);
+        }
+    }
+    return sr_call_leave(cpu, &scope, result, (uint16)(stack + 2u));
+}
+
+#if SR_SCRIPT_FAST
+int sr_script_resume_checked(CpuState *cpu, uint32 target, uint32 site,
+                             uint16 entry_s, uint32 jsr, uint32 *next_target,
+                             uint32 *next_site, int admitted_root) {
+    if (!next_target || !next_site || next_target == next_site)
+        return sr_script_resume(cpu, target, site, entry_s, jsr);
+    SrScriptExit out;
+    int result = sr_script_resume_routed(cpu, target, site, entry_s, jsr, &out, admitted_root, NULL);
+    if (result == -3) {
+        *next_target = out.target;
+        *next_site = out.site;
+    }
+    return result;
+}
+#endif
+
+int sr_script_resume_next(CpuState *cpu, uint32 target, uint32 site, uint16 entry_s,
+                          uint32 jsr, uint32 *next_target, uint32 *next_site) {
+#if SR_SCRIPT_FAST
+    return sr_script_resume_checked(cpu, target, site, entry_s, jsr, next_target, next_site, 0);
+#else
+    (void)next_target; (void)next_site;
+    return sr_script_resume(cpu, target, site, entry_s, jsr);
+#endif
+}
+
 /* A compact JSR (abs,X). A nonnegative result has retired the current
  * activation, just like the inline indirect caller. The two hardware
  * pushes precede the table read, which can alias the stack. */
-NOINLINE int sr_call_indexed(CpuState *cpu, uint16 entry_stack, uint32 site, uint16 base) {
+PAIRED_TAIL_INLINE int call_indexed(CpuState *cpu, uint16 entry_stack, uint32 site,
+                                    uint16 base, bool direct_first,
+                                    int (*try_return)(CpuState *, uint32)) {
+#if SNESRECOMP_SEMANTIC_DISPATCH_TRACE
+    (void)direct_first;
+#elif SNESRECOMP_TRACE || SNESRECOMP_TRACE_RECORDER
+    direct_first = false;
+#endif
     const uint16 top = cpu->S;
     const uint16 ret = (uint16)(site + 2u);
 #if SNESRECOMP_FAST_WRAM_CALLS && SNESRECOMP_FAST_BUS > 1 && !defined(SNESRECOMP_FAST_BUS_IMPLEMENTATION) && \
@@ -169,10 +277,28 @@ NOINLINE int sr_call_indexed(CpuState *cpu, uint16 entry_stack, uint32 site, uin
     }
     cpu->host_return_valid = 1;
     CpuReturnScope owner;
-    cpu_return_scope_begin(&owner, cpu, ((uint32)cpu->PB << 16) | (uint16)(site + 3u),
-                           entry_stack, 2u);
+    const uint32 bank = (uint32)cpu->PB << 16;
+    const uint32 continuation = bank | (uint16)(site + 3u);
     const uint16 pointer = (uint16)(base + cpu->X);
-    const uint32 target = ((uint32)cpu->PB << 16) | cpu_read16_bank_wrap(cpu, cpu->PB, pointer);
+#if SNESRECOMP_FAST_WRAM_CALLS && SNESRECOMP_FAST_BUS > 1 && !defined(SNESRECOMP_FAST_BUS_IMPLEMENTATION) && \
+    !SNESRECOMP_TRACE && !SNESRECOMP_TRACE_RECORDER && !SNESRECOMP_SEMANTIC_DISPATCH_TRACE
+    const bool defer_scope = try_return && top >= 2u && top < 0x2000u &&
+                             sr_can_elide_indexed_call(cpu, pointer);
+#else
+    (void)try_return;
+    const bool defer_scope = false;
+#endif
+    if (!defer_scope) cpu_return_scope_begin(&owner, cpu, continuation, entry_stack, 2u);
+    const uint32 target = bank | cpu_read16_bank_wrap(cpu, cpu->PB, pointer);
+    if (defer_scope) {
+        /* Only a proven, balanced RTS path can commit. Declining preserves
+         * both pushes and the fetched target, so neither is repeated. */
+        if (try_return(cpu, target)) {
+            cpu->S = top;
+            return -1;
+        }
+        cpu_return_scope_begin(&owner, cpu, continuation, entry_stack, 2u);
+    }
     const SrNativeContinuationLeaf leaf = sr_lookup_indirect_dispatch(cpu, target);
     if (leaf == NULL) {
         cpu_return_scope_end(&owner);
@@ -189,10 +315,19 @@ NOINLINE int sr_call_indexed(CpuState *cpu, uint16 entry_stack, uint32 site, uin
 #ifdef SNESRECOMP_PTAIL_STATS
         ptail_count_stats(site, target);
 #endif
-        /* sr_take_dispatch_leaf rechecks address, widths and observers on
-         * consumption, even if the driver handed the transfer to its parent. */
-        result = paired_tail_resolved(cpu, target, cpu->S, 1u, site,
-                                      sr_resolved_leaf_key(cpu, target), leaf);
+        /* No callback separates lookup from entry here. The request uses
+         * the live S, so it cannot have popped its own frame. A matching
+         * existing owner must still receive the normal, revalidated handoff. */
+        const PairedTailDriver *parent = g_sr_paired_tail_driver;
+        if (direct_first && !g_tailcall_context_valid && !g_sr_paired_tail_owner &&
+            (parent == NULL || parent->cpu != cpu || parent->entry_stack != cpu->S ||
+             parent->activation_depth != g_recomp_stack_top)) {
+            result = paired_tail_body(cpu, target, cpu->S, 1u, site, false, 1u,
+                                      0, 0, leaf, 0, true);
+        } else {
+            result = paired_tail_resolved(cpu, target, cpu->S, 1u, site,
+                                          sr_resolved_leaf_key(cpu, target), leaf);
+        }
     } else
 #endif
     {
@@ -201,6 +336,22 @@ NOINLINE int sr_call_indexed(CpuState *cpu, uint16 entry_stack, uint32 site, uin
     int exit_code = sr_call_leave(cpu, &owner, result, top);
     if (exit_code >= 0) RecompStackPop();
     return exit_code;
+}
+
+NOINLINE int sr_call_indexed(CpuState *cpu, uint16 entry_stack, uint32 site, uint16 base) {
+    return call_indexed(cpu, entry_stack, site, base, false, NULL);
+}
+
+NOINLINE int sr_call_indexed_resolved(CpuState *cpu, uint16 entry_stack, uint32 site, uint16 base) {
+    return call_indexed(cpu, entry_stack, site, base, true, NULL);
+}
+
+#ifdef SNESRECOMP_COMPACT_COLD_ATTRIBUTES
+SNESRECOMP_COMPACT_COLD_ATTRIBUTES
+#endif
+NOINLINE int sr_call_indexed_guarded(CpuState *cpu, uint16 entry_stack, uint32 site, uint16 base,
+                                     int (*try_return)(CpuState *, uint32)) {
+    return call_indexed(cpu, entry_stack, site, base, true, try_return);
 }
 #endif
 
@@ -247,22 +398,15 @@ RecompReturn cpu_dispatch_native_continuation_leaf_from(CpuState *cpu, uint32 pc
 }
 
 
-#if defined(__GNUC__) || defined(__clang__)
-#define PAIRED_TAIL_INLINE static inline __attribute__((always_inline))
-#else
-#define PAIRED_TAIL_INLINE static inline
-#endif
-
-/* One body, compiled twice: dispatch_paired_tail takes every argument, and
- * paired_tail_plain is the transfer between two generated functions, which
- * carries ownership and nothing else. Nearly every transfer a game makes is
- * the plain one, and with its six constant arguments folded it is about half
- * the code. */
+/* Specialize one driver for ordinary, resolved and native transfers. Only
+ * a synchronous indexed call can set direct_first: the caller just checked
+ * ownership, supplied the live S and resolved the leaf with no observer.
+ * Every deferred transfer must keep its one-shot context and owner checks. */
 PAIRED_TAIL_INLINE RecompReturn paired_tail_body(CpuState *cpu, uint32 pc24,
         uint16 entry_stack, uint8 hrv, uint32 source_pc24,
         bool preserve_live_transport, uint8 live_hrv, uint8 live_pb,
         uint32 native_leaf_pc, SrNativeContinuationLeaf native_leaf,
-        uint64 hle_request_serial) {
+        uint64 hle_request_serial, bool direct_first) {
     PairedTailDriver *owner = g_sr_paired_tail_driver;
     int adopted = 0;
     /* A requester whose context lies below native S has already discarded
@@ -273,7 +417,7 @@ PAIRED_TAIL_INLINE RecompReturn paired_tail_body(CpuState *cpu, uint32 pc24,
      * the transfer back to that owner instead of nesting a driver around a
      * stale context. Foreign or partially popped drivers are barriers. As
      * with moved-return ownership, wrapping/non-WRAM stacks are not inferred. */
-    if (owner != NULL && !cpu->emulation && cpu->S <= 0x1fffu &&
+    if (!direct_first && owner != NULL && !cpu->emulation && cpu->S <= 0x1fffu &&
         entry_stack < cpu->S) {
         PairedTailDriver *live = owner;
         int skipped = 0;
@@ -299,12 +443,12 @@ PAIRED_TAIL_INLINE RecompReturn paired_tail_body(CpuState *cpu, uint32 pc24,
         sr_inherit_native_continuation_context(entry_stack, hrv, live_hrv, live_pb);
     else
         sr_tail_inherit_return_context(entry_stack, hrv);
-    if (native_leaf != NULL && g_tailcall_context_valid) {
+    if (!direct_first && native_leaf != NULL && g_tailcall_context_valid) {
         g_tailcall_context.native_leaf_pc = native_leaf_pc;
         g_tailcall_context.native_leaf = native_leaf;
     }
     const uint64 token = sr_tail_context_token();
-    if (owner != NULL && owner->cpu == cpu && owner->entry_stack == entry_stack &&
+    if (!direct_first && owner != NULL && owner->cpu == cpu && owner->entry_stack == entry_stack &&
         (adopted || owner->activation_depth == g_recomp_stack_top)) {
         SR_CALL_STAT(SR_STAT_PAIRED_HANDED_UP);
         sr_tail_request(pc24, entry_stack, source_pc24);
@@ -314,7 +458,13 @@ PAIRED_TAIL_INLINE RecompReturn paired_tail_body(CpuState *cpu, uint32 pc24,
     PairedTailDriver driver = {g_sr_paired_tail_driver, cpu, entry_stack, hrv,
                                g_recomp_stack_top};
     g_sr_paired_tail_driver = &driver;
+#if SNESRECOMP_COMPACT_SHIPPING
+    RecompReturn result = direct_first
+        ? sr_dispatch_indexed_first(cpu, pc24, source_pc24, native_leaf)
+        : cpu_dispatch_pc_from(cpu, pc24, entry_stack, source_pc24);
+#else
     RecompReturn result = cpu_dispatch_pc_from(cpu, pc24, entry_stack, source_pc24);
+#endif
     while (result == RECOMP_RETURN_TAILCALL && g_sr_paired_tail_owner == &driver) {
         /* A deeper transfer adopted this driver through dead inner drivers. */
         g_sr_paired_tail_owner = NULL;
@@ -339,13 +489,13 @@ static RecompReturn dispatch_paired_tail(CpuState *cpu, uint32 pc24,
         uint64 hle_request_serial) {
     return paired_tail_body(cpu, pc24, entry_stack, hrv, source_pc24,
                             preserve_live_transport, live_hrv, live_pb, native_leaf_pc,
-                            native_leaf, hle_request_serial);
+                            native_leaf, hle_request_serial, false);
 }
 
 SNESRECOMP_HOT_CODE(paired_tail_plain)
 static NOINLINE RecompReturn paired_tail_plain(CpuState *cpu, uint32 pc24,
         uint16 entry_stack, uint8 hrv, uint32 source_pc24) {
-    return paired_tail_body(cpu, pc24, entry_stack, hrv, source_pc24, false, hrv, 0, 0, NULL, 0);
+    return paired_tail_body(cpu, pc24, entry_stack, hrv, source_pc24, false, hrv, 0, 0, NULL, 0, false);
 }
 
 
@@ -357,5 +507,5 @@ static NOINLINE RecompReturn paired_tail_resolved(CpuState *cpu, uint32 pc24,
         uint16 entry_stack, uint8 hrv, uint32 source_pc24,
         uint32 leaf_key, SrNativeContinuationLeaf leaf) {
     return paired_tail_body(cpu, pc24, entry_stack, hrv, source_pc24,
-                            false, hrv, 0, leaf_key, leaf, 0);
+                            false, hrv, 0, leaf_key, leaf, 0, false);
 }

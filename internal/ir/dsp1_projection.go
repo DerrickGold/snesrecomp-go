@@ -10,6 +10,27 @@ import (
 type DSP1Projection struct{ Ops []Op }
 type DSP1ProjectionRead struct{ Read }
 
+// IsDSP1ProjectionRead recognizes the data and status ports before packing.
+// A long operand names its bank even when DB points elsewhere. Restrict
+// literal banks to the HiROM DSP-1 windows in cart_chip_window. Absolute
+// reads retain the live DB. The runtime checks the actual cart and falls
+// back to an ordinary read outside an active projection.
+func IsDSP1ProjectionRead(read Read) bool {
+	seg := read.Seg
+	if (read.Width != 1 && read.Width != 2) || read.SitePC != 0 || read.SiteParameter != nil ||
+		seg.Index != nil || seg.AddressParameter != nil || (seg.Offset != 0x6000 && seg.Offset != 0x7000) {
+		return false
+	}
+	switch seg.Kind {
+	case AbsoluteBank:
+		return seg.Bank == nil
+	case Long:
+		return seg.Bank != nil && *seg.Bank&0x7f < 0x20
+	default:
+		return false
+	}
+}
+
 func DSP1DataPort(seg SegRef) bool {
 	return seg.Kind == AbsoluteBank && seg.Offset == 0x6000 && seg.Index == nil && seg.AddressParameter == nil
 }

@@ -4,8 +4,104 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DerrickGold/snesrecomp-go/internal/codegen"
+	"github.com/DerrickGold/snesrecomp-go/internal/config"
+	"github.com/DerrickGold/snesrecomp-go/internal/decoder"
+	"github.com/DerrickGold/snesrecomp-go/internal/ir/regions"
 	"github.com/DerrickGold/snesrecomp-go/internal/rom"
 )
+
+func TestIPLStreamPollEmission(t *testing.T) {
+	// The graph has already proved the transaction after success. Exercise
+	// the final retry edge independently of the stream discovery pass.
+	const ordinary = "cpu_offer_apu_upload(cpu, 0x008000u, 0x2140u); "
+	const stream = "cpu_offer_ipl_stream(cpu, 0x008000u, 0x2140u, 0x34u, 0x9123u); "
+	image := make(rom.Image, 0x8000)
+	copy(image, []byte{0xcd, 0x40, 0x21, 0xd0, 0xfb, 0x60})
+	for _, mode := range []string{"ordinary", "native", "packed"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := codegen.NewContext()
+			if mode == "packed" {
+				ctx.Compact = codegen.NewProfiledCompactCatalog(map[uint32]struct{}{})
+				ctx.Compact.PackedFlow = true
+			} else if mode == "native" {
+				ctx.Compact = codegen.NewCompactCatalog()
+			}
+			if ctx.Compact != nil {
+				ctx.TuneCompactIR, ctx.ComposeCompactIR = true, true
+				ctx.Compact.Semantic.Fusion, ctx.Compact.Semantic.Entries = true, true
+			}
+			opt := FunctionOptions{Name: "Upload", Codegen: ctx, StripEntryNames: true, OutlineFunctionEntry: true}
+			key := decoder.DecodeKey{PC: 0x8000, M: 1}
+			plan := regions.IPLStream{PollPC: key.PC, Address: 0x2140, PointerDP: 0x34, ReturnWord: 0x9123}
+			emit := func() string {
+				t.Helper()
+				r, err := EmitFunction(image, 0, 0x8000, 1, 0, opt)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return r.Source
+			}
+			before := emit()
+			opt.IPLStreams = map[decoder.DecodeKey]regions.IPLStream{key: plan}
+			after := emit()
+			if strings.Count(before, ordinary) != 1 || after != strings.Replace(before, ordinary, stream, 1) ||
+				!strings.Contains(after, "if (cpu->_flag_Z == 0) { "+stream+"goto L_8000_M1X0;") {
+				t.Fatalf("expected a single replacement on the taken edge\n%s\n%s", before, after)
+			}
+			if mode == "packed" && !strings.Contains(after, "sr_compact_run_block(") {
+				t.Fatal("compare escaped packed execution")
+			}
+			if ctx.Compact != nil && ctx.Compact.SemanticCounts()["IPL_STREAMS"] != 1 {
+				t.Fatal("missing final poll site")
+			}
+		})
+	}
+}
+
+func TestIPLStreamPollRefusals(t *testing.T) {
+	for _, tc := range []string{"different PC", "different port", "other width", "saved status", "conditional hook", "other branch", "wide read", "forward branch", "other compare"} {
+		t.Run(tc, func(t *testing.T) {
+			image := make(rom.Image, 0x8000)
+			copy(image, []byte{0xcd, 0x40, 0x21, 0xd0, 0xfb, 0x60})
+			key := decoder.DecodeKey{PC: 0x8000, M: 1}
+			plan := regions.IPLStream{PollPC: key.PC, Address: 0x2140, PointerDP: 0x34, ReturnWord: 0x9123}
+			ctx := codegen.NewContext()
+			ctx.Compact = codegen.NewCompactCatalog()
+			opt := FunctionOptions{Name: "Upload", Codegen: ctx}
+			m, wantOffer := uint8(1), true
+			switch tc {
+			case "different PC":
+				plan.PollPC++
+			case "different port":
+				image[1]++
+			case "other width":
+				key.X = 1
+			case "saved status":
+				key.PDepth, key.PStack = 1, 1
+			case "conditional hook":
+				opt.HLEFunctionIf = config.HLEFunctionIf{Function: "UploadFast", Predicate: "Ready"}
+			case "other branch":
+				image[3], wantOffer = 0xf0, false
+			case "wide read":
+				m, key.M, wantOffer = 0, 0, false
+			case "forward branch":
+				image[4], wantOffer = 0, false
+			case "other compare":
+				image[0], wantOffer = 0xec, false
+			}
+			opt.IPLStreams = map[decoder.DecodeKey]regions.IPLStream{key: plan}
+			r, err := EmitFunction(image, 0, 0x8000, m, 0, opt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(r.Source, "cpu_offer_ipl_stream(") || ctx.Compact.SemanticCounts()["IPL_STREAMS"] != 0 ||
+				strings.Contains(r.Source, "cpu_offer_apu_upload(") != wantOffer {
+				t.Fatal(r.Source)
+			}
+		})
+	}
+}
 
 func TestMemoryPollWaitEmission(t *testing.T) {
 	for _, tc := range []struct {

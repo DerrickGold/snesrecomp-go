@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/DerrickGold/snesrecomp-go/internal/codegen"
@@ -94,5 +95,113 @@ func TestOptimizationReport(t *testing.T) {
 	}
 	if !merged || !unsafe || !outside {
 		t.Fatalf("proof=%t trigger=%t non-IRQ=%t, %.850s", merged, unsafe, outside, data)
+	}
+}
+
+func TestOptimizationReportDiagnostic(t *testing.T) {
+	o := presetFixture(t)
+	o.CompactCode = true
+	o.Optimization.Manifest = filepath.Join(o.ConfigDir, "passes.json")
+	before, err := Run(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.OptimizationReport = filepath.Join(o.ConfigDir, "sites.json")
+	after, err := Run(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.GeneratedSHA256 == "" || before.GeneratedSHA256 != after.GeneratedSHA256 || before.SemanticSourceSHA256 != after.SemanticSourceSHA256 {
+		t.Fatal("collecting the diagnostic report changed code generation")
+	}
+	data, err := os.ReadFile(o.OptimizationReport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out regenerationCoverage
+	if err = json.Unmarshal(data, &out); err != nil || out.Generated != before.GeneratedSHA256 || out.Source != before.SemanticSourceSHA256 {
+		t.Fatalf("unmatched report: %v", err)
+	}
+	raw, err := os.ReadFile(o.Optimization.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m struct{ Profile string }
+	if err = json.Unmarshal(raw, &m); err != nil || m.Profile == "" || m.Profile == "shipping" {
+		t.Fatalf("unexpected profile %q: %v", m.Profile, err)
+	}
+	o.OnlyBanks = map[byte]struct{}{0: {}}
+	if _, err = Run(o); err == nil {
+		t.Fatal("allowed partial regeneration")
+	}
+	o.OnlyBanks = nil
+	o.CompactCode = false
+	if _, err = Run(o); err == nil {
+		t.Fatal("allowed noncompact generation")
+	}
+}
+
+func TestSharedBankReferences(t *testing.T) {
+	const shared = "sr_compact_op_bed83298398a818f79358274"
+	const local = "sr_compact_script_call_01e409f505e89fb0d5548355"
+	files := map[string]string{
+		"compact_v2.c":       shared + " " + local,
+		"bank01_part00_v2.c": shared + " " + shared + " " + local + " " + local,
+		"bank00_v2.c":        shared,
+		"bank01_v2.h":        shared,
+		"bank02_v2.c":        "prefix" + shared + " " + local + "a",
+		"bank03_v2.c":        shared + " " + local,
+	}
+	// The fourth bank was not selected for final output.
+	names := []string{"bank01_part00_v2.c", "bank00_v2.c", "compact_v2.c", "bank01_v2.h", "bank02_v2.c"}
+	refs := sharedBankReferences(names, files)
+	if len(refs) != 1 || len(refs[shared]) != 2 || refs[shared][0] != "bank00_v2.c" || refs[shared][1] != "bank01_part00_v2.c" {
+		t.Fatalf("unexpected shared references %v", refs)
+	}
+}
+
+// A legacy pass request can imply the same prerequisites as a -f switch.
+// Adding an unrelated pass must not make those prerequisites appear new.
+func TestReportSemanticClosure(t *testing.T) {
+	o := presetFixture(t)
+	o.CompactCode = true
+	o.ExperimentalDirectRoutes = true
+	o.OptimizationReport = filepath.Join(o.ConfigDir, "sites.json")
+	if err := os.WriteFile(filepath.Join(o.ConfigDir, "compact-code.json"), []byte(`"shipping"`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	read := func(flags string, overrides ...string) []string {
+		t.Helper()
+		o.ExperimentalSemanticIR = flags
+		o.Optimization.Overrides = overrides
+		if _, err := Run(o); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(o.OptimizationReport)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r codegen.OptimizationReport
+		if err := json.Unmarshal(data, &r); err != nil {
+			t.Fatal(err)
+		}
+		return r.Enabled
+	}
+	base := read("shared-calls")
+	if !slices.Contains(base, "share-call-exits") || !slices.Contains(base, "proofs") {
+		t.Fatalf("legacy prerequisites missing: %v", base)
+	}
+	mixed := read("shared-calls", "ipl-streams")
+	explicit := read("ipl-streams,shared-calls")
+	if !slices.Equal(mixed, explicit) || !slices.Contains(mixed, "algorithm-ir") {
+		t.Fatalf("different semantic closures: %v vs %v", mixed, explicit)
+	}
+	got := slices.DeleteFunc(mixed, func(pass string) bool { return pass == "ipl-streams" || pass == "algorithm-ir" })
+	if !slices.Equal(got, base) {
+		t.Fatalf("unrelated pass changed the report: %v vs %v", got, base)
+	}
+	disabled := read("shared-calls", "no-share-call-exits")
+	if slices.Contains(disabled, "share-call-exits") || slices.Contains(disabled, "shared-calls") {
+		t.Fatalf("disabled pass reported: %v", disabled)
 	}
 }

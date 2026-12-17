@@ -7,6 +7,7 @@ import (
 	"github.com/DerrickGold/snesrecomp-go/internal/codegen"
 	"github.com/DerrickGold/snesrecomp-go/internal/cpu65816"
 	"github.com/DerrickGold/snesrecomp-go/internal/decoder"
+	"github.com/DerrickGold/snesrecomp-go/internal/ir"
 )
 
 func TestOpenJumpUsesActualTargetAndLocalFastPath(t *testing.T) {
@@ -38,5 +39,42 @@ func TestOpenJumpUsesActualTargetAndLocalFastPath(t *testing.T) {
 			ctx.TailTransferSites != 2 {
 			t.Fatalf("nonlocal indirect jump did not use the shared transfer:\n%s", outlined)
 		}
+	}
+}
+
+func TestOpenPrefixAndThreadedContinuation(t *testing.T) {
+	g, lowered := stateFixture(0x8000, [][]ir.Op{{ir.IndirectGoto{Seg: ir.SegRef{Kind: ir.AbsoluteIndirectX}}}})
+	i := lowered[g.Entry][0].decoded.Instruction
+	i.Opcode, i.Mnemonic, i.DispatchOpen = 0x7c, "JMP", true
+	i.DispatchEntries = []uint32{0x9100, 0, 0x9100}
+	site := ir.HandlerKey{Address: i.Address}
+	flow := lowerFlow(g.Order, g, lowered, nil)
+	if exit := flow.Blocks[0].Exit; !exit.Opaque || exit.Indexed == nil || *exit.Indexed != site {
+		t.Fatal("open prefix must remain opaque but eligible for a conditional link")
+	}
+	i.DispatchOpen = false
+	if lowerFlow(g.Order, g, lowered, nil).Blocks[0].Exit.Indexed != nil {
+		t.Fatal("closed dispatch must retain its own lowering")
+	}
+	i.DispatchOpen = true
+	local := map[decoder.DecodeKey]struct{}{{PC: 0x9100}: {}}
+	plan := &ir.ThreadedPlan{Guards: map[ir.HandlerKey][]ir.HandlerKey{
+		site: {{Address: 0x9100}, {Address: 0x9200}},
+	}}
+	ctx := codegen.NewContext()
+	ctx.OutlineTailTransfers, ctx.NativeHotPaths = true, true
+	out := strings.Join(emitDispatchWithPlan(ctx, i, local, plan), "\n")
+	if strings.Count(out, "cpu_read16_bank_wrap(") != 1 || strings.Count(out, "sr_try_threaded_jump(") != 1 ||
+		strings.Count(out, "goto L_9100_M0X0") != 1 || len(ctx.Demands) != 4 {
+		t.Fatalf("duplicated a read or local edge or changed root demands:\n%s", out)
+	}
+	for _, step := range []string{"cpu_accept_indirect_return", "goto L_9100_M0X0",
+		"_trap_target == 0x009200u && sr_try_threaded_jump", "goto L_9200_M0X0",
+		"cpu_dispatch_has_entry", "cpu_trace_trapped_dispatch"} {
+		_, rest, ok := strings.Cut(out, step)
+		if !ok {
+			t.Fatalf("missing or out-of-order %q in:\n%s", step, out)
+		}
+		out = rest
 	}
 }

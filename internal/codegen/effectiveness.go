@@ -44,6 +44,35 @@ type OptimizationReport struct {
 	Sites     map[string][]uint32 `json:"sites"`
 	Decisions []Decision          `json:"decisions"`
 	Helpers   map[string]string   `json:"guarded_helpers"`
+
+	SharedHelperDependencies map[string][]string `json:"shared_helper_dependencies,omitempty"`
+}
+
+// Reverse only the direct requirements of surviving compact definitions.
+// This is a static locality hint, not a call graph or evidence of execution.
+func (c *CompactCatalog) sharedHelperDependencies() map[string][]string {
+	emitted := c.Effectiveness.emitted
+	refs := make(map[string][]string)
+	for name, helper := range c.helpers {
+		if !emitted[name] {
+			continue
+		}
+		for _, dep := range helper.requires {
+			if _, defined := c.helpers[dep]; defined && emitted[dep] && dep != name {
+				refs[dep] = append(refs[dep], name)
+			}
+		}
+	}
+	for dep, names := range refs {
+		slices.Sort(names)
+		names = slices.Compact(names)
+		if len(names) < 2 {
+			delete(refs, dep)
+		} else {
+			refs[dep] = names
+		}
+	}
+	return refs
 }
 
 func (e *Effectiveness) Record(d Decision) {
@@ -58,13 +87,10 @@ func (e *Effectiveness) Record(d Decision) {
 	e.decisions[d] = struct{}{}
 }
 
-func (c *CompactCatalog) OptimizationReport(source, flags string) OptimizationReport {
+func (c *CompactCatalog) OptimizationReport(source string, enabled []string) OptimizationReport {
 	r := OptimizationReport{Version: 1, Source: source, Sites: map[string][]uint32{}, Helpers: map[string]string{}}
-	if flags != "" {
-		r.Enabled = strings.Split(flags, ",")
-		slices.Sort(r.Enabled)
-		r.Enabled = slices.Compact(r.Enabled)
-	}
+	r.SharedHelperDependencies = c.sharedHelperDependencies()
+	r.Enabled = enabled
 	// Only expose surviving out-of-line regions with a known nonzero
 	// completion convention. Do not attribute a shared helper to one guest PC.
 	for _, plans := range c.RegionState {

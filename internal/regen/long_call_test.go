@@ -103,6 +103,11 @@ foreach(mode normal compact)
     add_test(NAME ${mode} COMMAND ${mode} WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
 endforeach()
 `))
+	runGeneratedTests(t, cmake, dir)
+}
+
+func runGeneratedTests(t *testing.T, cmake, dir string) {
+	t.Helper()
 	rt, err := filepath.Abs("../../runtime")
 	if err != nil {
 		t.Fatal(err)

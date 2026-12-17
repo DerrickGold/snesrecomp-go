@@ -160,6 +160,9 @@ type Options struct {
 	CalleeExitMX    map[Variant]MX
 	CalleeExitModes map[Variant][]MX
 	SiblingEntryPCs map[uint16]struct{}
+	// SharedEntryPCs includes the current start in an immutable bank-wide
+	// inventory. A jump to the start at a new width remains an internal edge.
+	SharedEntryPCs bool
 	// InternalResumePCs are address-taken continuation blocks that remain
 	// registered as external entries, but must be decoded into an active
 	// caller region when reached by an internal control-flow edge. This

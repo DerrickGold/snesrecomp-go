@@ -48,6 +48,8 @@ func (c *CompactCatalog) PassCounts() map[string]int {
 	count("interrupt-dma", "IRQ_DMA")
 	count("interrupt-registers", "IRQ_REGISTERS")
 	count("shared-proofs", "SHARED_WRITE_GUARD", "SHARED_SOURCE_BOUNDS")
+	count("ipl-streams", "IPL_STREAMS")
+	count("word-streams", "WORD_STREAMS")
 	count("beam-polls", "BEAM_POLLS")
 	count("ppu-writes", "PPU_WRITES")
 	count("gathers", "GATHERS")

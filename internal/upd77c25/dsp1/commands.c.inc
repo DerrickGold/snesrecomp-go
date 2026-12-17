@@ -1,16 +1,15 @@
-/* The host has just completed a port access. A half word keeps RQM set
- * and does not perform another calculation. */
-static void Run(SrDsp1Chip *s) {
-    if (s->sr & SR_UPD77C25_SR_RQM) return;
+/* Keep the general command switch's register saves and operand loads out
+ * of the port front end, including after link-time optimization. */
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
+static void RunOtherCommands(SrDsp1Chip *s) {
     uint16_t *r = s->ram;
     uint16_t x = s->dr, a = s->acc_a, b = s->acc_b;
     unsigned p = s->dp;
     unsigned clocks;
     uint16_t hi = (uint16_t)(s->product >> 16);
     switch (s->pc) {
-    case 0: sr_dsp1_ready(s, 1); return;
-    case 4: sr_dsp1_begin_command(s); return;
-
     /* Multiply and reciprocal. */
     case 0x1ab:
         sr_dsp1_product(s, x, s->l);
@@ -92,23 +91,6 @@ static void Run(SrDsp1Chip *s) {
         s->acc_a = 0;
         sr_dsp1_latch(s, 0x1fc, b, 5);
         return;
-
-    /* Projection. Store X and Y as split signed coordinates. */
-    case 0x3a4: case 0x3a8:
-        sr_dsp1_product(s, x, s->l);
-        r[p] = x;
-        r[p ^ 0x80] = (uint16_t)(a | (s->product >> 16));
-        s->dp ^= s->pc == 0x3a4 ? 0x10 : 0x30;
-        s->flag_a = SR_UPD77C25_FLAG_Z;
-        s->acc_a = 0;
-        sr_dsp1_latch(s, s->pc + 4, x, 4);
-        return;
-    case 0x3ac: NativePhase3ac(s); return;
-    case 0x414:
-        s->dp = (uint8_t)sr_dsp1_index(p, -1);
-        sr_dsp1_latch(s, 0x416, r[p], 2);
-        return;
-    case 0x416: sr_dsp1_latch(s, 0, r[p], 3); return;
 
     /* Set up one of the attitude matrices and transform in either direction. */
     case 0x44b:
@@ -370,5 +352,44 @@ static void Run(SrDsp1Chip *s) {
         return;
     case 0x4ef: sr_dsp1_latch(s, 0, 0x100, 3); return;
     default: s->stalled = 1; return;
+    }
+}
+
+/* A partial host transfer leaves RQM set. Test it before decoding the PC
+ * or fetching any command operands. Direct $06 submission and ordinary
+ * port accesses reach the same projection and the same output waits. */
+#ifdef SNESRECOMP_HOT_DSP1_COMMAND
+SNESRECOMP_HOT_DSP1_COMMAND(Run)
+#endif
+static void Run(SrDsp1Chip *s) {
+    if (s->sr & SR_UPD77C25_SR_RQM) return;
+    if (s->pc == 0x3ac) {
+        NativePhase3ac(s);
+        return;
+    }
+    switch (s->pc) {
+    case 0: sr_dsp1_ready(s, 1); return;
+    case 4: sr_dsp1_begin_command(s); return;
+    case 0x3a4: case 0x3a8: {
+        /* Store X and Y as split signed coordinates. */
+        const uint16_t x = s->dr;
+        const unsigned p = s->dp;
+        sr_dsp1_product(s, x, s->l);
+        s->ram[p] = x;
+        s->ram[p ^ 0x80] = (uint16_t)(s->acc_a | (s->product >> 16));
+        s->dp ^= s->pc == 0x3a4 ? 0x10 : 0x30;
+        s->flag_a = SR_UPD77C25_FLAG_Z;
+        s->acc_a = 0;
+        sr_dsp1_latch(s, s->pc + 4, x, 4);
+        return;
+    }
+    case 0x414: {
+        const unsigned p = s->dp;
+        s->dp = (uint8_t)sr_dsp1_index(p, -1);
+        sr_dsp1_latch(s, 0x416, s->ram[p], 2);
+        return;
+    }
+    case 0x416: sr_dsp1_latch(s, 0, s->ram[s->dp], 3); return;
+    default: RunOtherCommands(s); return;
     }
 }

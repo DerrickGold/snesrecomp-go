@@ -19,6 +19,29 @@ func TestCommandHLERequiresVerifiedFirmware(t *testing.T) {
 	}
 }
 
+func TestCommandHLEPortFrontEnd(t *testing.T) {
+	var src strings.Builder
+	emitCommands(&src)
+	other, front, ok := strings.Cut(src.String(), "static void Run(SrDsp1Chip *s)")
+	if !ok || !strings.Contains(front, "default: RunOtherCommands(s);") {
+		t.Fatal("missing command dispatcher")
+	}
+	for _, name := range []string{"NativePhase3ac", "sr_dsp1_clip", "sr_dsp1_wide"} {
+		if !strings.Contains(other, "SNESRECOMP_HOT_DSP1_PROJECTION("+name+")") {
+			t.Errorf("missing projection placement hook for %s", name)
+		}
+	}
+	_, front, ok = strings.Cut(front, "if (s->sr & SR_UPD77C25_SR_RQM) return;")
+	if !ok || !strings.Contains(front, "if (s->pc == 0x3ac)") || !strings.Contains(front, "switch (s->pc)") {
+		t.Fatal("partial port access must return before dispatch")
+	}
+	for _, pc := range []string{"0", "4", "0x3a4", "0x3a8", "0x414", "0x416"} {
+		if !strings.Contains(front, "case "+pc+":") {
+			t.Errorf("port transition %s reaches the general command switch", pc)
+		}
+	}
+}
+
 // The opt-in image supplies the same coefficients to both paths. No firmware,
 // generated source or command output fixtures are part of the repository.
 func TestCommandHLEAgainstFirmware(t *testing.T) {

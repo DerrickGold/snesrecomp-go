@@ -25,6 +25,7 @@ import (
 	"github.com/DerrickGold/snesrecomp-go/internal/ir/regions"
 	"github.com/DerrickGold/snesrecomp-go/internal/optimization"
 	"github.com/DerrickGold/snesrecomp-go/internal/rom"
+	"github.com/DerrickGold/snesrecomp-go/internal/script"
 	"github.com/DerrickGold/snesrecomp-go/internal/tooling"
 )
 
@@ -44,6 +45,7 @@ type Options struct {
 	MaxUnitBytes               int
 	OnlyBanks                  map[byte]struct{}
 	AllowStubs                 bool
+	NoHLEHooks                 bool
 	ProvenDispatchFacts        []analysis.DispatchFact
 	ProvenEntryFacts           []analysis.EntryFact
 	ProvenEntryTemplates       []analysis.EntryTemplatePlacement
@@ -95,6 +97,8 @@ type Options struct {
 	// call-through helper and handler addresses in threaded-interpreter scripts.
 	ExperimentalThreadedTargets bool
 	ExperimentalThreadedLinks   bool
+	ExperimentalScriptCalls     string
+	scriptCalls                 *scriptCallSpec
 	ExperimentalParkedWaits     bool
 	ExperimentalInternalTails   bool
 	compactShipping             bool
@@ -160,6 +164,8 @@ type bankState struct {
 }
 
 type repository struct {
+	scriptRoutes                       *script.RouteTable
+	sharedUnits                        map[string][]string
 	reportOptimizations                bool
 	interruptPrograms                  map[uint32]bool
 	interruptChildren                  map[uint32]bool
@@ -170,6 +176,11 @@ type repository struct {
 	experimentalStoredTargets          bool
 	experimentalThreadedTargets        bool
 	collectThreaded                    bool
+	indexedReturns                     map[uint32][]*ir.ThreadedReturn
+	scriptCallSites                    map[uint32]bool
+	scriptPublicEntries                map[uint32]bool
+	autoScriptCalls                    bool
+	threadedPrefixes                   map[ir.HandlerKey]bool
 	threadedPlans                      map[ir.HandlerKey]*ir.ThreadedPlan
 	parkClosedWaits                    bool
 	allowDecodeBudgetStubs             bool
@@ -235,6 +246,8 @@ type repository struct {
 	inventoryRegions                   bool
 	inventoryLoops                     bool
 	lookupPlans                        map[ir.HandlerKey]*regions.LookupPlan
+	iplStreams                         map[ir.HandlerKey]map[decoder.DecodeKey]regions.IPLStream
+	wordStreams                        map[ir.HandlerKey]map[decoder.DecodeKey]regions.WordStream
 	regionState                        map[ir.HandlerKey][]*regions.StatePlan
 	shareIRRoutines                    bool
 	shareResolvedDispatch              bool
@@ -278,6 +291,17 @@ const (
 )
 
 func Run(options Options) (Report, error) {
+	if options.NoHLEHooks {
+		if options.OnlyBanks != nil || options.ROMReadHintsOnly {
+			return Report{}, fmt.Errorf("--no-hle-hooks requires full regeneration")
+		}
+		if options.ExperimentalScriptCalls != "" && options.ExperimentalScriptCalls != "auto" {
+			return Report{}, fmt.Errorf("--no-hle-hooks cannot use an explicit script contract; use --experimental-script-calls auto or omit it")
+		}
+		if len(options.ProvenDispatchFacts)+len(options.ProvenEntryFacts)+len(options.ProvenEntryTemplates) != 0 {
+			return Report{}, fmt.Errorf("--no-hle-hooks cannot reuse analysis facts from a different hook configuration")
+		}
+	}
 	options.CompactCode = options.CompactCode || options.Optimization.Compact()
 	if len(options.RegionRoots) > 0 && options.RegionReport == "" {
 		return Report{}, fmt.Errorf("--region-root requires --region-report")
@@ -428,8 +452,8 @@ func Run(options Options) (Report, error) {
 			options.ExperimentalWholeRuns = p.NativeUnits
 		}
 	}
-	if options.OptimizationReport != "" && (!options.CompactCode || !options.compactShipping || options.OnlyBanks != nil) {
-		return Report{}, fmt.Errorf("--optimization-report requires compact shipping and full regeneration")
+	if options.OptimizationReport != "" && (!options.CompactCode || options.OnlyBanks != nil) {
+		return Report{}, fmt.Errorf("--optimization-report requires compact code and full regeneration")
 	}
 	semantic, semanticErr := codegen.ParseSemanticOptions(options.ExperimentalSemanticIR)
 	if semanticErr != nil {
@@ -473,6 +497,15 @@ func Run(options Options) (Report, error) {
 	}
 	if semantic.Calls && !options.ExperimentalDirectRoutes {
 		return Report{}, fmt.Errorf("--experimental-semantic-ir=calls requires --experimental-direct-routes")
+	}
+	if options.ExperimentalScriptCalls != "" {
+		if !options.CompactCode || !options.compactShipping || options.OnlyBanks != nil || options.ROMReadHintsOnly {
+			return Report{}, fmt.Errorf("--experimental-script-calls requires compact shipping and full regeneration")
+		}
+		options.scriptCalls, err = loadScriptCalls(options.ExperimentalScriptCalls)
+		if err != nil {
+			return Report{}, fmt.Errorf("--experimental-script-calls: %w", err)
+		}
 	}
 	if options.ExperimentalThreadedLinks && (!options.ExperimentalThreadedTargets || !options.compactShipping || !options.CompactCode || options.OnlyBanks != nil) {
 		return Report{}, fmt.Errorf("--experimental-threaded-continuations requires --experimental-threaded-targets, full regeneration and compact shipping")
@@ -519,6 +552,39 @@ func Run(options Options) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
+	var hooks hookInventory
+	if options.OptimizationReport != "" {
+		hooks = collectGameHooks(repo.banks, options.NoHLEHooks)
+	}
+	// Keep every authored function and width. Remove only optional guards
+	// from the validated, per-run config before snapshotting barriers or
+	// decoding, so every analysis and backend sees the same guest graph.
+	suppressed := 0
+	for _, bank := range repo.banks {
+		cfg := bank.Config
+		if options.NoHLEHooks {
+			var mandatory string
+			switch {
+			case len(cfg.HLEFunctions) != 0:
+				mandatory = "hle_func"
+			case len(cfg.HLESPCUpload) != 0:
+				mandatory = "hle_spc_upload"
+			case len(cfg.HLEDispatch) != 0:
+				mandatory = "hle_dispatch"
+			case cfg.CopDispatch != "":
+				mandatory = "cop_dispatch"
+			}
+			if mandatory != "" {
+				return Report{}, fmt.Errorf("--no-hle-hooks: %s contains %s without a decoded fallback", bank.Path, mandatory)
+			}
+			suppressed += len(cfg.HLEFunctionsIf)
+			clear(cfg.HLEFunctionsIf)
+		}
+		repo.nativeReturnBarriers = append(repo.nativeReturnBarriers, nativeReturnConfigBarriers(bank.ID, cfg)...)
+	}
+	if options.NoHLEHooks {
+		logf("--no-hle-hooks: suppressed %d conditional game hook(s) before discovery", suppressed)
+	}
 	if len(options.ProvenDispatchFacts) > 0 {
 		reportCount, applyErr := repo.applyProvenDispatchFacts(options.ProvenDispatchFacts, options.AllowMatchingAuthoredFacts)
 		if applyErr != nil {
@@ -549,6 +615,13 @@ func Run(options Options) (Report, error) {
 	repo.shareIRRoutines = options.ShareIRRoutines
 	repo.shareResolvedDispatch = options.ShareResolvedDispatch
 	repo.compactShipping = options.compactShipping
+	if spec := options.scriptCalls; spec != nil {
+		repo.autoScriptCalls = spec.auto
+		repo.scriptCallSites = make(map[uint32]bool, len(spec.cfg.Sites))
+		for _, site := range spec.cfg.Sites {
+			repo.scriptCallSites[decoder.Address24(spec.bank, site)] = true
+		}
+	}
 	repo.outlineTailTransfers = options.OutlineTailTransfers
 	repo.nativeHotPaths = options.ExperimentalNativeHotPaths
 	repo.nativeRegions = options.ExperimentalNativeRegions
@@ -713,6 +786,12 @@ func Run(options Options) (Report, error) {
 	}
 	if semantic.AlgorithmIR {
 		loops.Algorithms = loops.Lift()
+		if semantic.IPLStreams {
+			repo.iplStreams = selectIPLStreams(loops)
+		}
+		if semantic.WordStreams {
+			repo.wordStreams = selectWordStreams(loops)
+		}
 	}
 	if semantic.RegionLookups {
 		repo.lookupPlans = loops.LookupPlans()
@@ -751,7 +830,7 @@ func Run(options Options) (Report, error) {
 		if repo.collectThreaded {
 			links := repo.planThreaded(results, options.Jobs)
 			repo.collectThreaded = false
-			logf("threaded continuations: %d ROM links, %d selected handlers", links, len(repo.threadedPlans))
+			logf("threaded continuations: %d ROM links, %d selected handlers, %d indexed return sites", links, len(repo.threadedPlans), len(repo.indexedReturns))
 		}
 		repo.compactMacroSelection = repo.compactCatalog.RepeatedMacros()
 		if repo.semantic.Summaries {
@@ -793,9 +872,8 @@ func Run(options Options) (Report, error) {
 		if repo.semantic.Library || repo.semantic.Boundaries {
 			var rounds int
 			repo.semanticLibrary, rounds = repo.compactCatalog.ResolvePatterns(func(trial *codegen.CompactCatalog) {
-				repo.parallelEntries(options.Jobs, options.OnlyBanks, func(bank *bankState, entry config.Entry) {
-					i := findEntryIndex(bank.Config.Entries, entry)
-					if r := results[bank.ID][i]; r != nil {
+				repo.parallelEntries(options.Jobs, options.OnlyBanks, func(task entryTask) {
+					if r := results[task.bank.ID][task.index]; r != nil {
 						r.RecountPatterns(trial)
 					}
 				})
@@ -835,7 +913,24 @@ func Run(options Options) (Report, error) {
 				repo.interruptChildren[owner] = true
 			}
 		}
-		if len(repo.lookupPlans) > 0 || len(repo.regionState) > 0 || repo.semantic.NeedsInterruptFlow() || len(repo.threadedPlans) > 0 || len(repo.compactMacroSelection) > 0 || repo.semantic.Summaries || repo.semantic.Library || repo.semantic.Boundaries || repo.semantic.Chains {
+		// Width pruning has converged. Select the exact sites once on the
+		// surviving graphs, then share the normal final compact pass.
+		// This selection cannot change decoding or add public roots.
+		if repo.autoScriptCalls {
+			plan, err := repo.discoverScripts(results)
+			if err != nil {
+				return report, err
+			}
+			options.scriptCalls.plan = plan
+			repo.scriptCallSites = plan.sites
+			repo.scriptPublicEntries = plan.public
+			logf("automatic scripts: selected %d indexed call sites", len(plan.sites))
+		}
+		if (repo.autoScriptCalls && len(repo.scriptCallSites) != 0) ||
+			len(repo.indexedReturns) > 0 || len(repo.threadedPrefixes) > 0 || len(repo.lookupPlans) > 0 || len(repo.iplStreams) > 0 || len(repo.wordStreams) > 0 ||
+			len(repo.regionState) > 0 || repo.semantic.NeedsInterruptFlow() || len(repo.threadedPlans) > 0 ||
+			len(repo.compactMacroSelection) > 0 || repo.semantic.Summaries || repo.semantic.Library ||
+			repo.semantic.Boundaries || repo.semantic.Chains {
 			logf("compact code: selected %d macros with recurring guest sites", len(repo.compactMacroSelection))
 			// This uses the final variant registry. A macro replaces only
 			// straight-line effects, so it cannot change dispatch demands.
@@ -944,10 +1039,17 @@ func Run(options Options) (Report, error) {
 		}
 	}
 	if options.OptimizationReport != "" {
-		coverage := repo.compactCatalog.OptimizationReport(report.SemanticSourceSHA256, options.ExperimentalSemanticIR)
+		// Expand the same dependency closure as ParseSemanticOptions. Legacy
+		// requests still carry the user's short list here, unlike -f overrides.
+		enabled, err := optimization.SemanticPasses(options.ExperimentalSemanticIR)
+		if err != nil {
+			return report, err
+		}
+		coverage := repo.compactCatalog.OptimizationReport(report.SemanticSourceSHA256, enabled)
 		coverage.Generated = report.GeneratedSHA256
 		coverage.IROps = report.IROps
-		data, e := json.Marshal(coverage)
+		hooks.addContexts(repo.banks, results)
+		data, e := json.Marshal(regenerationCoverage{OptimizationReport: coverage, GameHooks: hooks, ScriptRoutes: repo.scriptRoutes, SharedUnits: repo.sharedUnits})
 		if e != nil {
 			return report, e
 		}
@@ -1039,7 +1141,6 @@ func loadRepository(romPath, configDir string) (*repository, error) {
 		}
 		bank := byte(value)
 		state := &bankState{ID: bank, Path: path, Config: cfg}
-		repo.nativeReturnBarriers = append(repo.nativeReturnBarriers, nativeReturnConfigBarriers(bank, cfg)...)
 		repo.banks = append(repo.banks, state)
 		repo.byBank[bank] = state
 		for _, entry := range cfg.Entries {
@@ -1156,8 +1257,9 @@ func cloneNames(source map[uint32]string) map[uint32]string {
 func (repo *repository) discoverDispatchHelpers(jobs int, logf func(string, ...any)) {
 	targets := make(map[uint32]struct{})
 	var lock sync.Mutex
-	repo.parallelEntries(jobs, nil, func(bank *bankState, entry config.Entry) {
-		options := repo.decodeOptions(bank, entry)
+	repo.parallelEntries(jobs, nil, func(task entryTask) {
+		bank, entry := task.bank, task.bank.Config.Entries[task.index]
+		options := repo.entryDecodeOptions(*task.base, entryVariant(bank.ID, entry))
 		options.DispatchHelpers = nil
 		graph, err := decoder.DecodeFunction(repo.image, bank.ID, entry.Start, entry.EntryMX.M, entry.EntryMX.X, options)
 		if err != nil {
@@ -1250,8 +1352,9 @@ func (repo *repository) discoverVariants(jobs int) (int, error) {
 		var graphs []*decoder.Graph
 		var fieldGraphs []*decoder.Graph
 		var decodeIssues int
-		repo.parallelEntries(jobs, nil, func(bank *bankState, entry config.Entry) {
-			options := repo.decodeOptions(bank, entry)
+		repo.parallelEntries(jobs, nil, func(task entryTask) {
+			bank, entry := task.bank, task.bank.Config.Entries[task.index]
+			options := repo.entryDecodeOptions(*task.base, entryVariant(bank.ID, entry))
 			// Discover the same external continuations that emission will use.
 			// Exit-M/X inference separately retains its full native graph.
 			options.End = entry.End
@@ -1264,11 +1367,7 @@ func (repo *repository) discoverVariants(jobs int) (int, error) {
 				}
 				return
 			}
-			starts := make(map[uint16]struct{})
-			for _, sibling := range bank.Config.Entries {
-				starts[sibling.Start] = struct{}{}
-			}
-			local := discoverGraphDemandEvidence(graph, starts, repo.exactDirectCallMX, repo.forceVariants)
+			local := discoverGraphDemandEvidence(graph, task.allStarts, repo.exactDirectCallMX, repo.forceVariants)
 			if filter := os.Getenv("SNESRECOMP_TRACE_DEMAND"); filter != "" {
 				if address, err := strconv.ParseUint(filter, 16, 24); err == nil {
 					for variant, evidence := range local {
@@ -1679,12 +1778,13 @@ func (repo *repository) inferExitMX(jobs int) (bool, int) {
 	for iteration := 0; iteration < exitMXInferenceIterationLimit; iteration++ {
 		next := cloneExitMap(manual)
 		var lock sync.Mutex
-		repo.parallelEntries(jobs, nil, func(bank *bankState, entry config.Entry) {
+		repo.parallelEntries(jobs, nil, func(task entryTask) {
+			bank, entry := task.bank, task.bank.Config.Entries[task.index]
 			key := decoder.Variant{Address: decoder.Address24(bank.ID, entry.Start), M: entry.EntryMX.M & 1, X: entry.EntryMX.X & 1}
 			if _, fixed := manual[key]; fixed {
 				return
 			}
-			options := repo.decodeOptions(bank, entry)
+			options := repo.entryDecodeOptions(*task.base, entryVariant(bank.ID, entry))
 			options.CalleeExitMX = current
 			graph, err := decoder.DecodeFunction(repo.image, bank.ID, entry.Start, entry.EntryMX.M, entry.EntryMX.X, options)
 			if err != nil {
@@ -1765,7 +1865,17 @@ func exitMapsEqual(a, b map[decoder.Variant]decoder.MX) bool {
 	return true
 }
 
+// A standalone decode can start at an internal label rather than its owner.
+// These callers still receive a private map excluding the explicit owner.
 func (repo *repository) decodeOptions(bank *bankState, current config.Entry) decoder.Options {
+	options := repo.bankDecodeOptions(bank)
+	delete(options.SiblingEntryPCs, current.Start)
+	return repo.entryDecodeOptions(options, entryVariant(bank.ID, current))
+}
+
+// Bank-wide maps are immutable for the lifetime of one parallel pass. Rebuild
+// them after discovery, root activation, width inference or pruning.
+func (repo *repository) bankDecodeOptions(bank *bankState) decoder.Options {
 	options := emitter.DecodeOptionsFromConfig(bank.ID, bank.Config)
 	options.NativeReturnTables = true
 	options.NativeReturnBarriers = repo.nativeReturnBarriers
@@ -1778,14 +1888,10 @@ func (repo *repository) decodeOptions(bank *bankState, current config.Entry) dec
 	options.DispatchHelpers = repo.dispatchHelpers
 	options.DataRegions = repo.allDataRegions
 	options.CalleeExitMX = repo.exitMX
-	options.SiblingEntryPCs = make(map[uint16]struct{})
+	options.SiblingEntryPCs = make(map[uint16]struct{}, len(bank.Config.Entries))
 	options.InternalResumePCs = make(map[uint16]struct{})
-	options.InternalResumeEdges = make(map[decoder.ResumeEdge]struct{})
 	for _, sibling := range bank.Config.Entries {
-		// Union active variants directly. Looking up whether *some* variant
-		// at this address is active rescans the bank for every sibling and
-		// makes option construction quadratic for each decoded function.
-		if sibling.Start != current.Start && !repo.entryRootDormant(bank.ID, sibling) {
+		if !repo.entryRootDormant(bank.ID, sibling) {
 			options.SiblingEntryPCs[sibling.Start] = struct{}{}
 		}
 	}
@@ -1794,7 +1900,12 @@ func (repo *repository) decodeOptions(bank *bankState, current config.Entry) dec
 			options.InternalResumePCs[uint16(address)] = struct{}{}
 		}
 	}
-	owner := entryVariant(bank.ID, current)
+	return options
+}
+
+func (repo *repository) entryDecodeOptions(options decoder.Options, owner decoder.Variant) decoder.Options {
+	// Only this owner may resume through its exact proven edges.
+	options.InternalResumeEdges = make(map[decoder.ResumeEdge]struct{})
 	for edge := range repo.provenResumeEdges[owner] {
 		options.InternalResumeEdges[edge] = struct{}{}
 	}
@@ -1805,12 +1916,13 @@ func (repo *repository) decodeOptions(bank *bankState, current config.Entry) dec
 }
 
 type entryTask struct {
-	bank  *bankState
-	index int
-	entry config.Entry
+	bank      *bankState
+	index     int
+	base      *decoder.Options
+	allStarts map[uint16]struct{} // demand discovery includes dormant entries
 }
 
-func (repo *repository) parallelEntries(jobs int, only map[byte]struct{}, fn func(*bankState, config.Entry)) {
+func (repo *repository) parallelEntries(jobs int, only map[byte]struct{}, fn func(entryTask)) {
 	if jobs < 1 {
 		jobs = 1
 	}
@@ -1821,7 +1933,7 @@ func (repo *repository) parallelEntries(jobs int, only map[byte]struct{}, fn fun
 		go func() {
 			defer wait.Done()
 			for task := range tasks {
-				fn(task.bank, task.entry)
+				fn(task)
 			}
 		}()
 	}
@@ -1831,11 +1943,20 @@ func (repo *repository) parallelEntries(jobs int, only map[byte]struct{}, fn fun
 				continue
 			}
 		}
+		base := repo.bankDecodeOptions(bank)
+		base.SharedEntryPCs = true
+		allStarts := base.SiblingEntryPCs
+		if len(repo.dormantEntryRoots) != 0 {
+			allStarts = make(map[uint16]struct{}, len(bank.Config.Entries))
+			for _, entry := range bank.Config.Entries {
+				allStarts[entry.Start] = struct{}{}
+			}
+		}
 		for index, entry := range bank.Config.Entries {
 			if repo.entryRootDormant(bank.ID, entry) {
 				continue
 			}
-			tasks <- entryTask{bank, index, entry}
+			tasks <- entryTask{bank, index, &base, allStarts}
 		}
 	}
 	close(tasks)
@@ -1852,6 +1973,11 @@ func (repo *repository) emitFunctions(jobs int, only map[byte]struct{}) (map[byt
 		repo.compactCatalog.Placement = repo.packedPlacement
 		repo.compactCatalog.PackedLineBytes = repo.packedLineBytes
 		repo.compactCatalog.Semantic = repo.semantic
+		repo.compactCatalog.IndexedReturns = repo.indexedReturns
+		repo.compactCatalog.ScriptCallSites = repo.scriptCallSites
+		repo.compactCatalog.ScriptPublicEntries = repo.scriptPublicEntries
+		repo.compactCatalog.AutoScriptCalls = repo.autoScriptCalls
+		repo.compactCatalog.ThreadedCalls = len(repo.threadedPlans) != 0 || len(repo.indexedReturns) != 0
 		if repo.reportOptimizations {
 			repo.compactCatalog.Effectiveness = &codegen.Effectiveness{}
 		}
@@ -1941,8 +2067,9 @@ func (repo *repository) emitFunctions(jobs int, only map[byte]struct{}) (map[byt
 	contexts := make([]*codegen.Context, 0)
 	var lock sync.Mutex
 	var firstErr error
-	repo.parallelEntries(jobs, only, func(bank *bankState, entry config.Entry) {
-		index := findEntryIndex(bank.Config.Entries, entry)
+	repo.parallelEntries(jobs, only, func(task entryTask) {
+		bank, index := task.bank, task.index
+		entry := bank.Config.Entries[index]
 		variant := entryVariant(bank.ID, entry)
 		regionCalls := continuationCalls[variant]
 		if regionWrappers[variant] != nil {
@@ -1950,7 +2077,7 @@ func (repo *repository) emitFunctions(jobs int, only map[byte]struct{}) (map[byt
 			// containing owner/helper carries any exact internal call sites.
 			regionCalls = nil
 		}
-		emitOptions := repo.functionOptions(bank, entry)
+		emitOptions := repo.functionOptions(bank, entry, repo.entryDecodeOptions(*task.base, variant))
 		emitOptions.RegionBody, emitOptions.RegionWrapper = regionBodies[variant], regionWrappers[variant]
 		emitOptions.RegionCalls = regionCalls
 		context := emitOptions.Codegen
@@ -1988,7 +2115,7 @@ func (repo *repository) emitFunctions(jobs int, only map[byte]struct{}) (map[byt
 	return results, contexts, firstErr
 }
 
-func (repo *repository) functionOptions(bank *bankState, entry config.Entry) emitter.FunctionOptions {
+func (repo *repository) functionOptions(bank *bankState, entry config.Entry, decode decoder.Options) emitter.FunctionOptions {
 	context := codegen.NewContext()
 	context.ROMSize, context.Names = len(repo.image), repo.names
 	context.ROMMapper = repo.image.Mapper()
@@ -2014,9 +2141,12 @@ func (repo *repository) functionOptions(bank *bankState, entry config.Entry) emi
 		exit = &copy
 	}
 	return emitter.FunctionOptions{
+		IPLStreams:      repo.iplStreams[ir.HandlerKey(entryVariant(bank.ID, entry))],
+		WordStreams:     repo.wordStreams[ir.HandlerKey(entryVariant(bank.ID, entry))],
+		ThreadedPrefix:  repo.threadedPrefixes[ir.HandlerKey(entryVariant(bank.ID, entry))],
 		CollectThreaded: repo.collectThreaded, Threaded: repo.threadedPlans[ir.HandlerKey(entryVariant(bank.ID, entry))],
 		Name: entry.Name, End: entry.End, EntrySOffset: entry.EntrySOffset,
-		Decode: repo.decodeOptions(bank, entry), Codegen: context,
+		Decode: decode, Codegen: context,
 		RdnmiReadSites:          repo.rdnmiReadSites,
 		StripEntryNames:         repo.compactShipping,
 		DirectWRAM:              repo.directWRAM,
@@ -2579,14 +2709,6 @@ func uint16SliceContains(values []uint16, wanted uint16) bool {
 	return false
 }
 
-func findEntryIndex(entries []config.Entry, target config.Entry) int {
-	for index, entry := range entries {
-		if entry.Start == target.Start && entry.EntryMX == target.EntryMX {
-			return index
-		}
-	}
-	return -1
-}
 func containsBank(set map[byte]struct{}, bank byte) bool { _, found := set[bank]; return found }
 func uint16Set(values []uint16) map[uint16]struct{} {
 	result := make(map[uint16]struct{}, len(values))

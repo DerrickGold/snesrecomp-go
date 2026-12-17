@@ -2,6 +2,7 @@ package emitter
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/DerrickGold/snesrecomp-go/internal/cfg"
 	"github.com/DerrickGold/snesrecomp-go/internal/cpu65816"
@@ -85,4 +86,48 @@ func apuUploadPoll(block *cfg.Block, taken decoder.DecodeKey) string {
 		return ""
 	}
 	return fmt.Sprintf("cpu_offer_apu_upload(cpu, 0x%06xu, 0x%04xu); ", taken.PC&0xffffff, read.Operand)
+}
+
+// Called only for a taken byte CMP/BNE self-edge accepted by apuUploadPoll.
+// Recheck the final poll against the owner's proof. The runtime offers an
+// installed packet hook itself, so never emit both offers on the same edge.
+func iplStreamPoll(block *cfg.Block, code []instructionIR, opt FunctionOptions) string {
+	p, ok := opt.IPLStreams[block.Entry]
+	if !ok || block.Entry.X != 0 || !streamSite(block, code, opt, p.PollPC, p.Address) {
+		return ""
+	}
+	if p.Limit != 0 {
+		return fmt.Sprintf("cpu_offer_ipl_stream_limit(cpu, 0x%06xu, 0x%04xu, 0x%02xu, 0x%04xu, 0x%04xu); ",
+			p.PollPC, p.Address, p.PointerDP, p.ReturnWord, p.Limit)
+	}
+	return fmt.Sprintf("cpu_offer_ipl_stream(cpu, 0x%06xu, 0x%04xu, 0x%02xu, 0x%04xu); ",
+		p.PollPC, p.Address, p.PointerDP, p.ReturnWord)
+}
+
+func streamSite(block *cfg.Block, code []instructionIR, opt FunctionOptions, pc uint32, address uint16) bool {
+	if pc != block.Entry.PC || address != 0x2140 ||
+		opt.RegionWrapper != nil || opt.TailCallPC != nil || opt.EntrySOffset != 0 ||
+		opt.HLEFunction != "" || opt.HLEFunctionIf.Function != "" ||
+		len(code) != 2 || spanBoundary(code, opt) {
+		return false
+	}
+	read := block.Instructions[0].Instruction
+	return read.Address == pc && read.Operand == uint32(address)
+}
+
+// Only replace the ordinary CPX service at the taken retry. The runtime
+// delegates exactly once on decline and the scalar success edge stays live.
+func wordStreamPoll(block *cfg.Block, code []instructionIR, opt FunctionOptions) string {
+	p, ok := opt.WordStreams[block.Entry]
+	if !ok || block.Entry.M != 0 || block.Entry.X != 1 ||
+		p.TraceCount == 0 || int(p.TraceCount) > len(p.TracePC) ||
+		!streamSite(block, code, opt, p.PollPC, p.Address) {
+		return ""
+	}
+	pcs := make([]string, p.TraceCount)
+	for i, pc := range p.TracePC[:p.TraceCount] {
+		pcs[i] = fmt.Sprintf("0x%06xu", pc)
+	}
+	return fmt.Sprintf(" && !cpu_offer_apu_word_stream(cpu, 0x%06xu, 0x%04xu, 0x%02xu, 0x%02xu, %du, ((const uint32[]){%s}))",
+		p.PollPC, p.Address, p.PointerDP, p.CounterDP, p.TraceCount, strings.Join(pcs, ", "))
 }

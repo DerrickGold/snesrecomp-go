@@ -2,6 +2,7 @@
 #define SNESRECOMP_PAIRED_TAIL_INTERNAL_H
 
 #include "snesrecomp/game/cpu.h"
+#include <stddef.h>
 
 /* Transient execution tracking; not part of a saved machine state. */
 typedef struct PairedTailDriver PairedTailDriver;
@@ -60,12 +61,45 @@ void sr_set_native_continuation_leaf(uint32 pc24, SrNativeContinuationLeaf leaf)
 SrNativeContinuationLeaf sr_take_native_continuation_leaf(uint32 pc24);
 SrNativeContinuationLeaf sr_take_dispatch_leaf(CpuState *cpu, uint32 pc24);
 SrNativeContinuationLeaf sr_lookup_indirect_dispatch(CpuState *cpu, uint32 pc24);
+#if SNESRECOMP_COMPACT_SHIPPING
+/* Post-push, before the indexed table read. Only a pure, balanced child can
+ * run without the ordinary dispatcher and scope. */
+bool sr_can_elide_indexed_call(CpuState *cpu, uint16 pointer);
+/* Synchronous only. An unobserved indexed call has just resolved the live
+ * target, installed ownership and acquired a fresh paired driver. */
+RecompReturn sr_dispatch_indexed_first(CpuState *cpu, uint32 target, uint32 site,
+                                       SrNativeContinuationLeaf leaf);
+#endif
 uint64 sr_tailcall_context_token(void);
 void sr_discard_tailcall_context(uint64 token);
 /* Dispatch one body, propagating its outward transfer before a prepared
  * parent unwinds. Uses the same registry/miss/PB/width logic as the driver. */
 RecompReturn sr_dispatch_once_from(CpuState *cpu, uint32 pc24,
                                   uint16 miss_stack, uint32 source_pc24);
+
+#if SR_SCRIPT_FAST
+/* Wide mode is a precondition on BOTH sides of the opaque call. The
+ * actual registry always supplies the callable. No cached code pointer,
+ * low-word alias or native override can authorize a generated rejoin. */
+static inline SrNativeContinuationLeaf sr_script_route(const SrScriptRoutes *routes,
+                                                       uint32 pc, uint32 *ordinal,
+                                                       const SrScriptBinding **binding) {
+    if (!routes) return NULL;
+    const SrScriptRoute *r = &routes->slots[((uint32)(uint16)pc * routes->multiplier) >> routes->shift];
+    const uint32 index = routes->binding_count ? r->row & 0xffffffu : r->row;
+    if (pc != (r->tag & 0xffffffu) || index >= g_dispatch_table_count) return NULL;
+    const DispatchEntry *entry = &g_dispatch_table[index];
+    if (entry->pc24 != pc || !entry->variant[0]) return NULL;
+    const unsigned id = r->row >> 24;
+    if (binding && !(r->tag >> 24) && id && id <= routes->binding_count && routes->bindings) {
+        const SrScriptBinding *b = &routes->bindings[id - 1];
+        if (b->entry == entry->variant[0] && b->ready && b->body && b->declined)
+            *binding = b;
+    }
+    if (ordinal) *ordinal = r->tag >> 24;
+    return entry->variant[0];
+}
+#endif
 
 /* The one-shot context slot itself, and the bodies of its smallest operations.
  * A transfer between two generated functions installs a context, makes a
@@ -79,16 +113,69 @@ extern uint64 g_tailcall_context_serial;
 extern uint64 g_tailcall_generated_serials;
 extern bool g_tailcall_context_valid;
 extern int g_hle_tail_request_depth;
+extern uint64 g_hle_tail_request_serial;
 extern uint32_t g_tailcall_pc24;
 extern uint16_t g_tailcall_miss_s;
 extern uint32_t g_tailcall_src24;
 
+/* The first eight bytes of a plain context are two words on common
+ * little-endian targets. Check the layout explicitly. Constant-size copies
+ * avoid aliasing the context through a pointer of the wrong type. */
+static inline bool sr_plain_tail_header(const SrTailcallEntryContext *ctx, uint16 stack, uint8 hrv) {
+#if defined(__GNUC__) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    if (sizeof(bool) == 1 && sizeof(uint32) == 4 &&
+        offsetof(SrTailcallEntryContext, inherited_hrv) == 2 &&
+        offsetof(SrTailcallEntryContext, live_hrv) == 3 &&
+        offsetof(SrTailcallEntryContext, live_pb) == 4 &&
+        offsetof(SrTailcallEntryContext, preserve_live_transport) == 5 &&
+        offsetof(SrTailcallEntryContext, transport_applied) == 6 &&
+        offsetof(SrTailcallEntryContext, physical_footer) == 7) {
+        uint32 ownership, transport;
+        __builtin_memcpy(&ownership, ctx, sizeof ownership);
+        __builtin_memcpy(&transport, (const unsigned char *)ctx + 4, sizeof transport);
+        return ownership == (stack | ((uint32)hrv * 0x01010000u)) && !transport;
+    }
+#endif
+    return ctx->entry_stack == stack && ctx->inherited_hrv == hrv && ctx->live_hrv == hrv &&
+           !ctx->live_pb && !ctx->preserve_live_transport && !ctx->transport_applied &&
+           !ctx->physical_footer;
+}
+
+/* A generated HLE wrapper has retired. Only its own plain request to the
+ * current paired owner can skip context reinstallation. A replacement with
+ * identical field values is still a different request. The caller decides
+ * whether active observers allow consuming or forwarding this transfer. */
+static inline bool sr_plain_hle_handoff(const CpuState *cpu, uint16 stack, uint8 hrv) {
+    const PairedTailDriver *owner = g_sr_paired_tail_driver;
+    return hrv && cpu && cpu->S == stack && owner && owner->cpu == cpu &&
+           owner->entry_stack == stack && owner->activation_depth == g_recomp_stack_top &&
+           owner->hrv == hrv && !g_sr_paired_tail_owner && !g_cpu_owned_unwind_scope &&
+           g_hle_tail_request_depth > 0 && g_hle_tail_request_depth == g_recomp_stack_top + 1 &&
+           g_tailcall_context_valid && g_hle_tail_request_serial &&
+           g_hle_tail_request_serial == g_tailcall_context_serial &&
+           sr_plain_tail_header(&g_tailcall_context, stack, hrv) && !g_tailcall_context.native_leaf &&
+           !g_tailcall_context.native_leaf_pc;
+}
+
+static inline uint64 sr_next_tail_serial(void) {
+    if (!++g_tailcall_generated_serials) ++g_tailcall_generated_serials;
+    return g_tailcall_generated_serials;
+}
+
 /* cpu_tailcall_inherit_return_context: ownership only, no live transport. */
 static inline void sr_tail_inherit_return_context(uint16 entry_stack, uint8 hrv) {
-    if (!++g_tailcall_generated_serials) ++g_tailcall_generated_serials;
-    g_tailcall_context = (SrTailcallEntryContext){
-        .entry_stack = entry_stack, .inherited_hrv = hrv, .live_hrv = hrv};
-    g_tailcall_context_serial = g_tailcall_generated_serials;
+    /* Assign the complete context without clearing and rewriting its
+     * prefix on every transfer. Keep in sync with SrTailcallEntryContext. */
+    g_tailcall_context.entry_stack = entry_stack;
+    g_tailcall_context.inherited_hrv = hrv;
+    g_tailcall_context.live_hrv = hrv;
+    g_tailcall_context.live_pb = 0;
+    g_tailcall_context.preserve_live_transport = false;
+    g_tailcall_context.transport_applied = false;
+    g_tailcall_context.physical_footer = false;
+    g_tailcall_context.native_leaf_pc = 0;
+    g_tailcall_context.native_leaf = NULL;
+    g_tailcall_context_serial = sr_next_tail_serial();
     g_tailcall_context_valid = true;
 }
 
