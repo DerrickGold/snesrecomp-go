@@ -343,7 +343,7 @@ v2regen gsu --rom game.sfc --out build/program.c --report build/gsu.json
 | --- | --- |
 | `--rom FILE` | Read a 32 KiB to 2 MiB power-of-two image, removing an optional 512-byte copier header. The GSU code comes from this image. No separate firmware file is needed. |
 | `--out FILE` | Write C11 defining `g_sr_gsu_program`. Use `-` for stdout. |
-| `--report FILE` | Write a JSON inventory with CPU launch evidence, deduplicated entries, normalized SHA-256, translated instructions, 256-byte code pages, [native regions, RAM groups and direct edges](PROJECT_INTEGRATION.md#compiled-gsu-regions), counted loop tails, fill, pixel and restoring division loops, Q15 fusion sites and selected indirect transfers. At least one output is required. |
+| `--report FILE` | Write a JSON inventory with CPU launch evidence, deduplicated entries, normalized SHA-256, translated instructions, 256-byte code pages, [native regions, RAM groups and direct edges](PROJECT_INTEGRATION.md#compiled-gsu-regions), counted loop tails, fill, pixel and restoring division loops, Q15 fusion sites, selected indirect transfers and [static per-routine cost hints](PROJECT_INTEGRATION.md#compiled-gsu-regions) (`routines`). At least one output is required. |
 | `--entry BB:AAAA` | Select a hexadecimal entry in ROM banks 00–5F. Repeat for multiple roots. An explicit list replaces automatic discovery. |
 | `--hook BB:AAAA` | Offer an existing decoded label to a [host region hook](PROJECT_INTEGRATION.md#optional-gsu-region-hooks). Repeat for multiple labels. Preserves launch discovery and records the chosen addresses under `program.hooks`. |
 | `--max-instructions N` | Limit graph growth to N unique instruction addresses, default 65536. Overflow fails the translation. |

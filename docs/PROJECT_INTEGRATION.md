@@ -1091,6 +1091,28 @@ the totals. Do not add them to the number of distinct decoded addresses.
 These are static coverage estimates.
 Only a run can establish how often the guards succeed.
 
+`program.routines` ranks candidates for a hand-written replacement
+without a run. A routine starts at a launch entry, at the literal
+target of a LINK call (`kind` `call`) or at a target of a recognized
+byte jump table (`table`). Its body follows branches, delay slots and
+call continuations and ends at `STOP` and computed transfers, returns
+included. Each entry reports `instructions`, how many are `native`,
+`loop_instructions` on a cycle of the body and `loops` (back edges),
+`path_min` and `path_max` (guest instructions per entry along the
+shortest and longest path that runs each loop once, callees included),
+`calls`, `dispatch_entries` (regions without a direct native
+predecessor), `helpers` (calls in the body's generated native code, plus
+`sr_gsu_offer_region` for hooks) and two estimates of ARM9 cycles per
+guest instruction: `static_cycles_per_instruction` for the body and
+`inclusive_cycles_per_instruction` with every routine it calls. The
+estimate charges 5 cycles per native instruction, 45 per scalar one, 30
+per dispatch entry spread over its region, 100 per hook offer and a
+fixed cost per helper call (1 for an even RAM word, 12 for a byte-lane
+word, 14 for a ROM read, 40 for a pixel), and counts loop instructions
+8 times. It does not model instruction refills, grant sizes, polls or
+ROM paging. Use it to rank routines and to spot code that is already
+cheap; a short `path_max` means fixed launch costs dominate.
+
 `program.loop_tails` lists entries to native paths that converge on a
 counted LOOP and its delay slot. A path can start at the loop head or
 partway through the body. Both arms must stay in the same dispatch page.

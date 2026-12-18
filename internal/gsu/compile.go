@@ -6,6 +6,7 @@ package gsu
 import (
 	"crypto/sha256"
 	"fmt"
+	"slices"
 	"sort"
 )
 
@@ -59,6 +60,7 @@ type Report struct {
 	DivisionLoops         []uint32    `json:"division_loops,omitempty"`
 	IndirectSites         []uint32    `json:"indirect_sites"`
 	Hooks                 []uint32    `json:"hooks,omitempty"`
+	Routines              []Routine   `json:"routines,omitempty"`
 }
 
 type Program struct {
@@ -72,6 +74,7 @@ type Program struct {
 	Report       Report
 	size         int
 	code         []instruction
+	entries      []uint32
 	regions      map[uint32]*region
 }
 
@@ -151,6 +154,7 @@ func (o CompileOptions) Compile(data []byte, entries []uint32, limit int, hooks 
 		p.Report.Math = &MathReport{}
 	}
 	p.Report.SHA256 = fmt.Sprintf("%x", sha256.Sum256(data))
+	p.entries = slices.Compact(slices.Sorted(slices.Values(entries)))
 	queue := append([]uint32(nil), entries...)
 	seen := make(map[uint32]bool)
 	for len(queue) > 0 {

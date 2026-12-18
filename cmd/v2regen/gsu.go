@@ -111,6 +111,7 @@ func translateGSU(args []string) error {
 		}
 	}
 	if *report != "" {
+		program.Report.Routines = program.Routines()
 		return writeGSU(*report, func(w io.Writer) error {
 			enc := json.NewEncoder(w)
 			enc.SetIndent("", "  ")
