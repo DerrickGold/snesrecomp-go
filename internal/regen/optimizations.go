@@ -230,6 +230,7 @@ func (o Options) additionalSettings() map[string]any {
 	values := map[string]any{
 		"clock-hints":   o.ClockHints,
 		"clock-windows": o.ClockWindows,
+		"clock-coarse":  o.ClockCoarse,
 		"no-hle-hooks":  o.NoHLEHooks,
 		"ship-hooks":    o.ShipHooks, "rdnmi-read-sites": o.RdnmiReadSites,
 		"experimental-native-hotpaths":        o.ExperimentalNativeHotPaths,

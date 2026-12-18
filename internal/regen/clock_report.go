@@ -43,6 +43,7 @@ type clockBlock struct {
 	Stop       bool   `json:"stop"`
 	Alternate  bool   `json:"alternate,omitempty"`
 	Uncertain  bool   `json:"uncertain"`
+	device     bool   // cpu65816.NeedsExactClock for an instruction (--clock-coarse only)
 }
 
 type clockReport struct {
@@ -156,6 +157,7 @@ func (row *clockBlock) add(i *cpu65816.Instruction) {
 	row.Taken = c.Taken
 	row.Stop = c.Stop
 	row.Uncertain = row.Uncertain || c.Uncertain
+	row.device = row.device || cpu65816.NeedsExactClock(i)
 	end := clockFallthrough(k, i)
 	row.End, row.ExitMX = end.PC, end.MX
 }

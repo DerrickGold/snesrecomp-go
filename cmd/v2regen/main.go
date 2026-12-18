@@ -915,6 +915,7 @@ func regenerate(args []string) error {
 	optimizationReport := flags.String("optimization-report", "", "write compact sites, proof decisions, hook contexts and locality hints to JSON")
 	clockWindows := flags.Bool("clock-windows", false, "compile resumable WRAM loops with precise block deadlines (requires --clock-hints, compact code and -floops)")
 	clockHints := flags.Bool("clock-hints", false, "embed clock table hints in literal block checkpoints (requires --clock-header)")
+	clockCoarse := flags.Bool("clock-coarse", false, "embed a constant block cost and an exact-checkpoint bit in the hints instead of timing rows (requires --clock-hints)")
 	clockHeader := flags.String("clock-header", "", "write a standalone C11 header for static 65C816 block clock estimates")
 	clockReport := flags.String("clock-report", "", "write static 65C816 block clock estimates to JSON (diagnostic)")
 	loopRegionReport := flags.String("loop-region-report", "", "write interprocedural loop coverage and continuation boundaries to JSON")
@@ -1098,6 +1099,7 @@ func regenerate(args []string) error {
 		ClockHeader:                   *clockHeader,
 		ClockHints:                    *clockHints,
 		ClockWindows:                  *clockWindows,
+		ClockCoarse:                   *clockCoarse,
 		PromotedReport:                promotion.PromotedReport,
 		ProgramReport:                 promotion.ProgramReport,
 		PromoteBudget:                 promotion.PromoteBudget,

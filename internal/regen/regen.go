@@ -116,7 +116,9 @@ type Options struct {
 	ClockHeader                 string
 	ClockHints                  bool
 	ClockWindows                bool
+	ClockCoarse                 bool
 	clockTags                   map[uint32]uint8
+	clockCoarse                 []clockBlock // --clock-coarse rows, priced once the checkpoint sites are known
 	PromotedReport              string
 	ProgramReport               string // see ProgramReport
 	// PromoteBudget is the most guest instructions that fast bodies may hold, or
@@ -364,6 +366,9 @@ func Run(options Options) (Report, error) {
 	}
 	if options.ClockHints && options.ClockHeader == "" {
 		return Report{}, fmt.Errorf("--clock-hints requires --clock-header")
+	}
+	if options.ClockCoarse && (!options.ClockHints || options.ClockWindows) {
+		return Report{}, fmt.Errorf("--clock-coarse requires --clock-hints and excludes --clock-windows")
 	}
 	if options.ClockHeader != "" && (options.OnlyBanks != nil || options.ROMReadHintsOnly) {
 		return Report{}, fmt.Errorf("--clock-header requires full regeneration")
@@ -1163,9 +1168,17 @@ func Run(options Options) (Report, error) {
 		if options.ClockHints {
 			options.clockTags = make(map[uint32]uint8)
 		}
-		clockSource, err = buildClockHeader(report.SemanticSourceSHA256, clockRows, options.clockTags)
+		rowTags := options.clockTags
+		if options.ClockCoarse {
+			rowTags = nil // the tokens carry costs, not timing rows
+		}
+		clockSource, err = buildClockHeader(report.SemanticSourceSHA256, clockRows, rowTags)
 		if err != nil {
 			return report, err
+		}
+		if options.ClockCoarse {
+			clockSource = coarseClockHeader(clockSource)
+			options.clockCoarse = clockRows
 		}
 	}
 	files, changed, unresolved, oversized, err := repo.writeOutputs(options, results)

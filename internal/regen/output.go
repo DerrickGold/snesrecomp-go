@@ -265,6 +265,15 @@ func (repo *repository) writeOutputs(options Options, results map[byte][]*emitte
 	}
 	// Keep the original 24-bit operands through every sharing, layout and
 	// tracing pass. Only the final C units can opt in to a clocked head.
+	if options.clockCoarse != nil {
+		sites := make(map[uint32]bool)
+		for name, content := range generated {
+			if strings.HasSuffix(name, ".c") {
+				collectClockSites(content, sites)
+			}
+		}
+		coarseClockTags(options.clockCoarse, sites, options.clockTags)
+	}
 	if len(options.clockTags) != 0 {
 		for name, content := range generated {
 			if strings.HasSuffix(name, ".c") {

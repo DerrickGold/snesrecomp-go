@@ -343,6 +343,34 @@ dictionary. Both formats support the same APIs and make the same checks.
 Compare linked size and execution time on the target. Direct costs can
 use more read-only data when many widths share the same cost.
 
+#### Coarse clock hints
+
+`--clock-coarse` (with `--clock-hints`, not `--clock-windows`) puts a
+constant in the high byte instead of a row. The generated statements are
+the same; only the token values change, and the header defines
+`SR_CLOCK_COARSE`:
+
+- bits 0-6: the block's clocks / 4, rounded
+  (`sr_clock_coarse_clocks(token)`), from its entry through fallthrough
+  rows that have no checkpoint of their own, at its widest decoded width,
+  with an aligned direct page, the low bus quadrant and half the
+  taken-branch penalty when it ends in a conditional branch;
+- bit 7 (`SR_CLOCK_COARSE_EXACT`): the block may read or write a device or
+  coprocessor address (`$2000-$7FFF` in banks `$00-$3F` and `$80-$BF`,
+  banks `$70-$7D`, an indexed base within 255 bytes of them), reads or
+  writes data through a pointer, moves a block, or changes or waits on the
+  interrupt flag. Direct page and stack accesses count as WRAM, so a
+  consumer must also check that D and S stay below `$1F00`;
+- zero: no constant (no timing row, or over 508 clocks). Use the
+  estimator.
+
+The header's estimators ignore the high byte in this mode and look up the
+PC. A scheduler can charge an unflagged block its constant against a
+budget that ends before its next event, and settle that budget into its
+clock before a flagged block, an interrupt, a poll or anything else that
+reads the clock. The constant is an approximation: a different width,
+direct page, data bank or branch outcome is not priced.
+
 For dense programs the direct format can combine the low bits of a
 16-byte group number and the one-byte hint into an array index. This
 saves two offset reads per hinted lookup. The compiler considers
