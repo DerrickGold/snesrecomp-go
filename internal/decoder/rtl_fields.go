@@ -7,6 +7,7 @@ type RTLFieldFact struct {
 	kind        byte
 	slot, field uint32
 	address     uint32
+	site        DecodeKey
 }
 
 const (
@@ -143,7 +144,7 @@ func rtlFieldDispatch(g *Graph, key DecodeKey, options Options) []RTLFieldFact {
 		a[7] != rtl.PC>>16 || a[10] != uint32(uint16(rtl.PC)) || uint16(a[4]) <= uint16(rtl.PC) {
 		return nil
 	}
-	facts := []RTLFieldFact{{kind: rtlDispatch, field: field, address: rtl.PC + 1}}
+	facts := []RTLFieldFact{{kind: rtlDispatch, field: field, address: rtl.PC + 1, site: rtl}}
 	// An alternate long-indexed pair may set the bank scratch, then branch
 	// with a nonzero address in A to the exact STA scratch in this graph.
 	// Require the same decoded status history and the same synthetic RTL.

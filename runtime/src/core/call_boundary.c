@@ -164,7 +164,7 @@ NOINLINE int sr_call_leave_long(CpuState *cpu, CpuReturnScope *scope,
 /* The common compact call site can amortize the extra range branch.
  * Keep the individual public entry helpers small for other call routes. */
 CALL_INLINE int call_site(CpuState *cpu, uint16 entry_stack, const char *caller,
-                           const SrCallSite *site) {
+                           const SrCallSite *site, const DispatchEntry *row) {
     const SrCallRoute *route = site->route;
     const uint32 pc = site->pc_flags & 0xffffffu;
     const int expected_m = (int)((site->pc_flags >> 24) & 1u);
@@ -179,7 +179,7 @@ CALL_INLINE int call_site(CpuState *cpu, uint16 entry_stack, const char *caller,
             cpu, &scope, &saved_pb, (uint8)(route->address >> 16), (uint16)(pc + 3u),
             (uint16)(pc + 4u), entry_stack, expected_m, expected_x, caller, pc, 1);
         mx = ((cpu->m_flag & 1u) << 1) | (cpu->x_flag & 1u);
-        callee = route->slots[mx];
+        callee = row ? sr_dispatch_variant(row, mx) : route->slots[mx];
         result = callee != NULL ? callee(cpu)
             : sr_missing_mx_variant_warn(cpu, route->address, (uint8)(mx >> 1),
                                          (uint8)(mx & 1u), route->missing ? route->missing[mx] : NULL);
@@ -190,7 +190,7 @@ CALL_INLINE int call_site(CpuState *cpu, uint16 entry_stack, const char *caller,
             cpu, &scope, (uint16)(pc + 2u), (uint16)(pc + 3u), entry_stack,
             expected_m, expected_x, caller, pc, 1);
         mx = ((cpu->m_flag & 1u) << 1) | (cpu->x_flag & 1u);
-        callee = route->slots[mx];
+        callee = row ? sr_dispatch_variant(row, mx) : route->slots[mx];
         result = callee != NULL ? callee(cpu)
             : sr_missing_mx_variant_warn(cpu, route->address, (uint8)(mx >> 1),
                                          (uint8)(mx & 1u), route->missing ? route->missing[mx] : NULL);
@@ -201,7 +201,7 @@ CALL_INLINE int call_site(CpuState *cpu, uint16 entry_stack, const char *caller,
 SNESRECOMP_HOT_CODE(sr_call_site)
 NOINLINE int sr_call_site(CpuState *cpu, uint16 entry_stack, const char *caller,
                           const SrCallSite *site) {
-    return call_site(cpu, entry_stack, caller, site);
+    return call_site(cpu, entry_stack, caller, site, NULL);
 }
 
 #if SNESRECOMP_FAST_WRAM_CALLS && SNESRECOMP_FAST_BUS > 1 && SNESRECOMP_COMPACT_SHIPPING && \
@@ -211,9 +211,9 @@ NOINLINE int sr_call_site(CpuState *cpu, uint16 entry_stack, const char *caller,
  * the byte-wise path for those calls and for wrapped stacks. */
 static NOINLINE int call_row_slow(CpuState *cpu, uint16 entry_stack, const char *caller,
                                   const SrRowCallSite *site) {
-    const SrCallRoute route = {site->route->pc24, site->route->variant, NULL};
+    const SrCallRoute route = {site->route->pc24, NULL, NULL};
     const SrCallSite view = {&route, site->pc_flags};
-    return call_site(cpu, entry_stack, caller, &view);
+    return call_site(cpu, entry_stack, caller, &view, site->route);
 }
 
 SNESRECOMP_HOT_CODE(sr_call_row)
@@ -241,7 +241,7 @@ NOINLINE int sr_call_row(CpuState *cpu, uint16 entry_stack, const char *caller,
     if (is_long) cpu->PB = (uint8)(site->route->pc24 >> 16);
     sr_call_mx_check(cpu, (bits >> 24) & 1u, (bits >> 25) & 1u, caller, bits & 0xffffffu);
     const unsigned mx = ((cpu->m_flag & 1u) << 1) | (cpu->x_flag & 1u);
-    SrCallee callee = site->route->variant[mx];
+    SrCallee callee = sr_dispatch_variant(site->route, mx);
     RecompReturn result = callee ? callee(cpu)
         : sr_missing_mx_variant_warn(cpu, site->route->pc24, (uint8)(mx >> 1),
                                      (uint8)(mx & 1u), NULL);
@@ -251,9 +251,9 @@ NOINLINE int sr_call_row(CpuState *cpu, uint16 entry_stack, const char *caller,
 SNESRECOMP_HOT_CODE(sr_call_row)
 NOINLINE int sr_call_row(CpuState *cpu, uint16 entry_stack, const char *caller,
                          const SrRowCallSite *site) {
-    const SrCallRoute route = {site->route->pc24, site->route->variant, NULL};
+    const SrCallRoute route = {site->route->pc24, NULL, NULL};
     const SrCallSite view = {&route, site->pc_flags};
-    return call_site(cpu, entry_stack, caller, &view);
+    return call_site(cpu, entry_stack, caller, &view, site->route);
 }
 #endif
 

@@ -51,6 +51,11 @@
 #define SNESRECOMP_HOT_DATA
 #endif
 
+/* The generated table and all runtime users must agree on the row layout. */
+#ifndef SNESRECOMP_SPARSE_DISPATCH
+#define SNESRECOMP_SPARSE_DISPATCH 0
+#endif
+
 #ifndef SNESRECOMP_MINIMAL_ENTRY_DIAGNOSTICS
 #define SNESRECOMP_MINIMAL_ENTRY_DIAGNOSTICS 0
 #endif

@@ -60,3 +60,25 @@ func TestCompactDirectRouteNeedsAddressAndEverySlot(t *testing.T) {
 		t.Fatalf("unsafe direct routes: %s\\n%s", header, source)
 	}
 }
+
+func TestSparseCompactRoutes(t *testing.T) {
+	for _, direct := range []bool{true, false} {
+		catalog := NewCompactCatalog()
+		catalog.DirectRoutes = direct
+		catalog.SparseDispatch = true
+		slots := [4]string{"f00", "", "f10", "f10"}
+		catalog.routes["exact"] = compactRoute{address: 0x123450, slots: slots}
+		catalog.routes["alias"] = compactRoute{address: 0x923450, slots: slots}
+		header, source := catalog.SourcesWithRegistry(nil, []DispatchRow{{Address: 0x123450, Slots: slots}})
+		if strings.Contains(source, ".variant") {
+			t.Fatal("borrowed a sparse vector as four dense slots")
+		}
+		if direct {
+			if !strings.Contains(header, "#define exact (g_dispatch_table[0])") || !strings.Contains(source, "alias_slots[] = {f00, f10, f10}") || !strings.Contains(source, "alias = {0x923450u, 0xdu, alias_slots}") {
+				t.Fatal("did not preserve direct route and sparse alias")
+			}
+		} else if !strings.Contains(source, "exact_slots[4] = {f00, NULL, f10, f10}") {
+			t.Fatal("regular call requires all four slots")
+		}
+	}
+}

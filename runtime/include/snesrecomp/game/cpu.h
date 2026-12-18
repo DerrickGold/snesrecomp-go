@@ -701,12 +701,32 @@ void sr_indirect_suppressed_log(CpuState *cpu, uint32 site_pc24,
                                 uint16 x_register);
 
 typedef struct DispatchEntry {
+#if SNESRECOMP_SPARSE_DISPATCH
+    uint32 pc24 : 24;
+    uint32 present : 8;
+    const SrCallee *slots; /* One function per set bit, in increasing M/X order. */
+#else
     uint32 pc24;
     RecompReturn (*variant[4])(CpuState *cpu);
+#endif
 } DispatchEntry;
 
+static inline SrCallee sr_dispatch_variant(const DispatchEntry *entry, unsigned mx) {
+    if (mx >= 4u) return NULL;
+#if SNESRECOMP_SPARSE_DISPATCH
+    const unsigned bit = 1u << mx;
+    const unsigned mask = entry->present;
+    if (!(mask & bit)) return NULL;
+    /* Only bits 0..2 can precede the selected width. */
+    const unsigned before = mask & (bit - 1u);
+    return entry->slots[(before & 1u) + ((before >> 1) & 1u) + (before >> 2)];
+#else
+    return entry->variant[mx];
+#endif
+}
+
 /* Compact shipping may refer directly to a dispatch row. Its PC and
- * four live-width slots must all match the call target. The site flags
+ * live-width slots must all match the call target. The site flags
  * and return contract are identical to SrCallSite. */
 typedef struct SrRowCallSite {
     const DispatchEntry *route;
@@ -715,6 +735,11 @@ typedef struct SrRowCallSite {
 int sr_call_row(CpuState *cpu, uint16 entry_stack, const char *caller,
                 const SrRowCallSite *site);
 
+/* Reject mixed layouts at link time instead of indexing with the wrong stride. */
+#if SNESRECOMP_SPARSE_DISPATCH
+#define g_dispatch_table g_sparse_dispatch_table
+#define g_dispatch_table_count g_sparse_dispatch_table_count
+#endif
 extern const DispatchEntry g_dispatch_table[];
 extern const unsigned g_dispatch_table_count;
 /* Generated interrupt vectors may name a registry row. The runtime still

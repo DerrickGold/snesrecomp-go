@@ -310,6 +310,10 @@ are relative to `--root`. The low-level CLI uses the current directory.
 | `--ship-hooks` | Strip optional RTS diagnostics. Requires compact mode and is automatic with the shipping profile. |
 | `--analysis-db FILE`, `--experimental-proven-analysis` | Apply a ROM-bound database or derive closed dispatch and continuation facts during generation. Choose one. |
 | `--experimental-exact-direct-call-mx` | Apply globally inferred call widths. These lack per-call proof. |
+| `--experimental-sparse-dispatch` | [Store only populated width slots](docs/BUILD_FLAGS.md#sparse-dispatch) with the matching runtime layout. |
+| `--experimental-direct-width-demand` | [Reduce direct-call and closed jump-table variants](docs/ANALYSIS_USAGE.md) while retaining live-width dispatch. Use isolated output. |
+| `--experimental-pushed-tables`, `--experimental-callback-records`, `--experimental-command-streams` | Discover [indirect entries](docs/EXPERIMENTAL_STORED_TARGETS.md#pushed-tables-callback-records-and-command-bytes) from return tables, stored pointers and script commands. Available in `v2regen regen`. |
+| `--indirect-target-report FILE`, `--indirect-source-range BB:AAAA-BB:AAAA` | Report evidence and optionally limit discovery to specified source ranges. |
 | `--experimental-internal-tails` | Expose existing decoded internal tail destinations as resumable entries. |
 | `--experimental-stored-targets` | Add candidate literal handler-slot targets as cold roots. The inventory can be incomplete. |
 

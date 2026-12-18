@@ -100,9 +100,12 @@ int sr_compact_dispatch_indexed(CpuState *cpu, const SrCompactDispatchSite *site
 	if catalog.Semantic.InterruptPhases {
 		catalog.writeInterruptPhase(h, c)
 	}
-	address, slots, missing := "route->address", "route->slots", "route->missing ? route->missing[mx] : NULL"
+	address, slots, missing := "route->address", "route->slots[mx]", "route->missing ? route->missing[mx] : NULL"
 	if catalog.DirectRoutes {
-		address, slots, missing = "route->pc24", "route->variant", "NULL"
+		address, slots, missing = "route->pc24", "route->variant[mx]", "NULL"
+		if catalog.SparseDispatch {
+			slots = "sr_dispatch_variant(route, mx)"
+		}
 	}
 	fmt.Fprintf(c, `
 enum {
@@ -149,7 +152,7 @@ NOINLINE int sr_compact_dispatch_indexed(CpuState *cpu, const SrCompactDispatchS
     const unsigned mx = ((cpu->m_flag & 1u) << 1) | (cpu->x_flag & 1u);
     if (frame == SR_DISPATCH_TAIL)
         cpu_tailcall_inherit_return_context((uint16)entry_context, hrv);
-    const SrCompactCallee callee = %s[mx];
+    const SrCompactCallee callee = %s;
     const RecompReturn result = callee ? callee(cpu)
         : sr_missing_mx_variant_warn(cpu, address, mx >> 1, mx & 1u, %s);
     if (result == RECOMP_RETURN_PARKED_WAIT || result == RECOMP_RETURN_OWNED_UNWIND)

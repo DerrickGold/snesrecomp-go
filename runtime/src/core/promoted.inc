@@ -365,7 +365,7 @@ static NOINLINE SrCallee ordinary_entry(const SrPromoted *entry) {
         else high = middle;
     }
     return low < g_dispatch_table_count && g_dispatch_table[low].pc24 == pc
-        ? g_dispatch_table[low].variant[entry->pc_flags >> 24 & 3u] : NULL;
+        ? sr_dispatch_variant(&g_dispatch_table[low], (entry->pc_flags >> 24) & 3u) : NULL;
 }
 
 /* A routine stopped. Arrange for its ordinary entry, called next, to rebuild

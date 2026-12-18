@@ -56,3 +56,36 @@ func TestDispatchReturnUsesSplitTailContract(t *testing.T) {
 		t.Fatalf("local continuation lost direct goto: %s", got)
 	}
 }
+
+func TestPushedDispatcherJMLReusesReturnOwner(t *testing.T) {
+	image := make(rom.Image, 0x10000)
+	copy(image, []byte{0x5c, 0x70, 0x8e, 1}) // JML $01:8E70
+	for _, tc := range []struct {
+		name        string
+		dispatchers map[codegen.Variant]bool
+		outline     bool
+		want        string
+	}{
+		{"off", nil, false, "bank_01_8E70_M1X0(cpu)"},
+		{"other bank", map[codegen.Variant]bool{{Address: 0x018000, M: 1}: true}, true, "bank_01_8E70_M1X0(cpu)"},
+		{"other width", map[codegen.Variant]bool{{Address: 0x008000, M: 1, X: 1}: true}, true, "bank_01_8E70_M1X0(cpu)"},
+		{"inline", map[codegen.Variant]bool{{Address: 0x008000, M: 1}: true}, false, "RecompStackPop(); return cpu_dispatch_paired_tail_from(cpu, 0x018e70u, _entry_s, _hrv, 0x008000u);"},
+		{"outlined", map[codegen.Variant]bool{{Address: 0x008000, M: 1}: true}, true, "return sr_tail_transfer(cpu, (uint32)_entry_s | ((uint32)_hrv << 16), 0x018e70u, 0x008000u);"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := codegen.NewContext()
+			ctx.PushedDispatchers = tc.dispatchers
+			ctx.OutlineTailTransfers = tc.outline
+			f, err := EmitFunction(image, 0, 0x8000, 1, 0, FunctionOptions{Name: "Fetch", Codegen: ctx})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(f.Source, "cpu->PB = 0x01;") || !strings.Contains(f.Source, tc.want) {
+				t.Fatalf("incorrect JML ownership:\n%s", f.Source)
+			}
+			if _, ok := ctx.Demands[codegen.Variant{Address: 0x018e70, M: 1, X: 0}]; !ok {
+				t.Fatalf("missing dispatcher demand: %v", ctx.Demands)
+			}
+		})
+	}
+}

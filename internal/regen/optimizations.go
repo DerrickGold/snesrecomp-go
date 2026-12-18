@@ -127,7 +127,7 @@ func resolveOptimizations(o *Options) (optimization.Plan, map[uint32]struct{}, e
 
 func (o Options) validateReportPaths() error {
 	autoScripts := o.ExperimentalScriptCalls == "auto"
-	if !autoScripts && o.Optimization.Manifest == "" && o.OptimizationReport == "" && o.ProgramReport == "" && o.PromotedReport == "" && o.ClockReport == "" && o.ClockHeader == "" {
+	if !autoScripts && o.IndirectTargetReport == "" && o.Optimization.Manifest == "" && o.OptimizationReport == "" && o.ProgramReport == "" && o.PromotedReport == "" && o.ClockReport == "" && o.ClockHeader == "" {
 		return nil
 	}
 	paths := []string{
@@ -142,7 +142,7 @@ func (o Options) validateReportPaths() error {
 	type reportPath struct{ flag, path string }
 	outputs := []reportPath{{"--optimization-manifest", o.Optimization.Manifest}, {"--optimization-report", o.OptimizationReport},
 		{"--program-report", o.ProgramReport}, {"--promoted-report", o.PromotedReport}, {"--clock-report", o.ClockReport},
-		{"--clock-header", o.ClockHeader}}
+		{"--clock-header", o.ClockHeader}, {"--indirect-target-report", o.IndirectTargetReport}}
 	if autoScripts {
 		report := filepath.Join(o.OutputDir, scriptCallsReport)
 		if _, err := os.Lstat(report); err == nil && !isGeneratedDiscovery(report) {
@@ -256,6 +256,11 @@ func (o Options) additionalSettings() map[string]any {
 		"experimental-compact-nz":             o.ExperimentalCompactNZ,
 		"experimental-inline-packed-dispatch": o.ExperimentalPackedDispatch,
 		"experimental-exact-direct-call-mx":   o.ExperimentalExactDirectCallMX,
+		"experimental-sparse-dispatch":        o.ExperimentalSparseDispatch,
+		"experimental-direct-width-demand":    o.ExperimentalDirectWidthDemand,
+		"experimental-pushed-tables":          o.ExperimentalPushedTables,
+		"experimental-callback-records":       o.ExperimentalCallbackRecords,
+		"experimental-command-streams":        o.ExperimentalCommandStreams,
 		"experimental-stored-targets":         o.ExperimentalStoredTargets,
 		"experimental-internal-tails":         o.ExperimentalInternalTails,
 		"experimental-threaded-targets":       o.ExperimentalThreadedTargets,
@@ -266,6 +271,9 @@ func (o Options) additionalSettings() map[string]any {
 		if v == false || v == 0 || v == "" {
 			delete(values, k)
 		}
+	}
+	if len(o.IndirectSourceRanges) != 0 {
+		values["indirect-source-range"] = o.IndirectSourceRanges
 	}
 	return values
 }

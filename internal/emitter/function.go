@@ -1775,6 +1775,16 @@ func longJumpTail(context *codegen.Context, instruction *cpu65816.Instruction, a
 			"/* JML after width pruning: live M/X, existing hardware frame */", false)
 	}
 	context.Demands[codegen.Variant{Address: address, M: pair[0], X: pair[1]}] = struct{}{}
+	// A direct C call keeps the jumping activation alive. When the
+	// dispatcher pops a pushed handler address, that extra activation
+	// prevents a handoff to the current paired driver. A script loop then
+	// nests a new driver on every iteration. Retire the jump here, keeping
+	// the hardware frame and the full destination bank for the driver.
+	if context.PushedDispatchers[codegen.Variant{Address: instruction.Address & 0xffffff, M: instruction.M, X: instruction.X}] {
+		return runtimeTailStatement(context, fmt.Sprintf("0x%06xu", address),
+			fmt.Sprintf("0x%06xu", instruction.Address&0xffffff),
+			"/* JML to pushed dispatcher: reuse the current return owner */", false)
+	}
 	suffixName := fmt.Sprintf("%s_M%dX%d", name, pair[0], pair[1])
 	return tailCallStatement(context, suffixName+"(cpu)",
 		fmt.Sprintf("/* tail-call cross-bank into %s at $%06X (JML unresolved successor) */", suffixName, address), nil)
