@@ -119,7 +119,13 @@ typedef struct PpuObjSampleCache {
     bool valid;
 } PpuObjSampleCache;
 
+#if SNESRECOMP_PPU_HARDWARE_ONLY
+/* Without the software renderer only background guard bands look up
+ * capture tiles. A miss repeats the callback, so one slot stays exact. */
+enum { kPpuCaptureTileCacheSize = 1 };
+#else
 enum { kPpuCaptureTileCacheSize = 128 };
+#endif
 typedef struct PpuCaptureTileCacheEntry {
     SrPpuCaptureTile tile;
     int32_t x, y;
