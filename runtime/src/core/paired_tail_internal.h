@@ -89,15 +89,17 @@ static inline SrNativeContinuationLeaf sr_script_route(const SrScriptRoutes *rou
     const uint32 index = routes->binding_count ? r->row & 0xffffffu : r->row;
     if (pc != (r->tag & 0xffffffu) || index >= g_dispatch_table_count) return NULL;
     const DispatchEntry *entry = &g_dispatch_table[index];
-    if (entry->pc24 != pc || !entry->variant[0]) return NULL;
+    if (entry->pc24 != pc) return NULL;
+    const SrCallee callee = sr_dispatch_variant(entry, 0);
+    if (!callee) return NULL;
     const unsigned id = r->row >> 24;
     if (binding && !(r->tag >> 24) && id && id <= routes->binding_count && routes->bindings) {
         const SrScriptBinding *b = &routes->bindings[id - 1];
-        if (b->entry == entry->variant[0] && b->ready && b->body && b->declined)
+        if (b->entry == callee && b->ready && b->body && b->declined)
             *binding = b;
     }
     if (ordinal) *ordinal = r->tag >> 24;
-    return entry->variant[0];
+    return callee;
 }
 #endif
 

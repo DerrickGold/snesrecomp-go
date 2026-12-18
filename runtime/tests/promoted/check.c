@@ -636,7 +636,7 @@ static void run(const DispatchEntry *row, unsigned mx, int is_long, int candidat
     cpu_write8(cpu, 0, cpu->S, 0x34); --cpu->S;
     cpu->host_return_valid = 1;
     cpu_return_scope_begin(&scope, cpu, (uint32)pb << 16 | 0x1235u, 0x1fff, bytes);
-    const RecompReturn result = row->variant[mx](cpu);
+    const RecompReturn result = sr_dispatch_variant(row, mx)(cpu);
     if (g_trace > 1) fprintf(stderr, "  returned %d with PB=%02x S=%04x, long %d\n", (int)result, cpu->PB, cpu->S, is_long);
     out->result = is_long ? sr_call_leave_long(cpu, &scope, result, top, pb)
                           : sr_call_leave(cpu, &scope, result, top);
@@ -710,7 +710,7 @@ static int wanted(uint32 pc) {
 static const DispatchEntry *prepare(unsigned long long n, unsigned trials, uint64_t seed, unsigned *mx, int *is_long) {
     const DispatchEntry *row = &g_dispatch_table[(unsigned)(n / trials / 4)];
     *mx = (unsigned)(n / trials % 4);
-    if (!row->variant[*mx] || !wanted(row->pc24)) return NULL;
+    if (!sr_dispatch_variant(row, *mx) || !wanted(row->pc24)) return NULL;
     g_random = (seed ^ (n * 0x9e3779b97f4a7c15ull)) | 1;
     for (int i = 0; i < 4; i++) (void)next_random();
     randomize(&g_machine, row, *mx, (unsigned)(n % trials));

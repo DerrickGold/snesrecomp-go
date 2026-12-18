@@ -634,7 +634,7 @@ static RecompReturn (*dispatch_lookup(CpuState *cpu, uint32 pc24))(CpuState *) {
     }
     if (low < g_dispatch_table_count && g_dispatch_table[low].pc24 == pc24) {
         unsigned mx = ((cpu->m_flag & 1u) << 1) | (cpu->x_flag & 1u);
-        return g_dispatch_table[low].variant[mx];
+        return sr_dispatch_variant(&g_dispatch_table[low], mx);
     }
     return NULL;
 }
@@ -1503,7 +1503,7 @@ RecompReturn sr_dispatch_vector_row(CpuState *cpu, uint32 vector,
         g_dispatch_table[row].pc24 == vector &&
         !sr_runner_event_enabled(SR_EVENT_MASK_DYNAMIC_DISPATCH)) {
         unsigned mx = ((cpu->m_flag & 1u) << 1) | (cpu->x_flag & 1u);
-        SrCallee fn = g_dispatch_table[row].variant[mx];
+        SrCallee fn = sr_dispatch_variant(&g_dispatch_table[row], mx);
         if (fn != NULL) {
             SR_CALL_STAT(SR_STAT_DISPATCH_ONCE);
             RecompReturn result = dispatch_enter(cpu, vector, fn, stack, source & 0xffffffu);

@@ -208,6 +208,35 @@ The remaining `--experimental-*` controls have distinct behavior. For example,
 `--experimental-exact-direct-call-mx` uses global inference, whereas
 `-fprune-proven-call-mx` uses a local proof. Keep the former isolated.
 
+For additional indirect entries, `v2regen regen` accepts
+`--experimental-pushed-tables`, `--experimental-callback-records` and
+`--experimental-command-streams`. Review the [candidate report and source
+filters](EXPERIMENTAL_STORED_TARGETS.md#reviewing-the-inventory) before
+enabling them. `--experimental-direct-width-demand` independently restricts
+variant discovery while keeping live dispatch. It is mutually exclusive
+with `--experimental-exact-direct-call-mx`. All four options are off by default.
+
+### Sparse dispatch
+
+`v2regen regen --experimental-sparse-dispatch` selects a smaller public
+dispatch table. Use a full regeneration in a separate directory. Define
+`SNESRECOMP_SPARSE_DISPATCH=1` for **all** generated, runtime and integration
+translation units and rebuild any precompiled runtime. The default layout
+remains dense. The sparse registry uses separate linker symbols, and the
+generated sources check the macro.
+
+The row keeps the 24-bit PC and a mask of occupied slots. A pointer
+selects its run in a shared array of function pointers in M0X0, M0X1,
+M1X0, M1X1 order. Use `sr_dispatch_variant(row, mx)` in consumers of
+either layout. An absent width still yields a null pointer. Vector row
+numbers and direct routes retain their existing meaning. A private
+four-slot call vector cannot borrow a sparse array as a dense vector.
+
+This switch changes storage only. It never removes a variant. It can save
+space when many entries have one populated width. Dense tables can be
+smaller for programs with all four widths per entry. Measure the linked
+image and runtime cost before adopting the layout.
+
 ## Runner CMake options
 
 Pass the following to CMake as `-DNAME=VALUE`, or repeat

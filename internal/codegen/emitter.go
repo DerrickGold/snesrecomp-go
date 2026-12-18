@@ -29,6 +29,7 @@ type Context struct {
 	TuneCompactIR         bool
 	ComposeCompactIR      bool
 	DSP1ProjectionIR      bool
+	PushedDispatchers     map[Variant]bool // JML sites and widths with a verified pushed dispatcher
 	OutlineTailTransfers  bool
 	TailTransferSites     int
 	ShareResolvedDispatch bool

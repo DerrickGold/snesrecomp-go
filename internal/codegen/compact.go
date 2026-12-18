@@ -75,6 +75,8 @@ type CompactCatalog struct {
 	PackedFastCount int
 	// DirectRoutes uses a dispatch row as the route for unnamed calls.
 	DirectRoutes bool
+	// SparseDispatch keeps only populated width slots in the public registry.
+	SparseDispatch bool
 	// DecisionGraphs bounds the number of statically selected native branch regions.
 	DecisionGraphs int
 	WRAMRegions    string // empty, stores, loops, or continuations

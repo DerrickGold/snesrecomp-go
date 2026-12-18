@@ -15,6 +15,18 @@ type DispatchRow struct {
 	Slots   [4]string
 }
 
+// SparseSlots returns callable names in the live M/X order used by
+// sr_dispatch_variant. Aliases keep one position per occupied width.
+func SparseSlots(slots [4]string) (mask uint8, names []string) {
+	for i, name := range slots {
+		if name != "" {
+			mask |= 1 << i
+			names = append(names, name)
+		}
+	}
+	return
+}
+
 type compactRoute struct {
 	address uint32
 	slots   [4]string
@@ -261,13 +273,23 @@ typedef SrCallSite SrCompactCallSite;
 			fmt.Fprintf(c, "static const char *const %s[4] = {%s};\n", missingName, strings.Join(missing[:], ", "))
 		}
 		vector := "{" + strings.Join(slots[:], ", ") + "}"
+		if catalog.DirectRoutes && catalog.SparseDispatch {
+			mask, names := SparseSlots(route.slots)
+			pointer := "NULL"
+			if len(names) > 0 {
+				pointer = name + "_slots"
+				fmt.Fprintf(c, "static const SrCompactCallee %s[] = {%s};\n", pointer, strings.Join(names, ", "))
+			}
+			fmt.Fprintf(c, "const SrCompactRoute %s = {0x%06xu, 0x%xu, %s};\n", name, route.address, mask, pointer)
+			continue
+		}
 		if catalog.DirectRoutes {
 			// Some destinations have no public row. Keep all slots locally,
 			// including NULL for every missing M/X combination.
 			fmt.Fprintf(c, "const SrCompactRoute %s = {0x%06xu, %s};\n", name, route.address, vector)
 			continue
 		}
-		if index, found := registryIndex[route.slots]; found {
+		if index, found := registryIndex[route.slots]; found && !catalog.SparseDispatch {
 			vector = fmt.Sprintf("g_dispatch_table[%d].variant", index)
 		} else {
 			fmt.Fprintf(c, "static const SrCompactCallee %s_slots[4] = %s;\n", name, vector)

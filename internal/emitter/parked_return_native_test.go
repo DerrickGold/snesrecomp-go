@@ -28,7 +28,14 @@ func TestPushedDispatchAndParkedWaitNative(t *testing.T) {
 	copy(image[0x8b00:], []byte{0x8b, 0x5a, 0x6c, 0x40, 0})
 	copy(image[0x8c00:], []byte{0xe6, 0x1c, 0x4c, 0, 0x8d})
 	copy(image[0x8d00:], []byte{0x7a, 0xab, 0x6b})
+	// One JSL frame owns the whole loop. Each JML crosses banks and the
+	// dispatcher pushes a handler in DB (bank zero) before returning to it.
+	copy(image[0xe00:], []byte{0x22, 0x10, 0x8e, 0, 0xe6, 0x20, 0x60}) // JSL Fetch; INC $20; RTS
+	copy(image[0xe10:], []byte{0x5c, 0x70, 0x8e, 1})                   // JML Select
+	copy(image[0xe20:], []byte{0xca, 0xd0, 0xed, 0x6b})                // DEX; BNE Fetch; RTL
+	copy(image[0x8e70:], []byte{0x8b, 0xf4, 0x1f, 0x8e, 0x6b})         // PHB; PEA Step-1; RTL
 	ctx := codegen.NewContext()
+	ctx.PushedDispatchers = map[codegen.Variant]bool{{Address: 0x008e10}: true}
 	entries := map[byte][]config.Entry{}
 	var table, decl, source, bytes strings.Builder
 	for _, root := range []struct {
@@ -39,8 +46,10 @@ func TestPushedDispatchAndParkedWaitNative(t *testing.T) {
 		{"WebOuter", 0x008800}, {"WebContinuation", 0x008803}, {"Web", 0x008900},
 		{"WebBody", 0x008930}, {"WebCleanup", 0x008950},
 		{"ScriptOuter", 0x008a00},
+		{"LoopOuter", 0x008e00}, {"Fetch", 0x008e10}, {"Step", 0x008e20},
 		{"Dispatch", 0x018100}, {"Handler", 0x018200}, {"ParkChild", 0x018500}, {"Park", 0x018600},
 		{"ScriptDriver", 0x018b00}, {"ScriptCallback", 0x018c00}, {"ScriptCleanup", 0x018d00},
+		{"SelectHandler", 0x018e70},
 	} {
 		ctx.Names[root.pc] = root.name
 		fmt.Fprintf(&table, "{0x%06xu,{", root.pc)
@@ -118,6 +127,14 @@ int main(void) {
   r=WebOuter_M0X0(&cpu);
   if(r!=RECOMP_RETURN_NORMAL||cpu.S!=0x1fff||cpu.A!=0x5678||cpu.X!=0x2345||g_ram[0x18]!=1||g_ram[0x19]||g_cpu_return_scope||g_recomp_stack_top||g_fail) {
    fprintf(stderr,"registered continuation executed twice: r=%d S=%04x count=%u fail=%d\n",r,cpu.S,g_ram[0x18],g_fail);return 1;
+  }
+  /* More iterations than the runtime's genuine recursion limit. */
+  cpu.S=0x1ffd;cpu.PB=0x80;cpu.DB=0;cpu.X=64;cpu.host_return_valid=1;g_ram[0x20]=g_ram[0x21]=0;
+  r=LoopOuter_M0X0(&cpu);
+  if(r!=RECOMP_RETURN_NORMAL||cpu.S!=0x1fff||cpu.PB!=0x80||cpu.X||
+     g_ram[0x20]!=1||g_ram[0x21]||g_recomp_stack_top||g_cpu_return_scope||g_fail) {
+   fprintf(stderr,"pushed RTL loop r=%d S=%04x PB=%02x X=%04x depth=%d count=%u fail=%d\n",
+           r,cpu.S,cpu.PB,cpu.X,g_recomp_stack_top,g_ram[0x20],g_fail);return 1;
   }
   cpu.S=0x1ffd;cpu.PB=0x80;cpu.host_return_valid=1;g_ram[0x12]=g_ram[0x14]=0;
   r=ParkOuter_M0X0(&cpu);

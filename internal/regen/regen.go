@@ -96,6 +96,13 @@ type Options struct {
 	ShareIntersections            bool
 	OutlineFunctionEntry          bool
 	PruneProvenCallMX             bool
+	ExperimentalSparseDispatch    bool
+	ExperimentalDirectWidthDemand bool
+	ExperimentalPushedTables      bool
+	ExperimentalCallbackRecords   bool
+	ExperimentalCommandStreams    bool
+	IndirectTargetReport          string
+	IndirectSourceRanges          [][2]uint32
 	ExperimentalStoredTargets     bool
 	// ExperimentalThreadedTargets roots routines passed in a register to a
 	// call-through helper and handler addresses in threaded-interpreter scripts.
@@ -190,6 +197,8 @@ type repository struct {
 	chainOwners                        map[codegen.Variant]codegen.Variant
 	image                              rom.Image
 	readHints                          *ROMReadHints
+	directWidthDemand                  bool
+	indirect                           *indirectDiscovery
 	experimentalStoredTargets          bool
 	experimentalThreadedTargets        bool
 	collectThreaded                    bool
@@ -586,7 +595,19 @@ func Run(options Options) (Report, error) {
 	if options.CompactCode {
 		logf("compact code enabled (opcode helpers, shared dispatch and operand records)")
 	}
-	if options.ExperimentalExactDirectCallMX {
+	if options.ExperimentalSparseDispatch && options.OnlyBanks != nil {
+		return Report{}, fmt.Errorf("--experimental-sparse-dispatch requires full regeneration")
+	}
+	if options.ExperimentalDirectWidthDemand && options.ExperimentalExactDirectCallMX {
+		return Report{}, fmt.Errorf("--experimental-direct-width-demand and --experimental-exact-direct-call-mx are mutually exclusive")
+	}
+	indirect, err := newIndirectDiscovery(options)
+	if err != nil {
+		return Report{}, err
+	}
+	if options.ExperimentalDirectWidthDemand {
+		logf("direct-call M/X: experimental width demand with live-state dispatch")
+	} else if options.ExperimentalExactDirectCallMX {
 		logf("direct-call M/X: experimental global inference (not per-site proof)")
 	} else if options.PruneProvenCallMX {
 		logf("direct-call M/X: block-local status proofs with live-state fallback")
@@ -659,6 +680,8 @@ func Run(options Options) (Report, error) {
 		logf("experimental analysis overlay: seeded %d canonical entry template(s) absent from authored cfg", entryFactCounts.seeded)
 	}
 	repo.exactDirectCallMX = options.ExperimentalExactDirectCallMX
+	repo.directWidthDemand = options.ExperimentalDirectWidthDemand
+	repo.indirect = indirect
 	repo.compactCode = options.CompactCode
 	repo.clockHints = options.ClockHints
 	repo.clockWindows = options.ClockWindows
@@ -841,6 +864,14 @@ func Run(options Options) (Report, error) {
 
 	for _, bank := range repo.banks {
 		report.FinalEntries += len(bank.Config.Entries)
+	}
+	if repo.indirect != nil {
+		logf("indirect targets: %d candidate records, %d unsized or unresolved patterns", len(indirect.candidates), len(indirect.unknown))
+		if options.IndirectTargetReport != "" {
+			if err := indirect.write(options.IndirectTargetReport, repo.image); err != nil {
+				return report, err
+			}
+		}
 	}
 	if repo.readHints != nil {
 		if err := repo.readHints.write(options.ROMReadHints); err != nil {
@@ -1567,7 +1598,7 @@ func (repo *repository) discoverVariants(jobs int) (int, error) {
 				}
 				return
 			}
-			local := discoverGraphDemandEvidence(graph, task.allStarts, repo.exactDirectCallMX, repo.forceVariants)
+			local := discoverGraphDemandEvidenceWithPolicy(graph, task.allStarts, repo.exactDirectCallMX, repo.forceVariants, repo.directWidthDemand)
 			var fields []decoder.RTLFieldFact
 			var selectors []decoder.RTLSelectorFact
 			if wantRTLFields || wantRTLTables {
@@ -1601,7 +1632,7 @@ func (repo *repository) discoverVariants(jobs int) (int, error) {
 			}
 			rtlFields = append(rtlFields, fields...)
 			rtlSelectors = append(rtlSelectors, selectors...)
-			if (repo.experimentalThreadedTargets || repo.readHints != nil) && !repo.experimentalStoredTargets {
+			if (repo.experimentalThreadedTargets || repo.readHints != nil || repo.indirect != nil) && !repo.experimentalStoredTargets {
 				graphs = append(graphs, graph)
 			}
 			if repo.experimentalStoredTargets {
@@ -1687,6 +1718,9 @@ func (repo *repository) discoverVariants(jobs int) (int, error) {
 				}
 			}
 		}
+		if repo.indirect != nil {
+			repo.indirect.discover(repo, graphs, demands)
+		}
 		added := repo.applyDemands(demands)
 		if added == 0 && repo.experimentalStoredTargets {
 			// Reuse conditional native stream analysis only after the cheaper
@@ -1733,6 +1767,14 @@ func (repo *repository) discoverVariants(jobs int) (int, error) {
 }
 
 func discoverGraphDemandEvidence(graph *decoder.Graph, siblingStarts map[uint16]struct{}, exactDirectCallMX bool, forceVariants map[uint32][2]uint8) map[codegen.Variant]variantDemandEvidence {
+	return discoverGraphDemandEvidenceWithPolicy(graph, siblingStarts, exactDirectCallMX, forceVariants, false)
+}
+
+func discoverGraphDemandEvidenceWithPolicy(graph *decoder.Graph, siblingStarts map[uint16]struct{}, exactDirectCallMX bool, forceVariants map[uint32][2]uint8, directWidthDemand bool) map[codegen.Variant]variantDemandEvidence {
+	var uncertain map[decoder.DecodeKey]uint8
+	if directWidthDemand {
+		uncertain = uncertainWidths(graph)
+	}
 	result := make(map[codegen.Variant]variantDemandEvidence)
 	add := func(variant codegen.Variant, evidence variantDemandEvidence) {
 		variant.Address &= 0xffffff
@@ -1747,12 +1789,28 @@ func discoverGraphDemandEvidence(graph *decoder.Graph, siblingStarts map[uint16]
 			}
 		}
 	}
+	// A restricted demand does not grant a static proof or force a
+	// compiled callee. The emitter still selects by live M/X.
+	demandWidths := func(address uint32, key decoder.DecodeKey) {
+		unknown := uncertain[key]
+		if unknown == 0 {
+			add(codegen.Variant{Address: address, M: key.M, X: key.X}, variantDemandEvidence{})
+			return
+		}
+		for m := uint8(0); m < 2; m++ {
+			for x := uint8(0); x < 2; x++ {
+				if (unknown&0x20 != 0 || m == key.M) && (unknown&0x10 != 0 || x == key.X) {
+					add(codegen.Variant{Address: address, M: m, X: x}, variantDemandEvidence{})
+				}
+			}
+		}
+	}
 	for _, exit := range graph.BoundaryExits {
 		if graph.Instructions[exit] == nil {
 			// A byte boundary need not coincide with this variant's next
 			// instruction. Register its actual continuation without treating
 			// speculative decode demand as proof of gameplay reachability.
-			add(codegen.Variant{Address: exit.PC, M: exit.M, X: exit.X}, variantDemandEvidence{})
+			demandWidths(exit.PC, exit)
 		}
 	}
 	for _, decoded := range graph.Instructions {
@@ -1786,6 +1844,8 @@ func discoverGraphDemandEvidence(graph *decoder.Graph, siblingStarts map[uint16]
 					})
 				} else if (ins.Mnemonic == "JSL" || (ins.Mnemonic == "JMP" && ins.Mode == cpu65816.LONG)) && ins.DispatchIndexReg == "" {
 					add(codegen.Variant{Address: target, M: 1, X: 1}, variantDemandEvidence{})
+				} else if directWidthDemand && widthPreservingTable(ins) {
+					demandWidths(target, decoded.Key)
 				} else {
 					all(target)
 				}
@@ -1804,6 +1864,8 @@ func discoverGraphDemandEvidence(graph *decoder.Graph, siblingStarts map[uint16]
 					Canonical: true, Static: true, Kind: analysis.EntryRoutine,
 					Sources: []string{"static.direct_jsr"},
 				})
+			} else if directWidthDemand {
+				demandWidths(address, decoded.Key)
 			} else {
 				all(address)
 			}
@@ -1817,6 +1879,8 @@ func discoverGraphDemandEvidence(graph *decoder.Graph, siblingStarts map[uint16]
 					Canonical: true, Static: true, Kind: analysis.EntryRoutine,
 					Sources: []string{"static.direct_jsl"},
 				})
+			} else if directWidthDemand {
+				demandWidths(ins.Operand, decoded.Key)
 			} else {
 				all(ins.Operand)
 			}
@@ -1826,6 +1890,8 @@ func discoverGraphDemandEvidence(graph *decoder.Graph, siblingStarts map[uint16]
 					Canonical: true, Static: true, Kind: analysis.EntryTailTarget,
 					Sources: []string{"static.direct_long_jump"},
 				})
+			} else if directWidthDemand {
+				demandWidths(ins.Operand, decoded.Key)
 			} else {
 				all(ins.Operand)
 			}
@@ -1837,7 +1903,7 @@ func discoverGraphDemandEvidence(graph *decoder.Graph, siblingStarts map[uint16]
 			if graph.Instructions[successor] != nil {
 				continue
 			}
-			add(codegen.Variant{Address: successor.PC, M: successor.M, X: successor.X}, variantDemandEvidence{})
+			demandWidths(successor.PC, successor)
 		}
 	}
 	return result
@@ -2035,12 +2101,16 @@ func (repo *repository) inferExitMX(jobs int) (bool, int) {
 			if err != nil {
 				return
 			}
-			if _, complete := decoder.AnalyzeExitModes(graph, current); !complete {
-				return
-			}
 			exit := decoder.AnalyzeExitMX(graph, current)
 			if (exit.M < 0 || exit.X < 0) && !computedReturnExitChain(graph, current) {
-				return // unrelated legacy mixed-mode summaries are a separate migration
+				if !repo.directWidthDemand {
+					return // unchanged legacy mixed-exit policy
+				}
+				// Distinguish multiple observed returns from an incomplete
+				// walk. Only the former justifies a new live-width fork.
+				if modes, complete := decoder.AnalyzeExitModes(graph, current); !complete || len(modes) < 2 {
+					return
+				}
 			}
 			if exit.M == int8(entry.EntryMX.M&1) && exit.X == int8(entry.EntryMX.X&1) {
 				return
@@ -2381,6 +2451,9 @@ func (repo *repository) functionOptions(bank *bankState, entry config.Entry, dec
 	context.DSP1ProjectionIR = repo.dsp1ProjectionIR
 	context.ShareResolvedDispatch = repo.shareResolvedDispatch
 	context.ExactDirectCallMX = repo.exactDirectCallMX
+	if repo.indirect != nil {
+		context.PushedDispatchers = repo.indirect.helpers
+	}
 	excludes := make([][2]uint16, 0, len(bank.Config.ExcludeRanges))
 	for _, r := range bank.Config.ExcludeRanges {
 		excludes = append(excludes, [2]uint16{r.Start, r.End})

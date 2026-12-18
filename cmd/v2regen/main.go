@@ -904,6 +904,23 @@ func regenerate(args []string) error {
 	outlineFunctionEntry := flags.Bool("outline-function-entry", false, "move generated function entry bookkeeping into the runtime")
 	pruneProvenCallMX := flags.Bool("prune-proven-call-mx", false, "prune impossible direct-call M/X cases using block-local proofs")
 	exactDirectCallMX := flags.Bool("experimental-exact-direct-call-mx", false, "globally inferred direct-call widths, independent of analysis facts; not per-site proofs (isolated output required)")
+	sparseDispatch := flags.Bool("experimental-sparse-dispatch", false, "omit null width slots in the public registry (requires SNESRECOMP_SPARSE_DISPATCH=1 throughout the build)")
+	directWidthDemand := flags.Bool("experimental-direct-width-demand", false, "reduce speculative direct-call variants while retaining live-width dispatch (isolated output required)")
+	pushedTables := flags.Bool("experimental-pushed-tables", false, "discover constant-pointer tables consumed by pushed returns and trampoline their dispatchers")
+	callbackRecords := flags.Bool("experimental-callback-records", false, "discover indexed callback writes from literals and fixed-stride records")
+	commandStreams := flags.Bool("experimental-command-streams", false, "discover inline code and callback operands in byte-command streams")
+	indirectReport := flags.String("indirect-target-report", "", "write open indirect candidates, evidence, filters and unresolved patterns as JSON")
+	var indirectRanges [][2]uint32
+	flags.Func("indirect-source-range", "admit indirect roots sourced in BB:AAAA-BB:AAAA (inclusive, repeatable)", func(s string) error {
+		lo, hi, pair := strings.Cut(s, "-")
+		a, ok := parseRegionPC(lo)
+		b, valid := parseRegionPC(hi)
+		if !pair || !ok || !valid || a > b {
+			return fmt.Errorf("invalid --indirect-source-range %q, expected BB:AAAA-BB:AAAA", s)
+		}
+		indirectRanges = append(indirectRanges, [2]uint32{a, b})
+		return nil
+	})
 	storedTargets := flags.Bool("experimental-stored-targets", false, "emit open literal handler-slot address references as cold AOT roots; not a closed target proof (use isolated output)")
 	scriptCalls := flags.String("experimental-script-calls", "", "discover indexed calls with auto or load a contract from PATH and emit script_calls.h (full compact shipping)")
 	threadedContinuations := flags.Bool("experimental-threaded-continuations", false, "join ROM-linked handlers using guarded live targets (requires threaded targets and compact shipping)")
@@ -989,7 +1006,7 @@ func regenerate(args []string) error {
 	if *noHLEHooks && useProvenAnalysis {
 		return errors.New("--no-hle-hooks cannot reuse --experimental-proven-analysis or --analysis-db facts from a different hook configuration")
 	}
-	if useProvenAnalysis || *exactDirectCallMX || *storedTargets || *threadedTargets || *parkedWaits || *internalTails || len(observedCensus) > 0 {
+	if useProvenAnalysis || *sparseDispatch || *directWidthDemand || *pushedTables || *callbackRecords || *commandStreams || *exactDirectCallMX || *storedTargets || *threadedTargets || *parkedWaits || *internalTails || len(observedCensus) > 0 {
 		requestedOutput, pathErr := filepath.Abs(*outDir)
 		if pathErr != nil {
 			return fmt.Errorf("resolve --out-dir: %w", pathErr)
@@ -1083,6 +1100,13 @@ func regenerate(args []string) error {
 		ShareIntersections:            *shareIntersections,
 		OutlineFunctionEntry:          *outlineFunctionEntry,
 		PruneProvenCallMX:             *pruneProvenCallMX,
+		ExperimentalSparseDispatch:    *sparseDispatch,
+		ExperimentalDirectWidthDemand: *directWidthDemand,
+		ExperimentalPushedTables:      *pushedTables,
+		ExperimentalCallbackRecords:   *callbackRecords,
+		ExperimentalCommandStreams:    *commandStreams,
+		IndirectTargetReport:          *indirectReport,
+		IndirectSourceRanges:          indirectRanges,
 		ExperimentalStoredTargets:     *storedTargets,
 		ExperimentalThreadedTargets:   *threadedTargets,
 		ExperimentalThreadedLinks:     *threadedContinuations,

@@ -90,6 +90,45 @@ diagnostics, and game replays. Use the block-local option on its own for this
 comparison. The experimental global inference flag takes precedence when both
 are enabled.
 
+## Limiting direct-call variant discovery
+
+For an isolated whole-program size experiment, run
+
+```sh
+snesrecomp-go/build/v2regen regen --rom game.sfc --cfg-dir recomp \
+  --out-dir build/gen-widths --experimental-direct-width-demand
+```
+
+This opt-in switch follows decoded M/X widths through direct JSR, JSL and
+long JMP targets during discovery. It also follows closed JMP (abs,X)
+tables of near addresses when the table matches the instruction operand
+and the dispatch preserves P. Open or synthetic table transfers retain
+their usual policy. Each additional caller can demand more widths.
+Authored roots and forced variants remain in effect. Ordinary calls
+keep their live M/X checks and compact routes. Long jumps keep their
+existing transfer policy, which can bind a compiled destination directly.
+Local proofs from `-fprune-proven-call-mx` can still specialize a call.
+Use `--experimental-exact-direct-call-mx` separately to experiment with
+forcing the inferred variant at direct call sites.
+
+A status restore, emulation-mode exchange, software interrupt or indirect
+subroutine call makes both bits uncertain. Branches merge that uncertainty.
+REP and SEP re-establish each affected bit independently. A direct call
+entered with uncertain widths can change both on return. When decoded
+exits disagree about one width, the caller follows both continuations
+at the same PC and keeps the other width fixed. When both bits vary,
+the caller conservatively follows all four combinations, even if the
+observed bits were correlated. An incomplete exit analysis supplies
+no new summary.
+
+Discovery still assumes the configured roots, instruction boundaries and
+direct-call exit summaries. An unseen indirect caller, a hook that changes
+status or a misdecoded continuation can still require a missing variant.
+The guard diagnoses the missing width without executing an arbitrary
+survivor. Retain externally reachable roots and test alternate routes,
+interrupts and resets before adopting a smaller build. Compare the final
+linked size as well as the number of variants.
+
 ## Inventorying code regions before paging
 
 `v2regen regen --region-report FILE` writes an optional JSON report from the

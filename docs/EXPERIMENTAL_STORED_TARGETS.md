@@ -37,6 +37,75 @@ diagnostic stub in the report. `--allow-stubs` permits generation to finish;
 it does not provide an interpreter fallback or make that body executable.
 Treat any executed missing-body diagnostic as a failed bring-up check.
 
+## Pushed tables, callback records and command bytes
+
+`v2regen regen` offers three independent, experimental discovery switches.
+They run before ordinary and compact emission. They are off at every
+optimization level. Use the complete bank configuration and a separate
+output directory.
+
+```sh
+mkdir -p build
+v2regen regen --rom game.sfc --cfg-dir recomp --out-dir build/discovery \
+  --experimental-pushed-tables --experimental-callback-records \
+  --experimental-command-streams --indirect-target-report build/roots.json
+```
+
+- `--experimental-pushed-tables` joins a constant address and bank written
+  to a direct-page pointer with the masked, scaled index used by a reader.
+  The reader pushes a word for RTS, or a bank followed by a word for RTL.
+  Discovery follows the selected record stride and accounts for the return
+  increment. A guard stops the scan at an invalid record, a mapping boundary,
+  known code or the selector limit. For a recognized cross-bank JML into the
+  dispatcher, the generated tail transfer retires the jumping activation
+  before entering the helper. A sequence of commands can then reuse the
+  same guest return owner without building a chain of host calls. The guest
+  stack, live-width lookup and recursion guard still apply.
+- `--experimental-callback-records` connects decoded RTL readers to
+  address/bank writes, including absolute indexed stores, staging copies
+  and fixed-stride ROM records. It uses the widths at the consuming RTL.
+  Matching field offsets across routines is a hypothesis about their
+  direct pages, data banks and object layouts. It cannot establish aliasing.
+- `--experimental-command-streams` looks for byte selectors, cursor
+  updates, inline code and handler-installed callback addresses. It includes
+  pushed tables fed directly by an indexed stream. Enable
+  `--experimental-pushed-tables` to cover other selectors too. The walker
+  follows known advances from literal or table-derived cursors, including
+  nested stream changes. It can recognize inline returns, saved cursors,
+  stacked calls and field writes. Unresolved cursor changes end that path.
+  There is also a speculative scan within identified stream banks. It
+  requires additional evidence such as a decoded return to the end of a
+  snippet. This can still find an operand that resembles a command.
+
+Each round adds candidate entries to the normal decode worklist. An entry
+can expose a writer or dispatcher in another bank on the next round.
+Configured widths and overrides take precedence. A destination bank needs
+a configuration file even if it contains only a bank declaration.
+New entries are open candidates. They cannot authorize pruning a different
+target, replacing an indirect call with a direct call, or assuming a
+complete command grammar.
+
+### Reviewing the inventory
+
+`--indirect-target-report FILE` writes versioned JSON with the ROM SHA-256,
+a sorted `candidates` array and `unknown` diagnostics for unresolved stream
+advances. Each row includes a hexadecimal `target`, `site` (consumer),
+`source` (record or writer), numeric `m` and `x`, a `kind` and a `status`.
+Repeated destinations can have several witnesses. Count unique
+`(target, m, x)` tuples for coverage. A `requested` row was submitted to
+discovery and may already be reachable by another edge. Check the emitted
+registry and any traps separately. Other statuses identify authored entries,
+filters, blocked regions, unconfigured banks and unmapped addresses.
+
+For a smaller inventory, repeat `--indirect-source-range BB:AAAA-BB:AAAA`
+to restrict the **sources** of newly requested entries to inclusive ranges.
+Excluded records remain visible as `filtered`. Normal direct edges and
+configured entries remain active. A range can omit needed callbacks.
+Use [width demand](ANALYSIS_USAGE.md) separately to experiment with a
+smaller transitive closure. Verify the linked size, alternate commands,
+interrupts, restarts and missing-width diagnostics before adopting either
+setting.
+
 ## Threaded code
 
 `--experimental-threaded-targets` is a separate opt-in for shapes whose

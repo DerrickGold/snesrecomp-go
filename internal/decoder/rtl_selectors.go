@@ -9,6 +9,7 @@ type RTLSelectorFact struct {
 	table    uint32
 	selector uint8
 	call     bool
+	site     DecodeKey
 }
 
 // RTLSelectorFacts records only adjacent LDA #byte / JSL pairs. An entry
@@ -43,7 +44,7 @@ func RTLSelectorFacts(g *Graph, options Options, dispatchBank bool) []RTLSelecto
 		nativeReturnBlocked(g.Entry.PC, rtl.PC, options) {
 		return facts
 	}
-	return append(facts, RTLSelectorFact{entry: g.Entry.PC, table: a[10]})
+	return append(facts, RTLSelectorFact{entry: g.Entry.PC, table: a[10], site: rtl})
 }
 
 // Permit a guard before selector arithmetic only along a decoded path that
