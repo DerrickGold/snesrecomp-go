@@ -3,12 +3,35 @@ package codegen
 import (
 	"fmt"
 	"math/bits"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/DerrickGold/snesrecomp-go/internal/ir"
 )
+
+// PackedExecutor describes the rank order used to assign packed IDs,
+// before optional placement swaps. Counts are static instruction uses.
+type PackedExecutor struct {
+	HandlerUses     []int `json:"handler_uses"`
+	PrimaryHandlers int   `json:"primary_handlers"`
+	SecondaryCalls  bool  `json:"secondary_calls"`
+	AutoSplit       bool  `json:"auto_split"`
+}
+
+// PackedExecutor returns a snapshot of the last emitted executor. Whole-run
+// promotion can remove every remaining run, in which case there is none.
+func (catalog *CompactCatalog) PackedExecutor() *PackedExecutor {
+	catalog.mu.Lock()
+	defer catalog.mu.Unlock()
+	if catalog.packedExecutor == nil {
+		return nil
+	}
+	result := *catalog.packedExecutor
+	result.HandlerUses = slices.Clone(result.HandlerUses)
+	return &result
+}
 
 type compactRunArg struct {
 	width int
@@ -110,9 +133,11 @@ func (catalog *CompactCatalog) writeCompactRuns(h, c *strings.Builder, used map[
 
 func (catalog *CompactCatalog) writeRunSites(h, c *strings.Builder, used map[string]bool, files map[string]string) {
 	evidence := catalog.regionCounts(used)
+	var executor *PackedExecutor
 	defer func() {
 		catalog.mu.Lock()
 		catalog.emissionCounts = evidence
+		catalog.packedExecutor = executor
 		catalog.mu.Unlock()
 	}()
 
@@ -207,8 +232,10 @@ func (catalog *CompactCatalog) writeRunSites(h, c *strings.Builder, used map[str
 	// Record ID 0 ends a run. ID 1 selects an optional native span. The 255 escape carries
 	// a full 16-bit ID or a proven byte index relative to 255. All multibyte record fields are little-endian.
 	ids := make(map[string]uint32, len(keys))
+	uses := make([]int, len(keys))
 	for i, key := range keys {
 		ids[key] = uint32(i + 2)
+		uses[i] = counts[key]
 	}
 	cursor := "(code)"
 	if catalog.PackedLiterals {
@@ -224,6 +251,14 @@ func (catalog *CompactCatalog) writeRunSites(h, c *strings.Builder, used map[str
     sr_compact_run((cpu), ` + cursor + `); \
 } while (0)
 `)
+	if catalog.ClockHints {
+		h.WriteString(`#define sr_compact_run_block_clocked(cpu, code, token) do { \
+    cpu_trace_block_clocked((cpu), (token)); \
+    WatchdogCheck(); \
+    sr_compact_run((cpu), ` + cursor + `); \
+} while (0)
+`)
+	}
 	// Establish all encodings before selecting whole runs. The optional
 	// placement plan then trades equal-width IDs among remaining handlers.
 	allNames := names
@@ -335,6 +370,18 @@ static inline uint32 sr_compact_read_operand(const uint8 *p, unsigned bytes) {
 	// bodies only after their IDs and operand widths have been fixed.
 	cutoff := catalog.PackedFastCount + 2 // 0 stops, 1 is reserved
 	split := catalog.PackedFastCount > 0 && len(keys) > catalog.PackedFastCount
+	// Capture only once it is certain that an executor will be emitted.
+	// Address families use the requested cutoff when grouping templates,
+	// so their ranks need not survive a change to that cutoff.
+	executor = &PackedExecutor{
+		HandlerUses: uses, PrimaryHandlers: len(keys),
+		SecondaryCalls: split && catalog.PackedSecondaryCalls,
+		AutoSplit: len(keys) > 1 && catalog.PackedFastCount == 0 &&
+			catalog.Placement == nil && !catalog.PackedFamilies,
+	}
+	if split {
+		executor.PrimaryHandlers = catalog.PackedFastCount
+	}
 	var bus *strings.Replacer
 	if split && catalog.PackedSecondaryCalls {
 		bus = writeSharedPackedBus(c, keys[:catalog.PackedFastCount], operations)

@@ -125,6 +125,7 @@ type FunctionResult struct {
 	IndexedReturn             *ir.ThreadedReturn
 	threaded                  *threadedBody
 	entryHeads                map[string]entryHead
+	clockRestarts             map[decoder.DecodeKey][]decoder.DecodeKey
 	NestedFlow                *ir.RoutineFlow
 	SummaryObstacle           string
 	LeafEffects               *ir.LeafSummary
@@ -227,7 +228,7 @@ func findGarbageEvidence(image rom.Image, bank byte, start uint16, entryM, entry
 	var result []GarbageEvidence
 	for _, pair := range [][2]uint8{{entryM ^ 1, entryX}, {entryM, entryX ^ 1}} {
 		pair[0], pair[1] = pair[0]&1, pair[1]&1
-		sibling, err := decoder.DecodeFunction(image, bank, start, pair[0], pair[1], decoder.Options{End: end})
+		sibling, err := decoder.DecodeFunction(image, bank, start, pair[0], pair[1], decoder.Options{End: end, Code: graph.Code})
 		if err != nil {
 			continue
 		}
@@ -282,7 +283,7 @@ func findEquivalentVariants(image rom.Image, bank byte, start uint16, entryM, en
 		if pair == from {
 			continue
 		}
-		sibling, err := decoder.DecodeFunction(image, bank, start, pair[0], pair[1], decoder.Options{End: end})
+		sibling, err := decoder.DecodeFunction(image, bank, start, pair[0], pair[1], decoder.Options{End: end, Code: graph.Code})
 		if err != nil {
 			continue
 		}
@@ -496,6 +497,7 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 			}
 		}
 	}
+	context.Code = decodeOptions.Code
 	context.ROMMapper = image.Mapper()
 	context.CurrentName = name
 	context.StripEntryNames = options.StripEntryNames
@@ -843,7 +845,7 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 								}
 							}
 						}
-						poll := memoryPollWait(block, *taken) + upload
+						poll := memoryPollWait(controlFlow, block, *taken) + upload
 						if wordShuttle == nil && compact && context.Compact.Semantic.BeamPolls &&
 							context.StripEntryNames && *taken == block.Entry && beamPoll(instructions) {
 							// Inspect the bank used by the read before a WRAM poll
@@ -875,7 +877,7 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 					} else if instruction.Mnemonic == "JMP" && instruction.Mode == cpu65816.LONG {
 						targetAddress := instruction.Operand & 0xffffff
 						targetName := context.Names[targetAddress]
-						if targetName == "" && !validROMCodeAddress(image, targetAddress) {
+						if targetName == "" && !validROMCodeAddress(decodeOptions.Code, image, targetAddress) {
 							lines = append(lines, fmt.Sprintf(
 								"return cpu_trace_unresolved_stub_trap(cpu, 0x%06x, \"bank_%02X_%04X\"); /* cross-bank JML target is outside the mapper's ROM domain */",
 								targetAddress, byte(targetAddress>>16),
@@ -886,15 +888,9 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 						if targetName == "" {
 							targetName = fmt.Sprintf("bank_%02X_%04X", byte(targetAddress>>16), uint16(targetAddress))
 						}
-						// The JML can follow a width-restoring instruction such as PLP
-						// inside this CFG block. key.M/X describe the block entry;
-						// instruction.M/X are the live widths at the transfer itself.
-						m, x := instruction.M&1, instruction.X&1
-						context.Demands[codegen.Variant{Address: targetAddress, M: m, X: x}] = struct{}{}
-						suffixName := fmt.Sprintf("%s_M%dX%d", targetName, m, x)
 						lines = append(lines,
 							fmt.Sprintf("cpu->PB = 0x%02X; /* JML into bank $%02X */", byte(targetAddress>>16), byte(targetAddress>>16)),
-							tailCallStatement(context, suffixName+"(cpu)", fmt.Sprintf("/* tail-call cross-bank into %s at $%06X (JML unresolved successor) */", suffixName, targetAddress), nil),
+							longJumpTail(context, instruction, targetAddress, targetName),
 						)
 					} else {
 						lines = append(lines, fmt.Sprintf("return cpu_trace_unresolved_goto_trap(cpu, 0x%06X, 0x%06X, \"%s\", \"unknown\");", key.PC&0xffffff, instruction.Operand&0xffffff, name))
@@ -1153,6 +1149,15 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 			}
 			if passes.Loops {
 				loops = planCounters(flow, order, blockLines, barriers)
+				if context.Compact.ClockWindows && context.Compact.ClockHints && options.Promoted == nil {
+					added, err := result.emitClockWindows(context.Compact, flow, controlFlow, order, blockLines, barriers, loops)
+					if err != nil {
+						return result, fmt.Errorf("%s: %w", name, err)
+					}
+					if added {
+						blocked = barriers
+					}
+				}
 			}
 			if passes.Chains {
 				blocked = barriers
@@ -1189,7 +1194,8 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 			order = packFlowChecked(context.Compact, flow, order, blockLines, blocked, skip)
 		}
 		if len(loops) > 0 {
-			emitCounters(context.Compact, loops, order, blockLines)
+			// Promoted entries can remap natural block positions later.
+			emitCounters(context.Compact, context.Compact.ClockHints && options.Promoted == nil, loops, order, blockLines)
 		}
 	}
 	if err := emitRegionState(context.Compact, pending, order, blockLines); err != nil {
@@ -1544,12 +1550,19 @@ func emitDecodedBody(order []decoder.DecodeKey, blockLines map[decoder.DecodeKey
 
 func emitBlockStatements(key decoder.DecodeKey, lines []string) []string {
 	var statements []string
+	// A timed loop can retire a prefix and fall through to the remaining
+	// iterations. Native and packed roots must both charge the ordinary
+	// marker *after* that decision, including when the guard declines.
+	for len(lines) != 0 && (strings.HasPrefix(lines[0], "if (sr_compact_counted_loop_") || strings.HasPrefix(lines[0], "switch (sr_compact_clock_window_")) {
+		statements = append(statements, "    "+lines[0])
+		lines = lines[1:]
+	}
 	first := 0
 	for first+1 < len(lines) && (strings.HasPrefix(lines[first], "if (sr_compact_region_state_") || strings.HasPrefix(lines[first], "if (sr_compact_scatter_") || strings.HasPrefix(lines[first], "if (sr_compact_counted_loop_") || strings.HasPrefix(lines[first], "{ int _cb = sr_compact_callback_")) {
 		first++
 	}
 	if len(lines) == 0 || !(strings.HasPrefix(lines[first], "sr_compact_run_block(cpu, ") || strings.HasPrefix(lines[first], "for (uint32 _brk_pc = ")) {
-		statements = []string{fmt.Sprintf("    cpu_trace_block(cpu, 0x%06X);", key.PC&0xffffff), "    WatchdogCheck();"}
+		statements = append(statements, fmt.Sprintf("    cpu_trace_block(cpu, 0x%06X);", key.PC&0xffffff), "    WatchdogCheck();")
 	}
 	for _, line := range lines {
 		if strings.HasPrefix(strings.TrimSpace(line), "return") {
@@ -1749,6 +1762,24 @@ func gotoOrTail(context *codegen.Context, functionName string, bank byte, source
 	return fmt.Sprintf("return cpu_trace_unresolved_goto_trap(cpu, 0x%06X, 0x%06X, \"%s\", \"%s\");", source.PC&0xffffff, targetAddress, functionName, label(target))
 }
 
+// JML can follow PLP inside this block. Use the widths at the transfer,
+// then consult the same survivor map as JSR/JSL. A speculative decode may
+// have lost its width to split-immediate pruning. In that case transfer
+// with the live flags, preserving the existing frame and the new PB.
+// The sparse registry diagnoses missing widths instead of guessing one.
+func longJumpTail(context *codegen.Context, instruction *cpu65816.Instruction, address uint32, name string) string {
+	pair, ok := context.RouteVariant(address, instruction.M, instruction.X)
+	if !ok {
+		return runtimeTailStatement(context, fmt.Sprintf("0x%06xu", address),
+			fmt.Sprintf("0x%06xu", instruction.Address&0xffffff),
+			"/* JML after width pruning: live M/X, existing hardware frame */", false)
+	}
+	context.Demands[codegen.Variant{Address: address, M: pair[0], X: pair[1]}] = struct{}{}
+	suffixName := fmt.Sprintf("%s_M%dX%d", name, pair[0], pair[1])
+	return tailCallStatement(context, suffixName+"(cpu)",
+		fmt.Sprintf("/* tail-call cross-bank into %s at $%06X (JML unresolved successor) */", suffixName, address), nil)
+}
+
 // tailCallStatement preserves the active routine's hardware return frame.
 // Same-bank tail transfers need a trampoline: a dispatched frame
 // yields to the existing driving loop, while a paired root starts a local
@@ -1781,8 +1812,8 @@ func runtimeTailStatement(context *codegen.Context, target, source, comment stri
 	return fmt.Sprintf("{ if (!_hrv) { cpu->host_return_valid = _hrv; cpu_tailcall_inherit_return_context(_entry_s, _hrv); cpu_tailcall_request(%s, _entry_s, %s); RecompStackPop(); return RECOMP_RETURN_TAILCALL; } RecompStackPop(); return cpu_dispatch_paired_tail_from(cpu, %s, _entry_s, _hrv, %s); }  %s", target, source, target, source, comment)
 }
 
-func validROMCodeAddress(image rom.Image, address uint32) bool {
-	offset, err := image.Offset(byte(address>>16), uint16(address))
+func validROMCodeAddress(code *rom.CodeMap, image rom.Image, address uint32) bool {
+	offset, err := code.Offset(image, byte(address>>16), uint16(address))
 	return err == nil && offset >= 0 && offset < len(image)
 }
 

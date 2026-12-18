@@ -11,6 +11,9 @@ import (
 // or to assume that a call, stack slot, or memory access is unobservable.
 func (g *Graph) DescribePatterns() {
 	g.Lookups, g.IndexedLoops = nil, nil
+	if g.Algorithms != nil && g.Algorithms.graph == g {
+		g.Algorithms.Math = g.Algorithms.describeMath()
+	}
 	for id := range g.Nodes {
 		n := &g.Nodes[id]
 		if n.Owner == id && len(n.Body) != 0 && savedStatus(n.Body[0]) {

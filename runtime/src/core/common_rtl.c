@@ -458,6 +458,12 @@ void RtlSaveSnapshot(const char *filename) {
     FILE *file;
     FileSaveLoad state;
     if (filename == NULL || g_snes == NULL) return;
+#if SNESRECOMP_SUPERFX
+    if (g_snes->cart && g_snes->cart->chip == SR_CART_CHIP_SUPERFX) {
+        fprintf(stderr, "Super FX snapshots are unsupported; %s left unchanged\n", filename);
+        return;
+    }
+#endif
     file = sr_fopen(filename, "wb");
     if (file == NULL) return;
     state.base.func = file_saveload;
@@ -486,6 +492,9 @@ bool RtlLoadSnapshot(const char *filename) {
     FileSaveLoad state;
     MemorySaveLoad backup;
     if (filename == NULL || g_snes == NULL) return false;
+#if SNESRECOMP_SUPERFX
+    if (g_snes->cart && g_snes->cart->chip == SR_CART_CHIP_SUPERFX) return false;
+#endif
     file = sr_fopen(filename, "rb");
     if (file == NULL) return false;
     if (fread(header, sizeof(header), 1u, file) != 1u) {
@@ -584,7 +593,7 @@ static inline uint32 rom_offset(uint32 address) {
     SrCartMapping mapping = SR_CART_MAPPING_LOROM;
     SrCartAddress decoded;
     if (g_snes != NULL && g_snes->cart != NULL)
-        mapping = (SrCartMapping)g_snes->cart->type;
+        mapping = cart_bank_mapping(g_snes->cart, (uint8)(address >> 16));
     decoded = sr_cart_map_read(mapping, (uint8)(address >> 16),
                                (uint16)address, size, 0u);
     if (decoded.region != SR_CART_REGION_ROM) {
@@ -802,6 +811,12 @@ void WriteReg(uint16 reg, uint8 value) {
     } else if (reg >= 0x4300u && reg < 0x4380u) {
         dma_write(g_dma, reg, value);
     } else {
+#if SNESRECOMP_SUPERFX
+        if (g_snes && g_snes->cart && g_snes->cart->gsu) {
+            snes_writeReg(g_snes, reg, value);
+            return;
+        }
+#endif
         observe_register_access(true, reg, value);
     }
 }
@@ -825,6 +840,10 @@ uint8 ReadReg(uint16 reg) {
     if (reg >= 0x4200u && reg < 0x4220u)
         return recomp_read_internal_reg(reg);
     if (reg >= 0x4300u && reg < 0x4380u) return dma_read(g_dma, reg);
+#if SNESRECOMP_SUPERFX
+    if (g_snes && g_snes->cart && g_snes->cart->gsu)
+        return snes_readReg(g_snes, reg);
+#endif
     observe_register_access(false, reg, 0u);
     return 0u;
 }
@@ -850,7 +869,9 @@ uint16 ReadRegWord(uint16 reg) {
         observe_register_access(false, (uint16)(reg + 1u), high);
         return (uint16)low | ((uint16)high << 8);
     }
-    return (uint16)ReadReg(reg) | ((uint16)ReadReg((uint16)(reg + 1u)) << 8);
+    /* High-byte register reads can acknowledge interrupts ($3031). */
+    const uint8 low = ReadReg(reg);
+    return (uint16)low | ((uint16)ReadReg((uint16)(reg + 1u)) << 8);
 }
 
 void WriteRegWord(uint16 reg, uint16 value) {

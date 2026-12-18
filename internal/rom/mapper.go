@@ -89,6 +89,10 @@ func (image Image) Header() Header {
 
 func (image Image) Mapper() Mapper { return image.Header().Mapper }
 
+// SuperFX identifies a supported Super FX cartridge header. It does not
+// imply support for the board in the ordinary CPU mapper.
+const SuperFX = "superfx"
+
 // Chip names the coprocessor on the cartridge, or is empty. Only a header with
 // a valid checksum pair counts.
 func (image Image) Chip() string {
@@ -97,8 +101,16 @@ func (image Image) Chip() string {
 		return ""
 	}
 	p := image[h.Offset:]
-	if (uint16(p[0x1c])|uint16(p[0x1d])<<8)^(uint16(p[0x1e])|uint16(p[0x1f])<<8) == 0xffff && p[0x16] >= 3 && p[0x16] <= 5 {
+	if (uint16(p[0x1c])|uint16(p[0x1d])<<8)^(uint16(p[0x1e])|uint16(p[0x1f])<<8) != 0xffff {
+		return ""
+	}
+	switch p[0x16] {
+	case 3, 4, 5:
 		return "dsp"
+	case 0x13, 0x14, 0x15, 0x1a:
+		if h.Offset == 0x7fc0 && (p[0x15] == 0x20 || p[0x15] == 0x30) {
+			return SuperFX
+		}
 	}
 	return ""
 }
@@ -121,6 +133,9 @@ func (image Image) ValidateMapping() error {
 			// $00-$02 are plain ROM boards. $03-$05 add a DSP coprocessor, which
 			// the runtime models as a cartridge device: generated code reaches it
 			// through ordinary bus reads and writes.
+			if image.Chip() == SuperFX {
+				return fmt.Errorf("unsupported Super FX cartridge for ordinary 65816 regeneration: use v2regen regen --superfx for type $13 and v2regen gsu for separate GSU translation")
+			}
 			if p[0x16] > 5 {
 				return fmt.Errorf("unsupported cartridge extension type $%02X at header $%X", p[0x16], h.Offset)
 			}

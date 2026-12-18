@@ -28,6 +28,10 @@ bool snes_loadRom(Snes *snes, const uint8_t *data, int length) {
         (image.info.mapping == SR_CART_MAPPING_HIROM ||
          (image.data[0x7fd5u] == 0x20u && image.data[0x7fd6u] == 0x03u)))
         cart_set_chip(snes->cart, SR_CART_CHIP_DSP1);
+#if SNESRECOMP_SUPERFX
+    if (loaded && image.info.superfx)
+        cart_set_chip(snes->cart, SR_CART_CHIP_SUPERFX);
+#endif
     sr_rom_release(&image);
     return loaded;
 }

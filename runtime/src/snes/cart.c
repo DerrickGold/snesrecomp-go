@@ -1,11 +1,9 @@
 #include "cart.h"
 #include "cart_map_internal.h"
+#include "cart_rom.h"
 #include "dsp1.h"
 #include "runner_internal.h"
 #include "saveload.h"
-#if SNESRECOMP_ROM_SHADOW || SNESRECOMP_ROM_PAGING
-#include "snesrecomp/platform_hooks.h"
-#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -53,6 +51,9 @@ static void detach_dsp1(Cart *cart) {
 void cart_set_chip(Cart *cart, SrCartChip chip) {
     if (cart == NULL) return;
     if (chip != SR_CART_CHIP_DSP1) detach_dsp1(cart);
+#if SNESRECOMP_SUPERFX
+    if (chip != SR_CART_CHIP_SUPERFX) cart->gsu = NULL;
+#endif
     cart->chip = (uint8_t)chip;
 }
 
@@ -70,6 +71,9 @@ void cart_reset(Cart *cart) {
     /* Battery-backed SRAM and immutable ROM both survive console reset. The
      * coprocessor shares the console's reset line. */
     if (cart != NULL && cart->dsp1 != NULL) cart->dsp1_ops->reset(cart->dsp1);
+#if SNESRECOMP_SUPERFX
+    if (cart != NULL && cart->gsu != NULL) sr_gsu_reset(cart->gsu);
+#endif
 }
 
 void cart_load(Cart *cart, int type, uint8_t *rom, int rom_size, int ram_size) {
@@ -121,11 +125,24 @@ bool cart_load_paged(Cart *cart, int type, int rom_size, int ram_size) {
 }
 #endif
 
+#if SNESRECOMP_SUPERFX
+uint8_t cart_read_rom_at(void *ctx, uint32_t offset) {
+    return cart_rom_checked_byte(ctx, offset);
+}
+#endif
+
 uint8_t cart_read(Cart *cart, uint8_t bank, uint16_t address) {
     if (cart == NULL) {
         return 0u;
     }
     if (cart_chip_window(cart, bank, address)) {
+#if SNESRECOMP_SUPERFX
+        if (cart->chip == SR_CART_CHIP_SUPERFX) {
+            if (!cart->gsu) return 0u;
+            if (!sr_gsu_maps(bank, address)) return sr_gsu_blocked_rom(address);
+            return sr_gsu_read(cart->gsu, bank, address);
+        }
+#endif
         if (cart->dsp1 == NULL) {
             report_missing_dsp1();
             return 0u;
@@ -133,16 +150,12 @@ uint8_t cart_read(Cart *cart, uint8_t bank, uint16_t address) {
         return cart->dsp1_ops->read(cart->dsp1, (address & cart_dsp1_select(cart)) != 0u);
     }
     const SrCartAddress mapped = sr_cart_map_read_inline(
-        (SrCartMapping)cart->type, bank, address, cart->romSize, cart->ramSize);
+        cart_bank_mapping(cart, bank), bank, address, cart->romSize, cart->ramSize);
+    if (mapped.region == SR_CART_REGION_ROM) {
 #if SNESRECOMP_ROM_PAGING
-    if (mapped.region == SR_CART_REGION_ROM && cart->romSize && !cart->rom)
-        return sr_platform_rom_read8(mapped.offset);
-#endif
-    if (mapped.region == SR_CART_REGION_ROM && cart->rom != NULL) {
-#if SNESRECOMP_ROM_SHADOW
-        return sr_platform_rom_shadow_read8(mapped.offset, cart->rom[mapped.offset]);
+        return cart_rom_byte(cart, mapped.offset);
 #else
-        return cart->rom[mapped.offset];
+        if (cart->rom) return cart_rom_byte(cart, mapped.offset);
 #endif
     }
     if (mapped.region == SR_CART_REGION_SRAM && cart->ram != NULL) {
@@ -157,6 +170,13 @@ void cart_write(Cart *cart, uint8_t bank, uint16_t address, uint8_t value) {
         return;
     }
     if (cart_chip_window(cart, bank, address)) {
+#if SNESRECOMP_SUPERFX
+        if (cart->chip == SR_CART_CHIP_SUPERFX) {
+            if (cart->gsu && sr_gsu_maps(bank, address))
+                sr_gsu_write(cart->gsu, bank, address, value);
+            return;
+        }
+#endif
         if (cart->dsp1 == NULL) report_missing_dsp1();
         else cart->dsp1_ops->write(cart->dsp1, (address & cart_dsp1_select(cart)) != 0u, value);
         return;
@@ -165,7 +185,7 @@ void cart_write(Cart *cart, uint8_t bank, uint16_t address, uint8_t value) {
         return;
     }
     const SrCartAddress mapped = sr_cart_map_write_inline(
-        (SrCartMapping)cart->type, bank, address, cart->ramSize);
+        cart_bank_mapping(cart, bank), bank, address, cart->ramSize);
     if (mapped.region == SR_CART_REGION_SRAM) {
         if (sr_runner_event_enabled(SR_EVENT_MASK_MEMORY_WRITE)) {
             const uint8_t old_value = cart->ram[mapped.offset];

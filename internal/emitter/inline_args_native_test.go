@@ -32,7 +32,10 @@ func TestInlineArgsNativeExecution(t *testing.T) {
 	// the low byte and leaves the high byte on the stack. Neither wraps.
 	copy(image[0x100:], []byte{0xfa, 0x86, 0x10, 0xe8, 0xe8, 0xe8, 0xda, 0x60})
 	copy(image[0x120:], []byte{0xfa, 0x86, 0x12, 0xe8, 0xe8, 0xe8, 0xda, 0x6b})
-	cfg := &config.Config{InlineArgs: map[uint16]uint16{0x8000: 3, 0x8007: 3}}
+	cfg := &config.Config{
+		InlineArgsFor: map[uint16]uint16{0x8100: 3},
+		InlineArgs:    map[uint16]uint16{0x8007: 3},
+	}
 	ctx := codegen.NewContext()
 	var entries []config.Entry
 	var table strings.Builder

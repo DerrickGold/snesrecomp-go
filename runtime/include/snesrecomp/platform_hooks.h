@@ -96,6 +96,21 @@ extern uint32_t g_sr_ppu_window_gen; /* bumped by writes to the window and mosai
                                         included), TMW/TSW. With g_sr_ppu_reg_gen unchanged
                                         as well, no register a line is drawn from has
                                         changed but the Mode 7 matrix */
+#if SNESRECOMP_HDMA_REPEAT_FAST
+/* Preserve the write counters. For line capture only, discount unchanged
+ * HDMA window bounds and unobserved BG2HOFS pairs. A pair still updates
+ * both latches. Compare snapshots for equality within a single scanout. */
+#define SNESRECOMP_HAS_PPU_LINE_GENERATION 1
+extern uint32_t g_sr_ppu_repeated_scroll_writes, g_sr_ppu_repeated_window_writes;
+/* A window-only change can be resolved by comparing derived bounds
+ * without rebuilding unrelated line registers and scroll state. */
+static inline uint32_t sr_ppu_line_register_generation(void) {
+    return g_sr_ppu_reg_gen - g_sr_ppu_repeated_scroll_writes;
+}
+static inline uint32_t sr_ppu_line_generation(void) {
+    return sr_ppu_line_register_generation() + g_sr_ppu_window_gen - g_sr_ppu_repeated_window_writes;
+}
+#endif
 extern uint32_t g_sr_ppu_cgram_gen;  /* bumped by every CGRAM data write ($2122) */
 extern uint32_t g_sr_ppu_oam_gen;    /* bumped by every OAM data write ($2104), DMA included */
 extern uint32_t g_sr_ppu_vram_dirty[128];  /* 1 bit per 16-byte VRAM chunk whose contents

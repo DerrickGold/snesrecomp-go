@@ -76,6 +76,8 @@ func run(args []string) error {
 		return crossReference(args[1:])
 	case "disasm":
 		return disassemble(args[1:])
+	case "gsu":
+		return translateGSU(args[1:])
 	case "dsp1":
 		return translateDsp1(args[1:])
 	case "rom-info":
@@ -137,6 +139,7 @@ Commands:
   xref               Find decoded instruction references to an address (no-write)
   disasm             Disassemble ROM code with live M/X tracking (no-write)
   dsp1               Translate a DSP-1 (uPD77C25) firmware image to C
+  gsu                Translate Super FX ROM code to C and report candidate launches
   rom-info           Report cartridge identity, header, and vectors (no-write)
   spc-disasm         Disassemble an SPC700 payload or ROM upload block (no-write)
   apu-audit          Validate live BRR samples and CPU/APU port handshakes
@@ -827,6 +830,27 @@ func parseRegionPC(address string) (uint32, bool) {
 
 func regenerate(args []string) error {
 	flags := flag.NewFlagSet("regen", flag.ContinueOnError)
+	superfx := flags.Bool("superfx", false, "compile the 65816 side of a type $13 board with the Super FX runtime")
+	var relocations []romimage.Relocation
+	flags.Func("relocate", "immutable ROM-to-WRAM copy SRC,DST,SIZE (BB:AAAA addresses, byte count decimal or 0x hex, repeatable)", func(value string) error {
+		fields := strings.Split(value, ",")
+		if len(fields) != 3 {
+			return errors.New("expected SRC,DST,SIZE")
+		}
+		src, ok := parseRegionPC(fields[0])
+		dst, ok2 := parseRegionPC(fields[1])
+		sizeText := strings.TrimSpace(fields[2])
+		base := 10
+		if strings.HasPrefix(sizeText, "0x") || strings.HasPrefix(sizeText, "0X") {
+			base, sizeText = 16, sizeText[2:]
+		}
+		size, err := strconv.ParseUint(sizeText, base, 32)
+		if !ok || !ok2 || err != nil || size == 0 || size > 65536 {
+			return fmt.Errorf("invalid relocation %q", value)
+		}
+		relocations = append(relocations, romimage.Relocation{Source: src, Destination: dst, Length: int(size)})
+		return nil
+	})
 	romPath := flags.String("rom", "game.sfc", "headered or headerless LoROM/HiROM image")
 	cfgDir := flags.String("cfg-dir", "recomp", "directory containing bankXX.cfg")
 	outDir := flags.String("out-dir", "src/gen", "generated C output directory")
@@ -889,6 +913,10 @@ func regenerate(args []string) error {
 	romReadHints := flags.String("rom-read-hints", "", "write indexed ROM read candidates from the discovered graphs to JSON")
 	romReadHintsOnly := flags.Bool("rom-read-hints-only", false, "stop before C emission after writing --rom-read-hints")
 	optimizationReport := flags.String("optimization-report", "", "write compact sites, proof decisions, hook contexts and locality hints to JSON")
+	clockWindows := flags.Bool("clock-windows", false, "compile resumable WRAM loops with precise block deadlines (requires --clock-hints, compact code and -floops)")
+	clockHints := flags.Bool("clock-hints", false, "embed clock table hints in literal block checkpoints (requires --clock-header)")
+	clockHeader := flags.String("clock-header", "", "write a standalone C11 header for static 65C816 block clock estimates")
+	clockReport := flags.String("clock-report", "", "write static 65C816 block clock estimates to JSON (diagnostic)")
 	loopRegionReport := flags.String("loop-region-report", "", "write interprocedural loop coverage and continuation boundaries to JSON")
 	promotion := optimization.RegisterPromotion(flags)
 	regionReport := flags.String("region-report", "", "write a report of lowered IR regions and known paths to this JSON file")
@@ -1003,6 +1031,7 @@ func regenerate(args []string) error {
 		maxUnitBytes = *maxUnit * 1024
 	}
 	report, err := regen.Run(regen.Options{
+		SuperFX: *superfx, Relocations: relocations,
 		ReservedPaths: []string{*analysisDB, *funcsOut},
 		Optimization:  request,
 		ROMPath:       *romPath, ConfigDir: *cfgDir, OutputDir: *outDir, Jobs: *jobs,
@@ -1065,6 +1094,10 @@ func regenerate(args []string) error {
 		OptimizationReport:            *optimizationReport,
 		RegionReport:                  *regionReport,
 		LoopRegionReport:              *loopRegionReport,
+		ClockReport:                   *clockReport,
+		ClockHeader:                   *clockHeader,
+		ClockHints:                    *clockHints,
+		ClockWindows:                  *clockWindows,
 		PromotedReport:                promotion.PromotedReport,
 		ProgramReport:                 promotion.ProgramReport,
 		PromoteBudget:                 promotion.PromoteBudget,

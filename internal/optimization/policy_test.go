@@ -178,3 +178,16 @@ func TestSpeedSharingPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeRelocatedRequiresPackedRuns(t *testing.T) {
+	_, err := Resolve(Request{Overrides: []string{"native-relocated-loops"}}, Target{Compact: true})
+	if err == nil {
+		t.Fatal("enabled without packing")
+	}
+	for _, overrides := range [][]string{{"native-relocated-loops", "packed-runs"}, {"packed-runs", "native-relocated-loops"}} {
+		p, err := Resolve(Request{Overrides: overrides}, Target{Compact: true})
+		if err != nil || !p.Enabled["native-relocated-loops"] {
+			t.Fatalf("plan %+v err %v", p, err)
+		}
+	}
+}

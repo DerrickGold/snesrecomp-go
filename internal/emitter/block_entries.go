@@ -54,7 +54,7 @@ func collectEntryHeads(c *codegen.CompactCatalog, order []decoder.DecodeKey, lin
 	heads := make(map[string]entryHead)
 	for _, k := range order {
 		body := lines[k]
-		if !skip[k] || len(body) == 0 || strings.HasPrefix(body[0], "if (sr_compact_region_state_") || strings.HasPrefix(body[0], "if (sr_compact_scatter_") || strings.HasPrefix(body[0], "switch (sr_compact_region_state_") || strings.HasPrefix(body[0], "if (sr_compact_counted_loop_") || strings.HasPrefix(body[0], "for (uint32 _brk_pc = ") {
+		if !skip[k] || len(body) == 0 || strings.HasPrefix(body[0], "if (sr_compact_region_state_") || strings.HasPrefix(body[0], "if (sr_compact_scatter_") || strings.HasPrefix(body[0], "switch (sr_compact_region_state_") || strings.HasPrefix(body[0], "switch (sr_compact_clock_window_") || strings.HasPrefix(body[0], "if (sr_compact_counted_loop_") || strings.HasPrefix(body[0], "for (uint32 _brk_pc = ") {
 			continue
 		}
 		var h entryHead

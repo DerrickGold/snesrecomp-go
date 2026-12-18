@@ -435,6 +435,18 @@ static void ignore_guard_scanout_irq(void *user, uint32_t line) {
     (void)user; (void)line;
 }
 
+static void observe_blank_timer(void *data, uint32_t line) {
+    TestPpuScanoutObserver *obs = data;
+    Snes *snes = obs->snes;
+    ++obs->irq_count;
+    obs->valid &= snes->inVblank && snes->inIrq &&
+        line == (obs->irq_count == 1u ? 229u : SNES_FRAME_SCANLINES) &&
+        snes->vPos == (obs->irq_count == 1u ? 229u : SNES_FRAME_SCANLINES - 1u);
+    snes->inIrq = false;
+    /* Re-arm at the last possible line, then leave it unchanged. */
+    snes->vTimer = SNES_FRAME_SCANLINES - 1;
+}
+
 static int test_public_vertical_margin_scanout(
         const SnesRunnerApi *api, SrRunnerHandle *runner, Snes *snes) {
     enum {
@@ -635,6 +647,25 @@ static int test_public_vertical_margin_scanout(
     failed |= check((result.flags &
                          SR_PPU_SCANOUT_PRESENTATION_DIGEST_VALID) == 0u,
                     "scanout without capture flag produced a presentation digest");
+    {
+        TestPpuScanoutObserver observer = {.snes = snes, .valid = 1};
+        SrPpuScanoutRequest blank = scanout;
+        blank.irq_callback = observe_blank_timer;
+        blank.user_data = &observer;
+        snes->vIrqEnabled = true;
+        snes->vTimer = 228;
+        failed |= check((api->capabilities & SR_RUNNER_CAP_PPU_VBLANK_IRQ) &&
+            api->run_ppu_scanout(runner, &blank, &result) == SR_RESULT_OK &&
+            !observer.irq_count, "default scanout fired a blanking timer");
+        blank.flags |= SR_PPU_SCANOUT_VBLANK_IRQ;
+        failed |= check(api->run_ppu_scanout(runner, &blank, &result) == SR_RESULT_OK &&
+            observer.valid && observer.irq_count == 2 && !snes->inIrq,
+            "VBlank IRQ chain, end-of-frame or same-line replay");
+        snes->vTimer = SNES_FRAME_SCANLINES;
+        failed |= check(api->run_ppu_scanout(runner, &blank, &result) == SR_RESULT_OK &&
+            observer.irq_count == 2, "VBlank IRQ wrapped into the next frame");
+        snes->vIrqEnabled = false;
+    }
     /* Additive API: old requests/results retain their byte layout. Validate
      * the optional caller-owned view before any scanout state can change. */
     static uint32_t view_pixels[256 * kRenderedRows];

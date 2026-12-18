@@ -13,6 +13,7 @@ type Context struct {
 	InterruptRoutes       ir.InterruptRoutes // local to this function, never the previous job
 	ROMSize               int
 	ROMMapper             rom.Mapper
+	Code                  *rom.CodeMap
 	Names                 map[uint32]string
 	ValidVariants         map[uint32]map[[2]uint8]struct{}
 	ProvenEquivalent      map[uint32]map[[2]uint8]map[[2]uint8]struct{}

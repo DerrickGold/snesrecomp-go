@@ -19,7 +19,7 @@ var (
 	topLevelFunctionRE      = regexp.MustCompile(`(?m)^(?:RecompReturn|void)\s+([A-Za-z_]\w*)\(CpuState \*cpu\) \{`)
 	variantSuffixRE         = regexp.MustCompile(`_M[01]X[01]$`)
 	syntheticNameRE         = regexp.MustCompile(`^bank_([0-9A-Fa-f]{2})_([0-9A-Fa-f]{4})$`)
-	compactSupportReference = regexp.MustCompile(`\bsr_compact_(?:op|macro|gather|ppu_writes|irq_dma|irq_registers|proof|interrupt|counted_loop|region_state|scatter|lookup_chain|callback|handler_prefix|indexed_return|indexed_cursor|script_call|projection_result|chain|decimal|route|sequence|dispatch|callsite)_[0-9a-f]{24}\b`)
+	compactSupportReference = regexp.MustCompile(`\bsr_compact_(?:op|macro|gather|ppu_writes|irq_dma|irq_registers|proof|interrupt|counted_loop|clock_window|region_state|scatter|lookup_chain|callback|handler_prefix|indexed_return|indexed_cursor|script_call|projection_result|chain|decimal|route|sequence|dispatch|callsite)_[0-9a-f]{24}\b`)
 	regionOwnerPCRE         = regexp.MustCompile(`/\*\s*resumable-region owner_pc:\$([0-9A-Fa-f]{4})\s*\*/`)
 )
 
@@ -263,6 +263,15 @@ func (repo *repository) writeOutputs(options Options, results map[byte][]*emitte
 			}
 		}
 	}
+	// Keep the original 24-bit operands through every sharing, layout and
+	// tracing pass. Only the final C units can opt in to a clocked head.
+	if len(options.clockTags) != 0 {
+		for name, content := range generated {
+			if strings.HasSuffix(name, ".c") {
+				generated[name] = emitter.ClockPositions(content, options.clockTags)
+			}
+		}
+	}
 	names := make([]string, 0, len(generated))
 	for name := range generated {
 		names = append(names, name)
@@ -360,7 +369,9 @@ type generatedDefinition struct {
 
 var (
 	definitionStartRE = regexp.MustCompile(`^[A-Za-z_][^;]*?\b([A-Za-z_]\w*)\(.*\) \{$`)
-	traceBlockRE      = regexp.MustCompile(`cpu_trace_block\(cpu, 0x([0-9A-Fa-f]+)\)`)
+	// For a clocked head capture only its original six PC digits. Keep
+	// the old grammar for ordinary trace positions.
+	traceBlockRE = regexp.MustCompile(`cpu_trace_block(?:\(cpu, 0x([0-9A-Fa-f]+)\)|_clocked\(cpu, 0x[0-9A-F]{2}([0-9A-F]{6})u\))`)
 )
 
 // nativeFamiliesSource builds the sidecar. It fails, naming the entry, when a
@@ -514,9 +525,13 @@ func scanGeneratedDefinitions(outputDir string) ([]*generatedDefinition, error) 
 
 func collectTraceBlocks(path, line string, definition *generatedDefinition) error {
 	for _, match := range traceBlockRE.FindAllStringSubmatch(line, -1) {
+		address := match[1]
+		if address == "" {
+			address = match[2]
+		}
 		var pc uint64
-		if _, err := fmt.Sscanf(match[1], "%x", &pc); err != nil {
-			return fmt.Errorf("%s: trace block %q: %w", path, match[1], err)
+		if _, err := fmt.Sscanf(address, "%x", &pc); err != nil {
+			return fmt.Errorf("%s: trace block %q: %w", path, address, err)
 		}
 		definition.blocks[uint32(pc)] = struct{}{}
 	}

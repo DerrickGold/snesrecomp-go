@@ -96,6 +96,31 @@ and does not replace the game's own command-ready handshake.
 Sources: [SPC boot protocol](https://snes.nesdev.org/wiki/Booting_the_SPC700)
 and [S-SMP initialization](https://snes.nesdev.org/wiki/S-SMP).
 
+### Checkpoint batching for synchronous IPL uploads
+
+A cooperative adapter using full block checkpoints can call
+`cpu_checkpoint_ipl_stream` immediately **before** an 8-bit `CMP $2140`.
+The adapter must verify the loop described in
+[`game/cpu.h`](../include/snesrecomp/game/cpu.h) and supply the direct-page
+operand and ordered block PCs. Every successful echo increments the low
+byte of A and writes B to port 1 before committing that token on port 0.
+The reader decrements 16-bit X and refills B inline from `[dp],Y`.
+The callback must exclude interrupt handlers, pending coprocessor work
+and any scheduling changes inside the skipped iterations. Always return
+to the original compare. A configured checkpoint is an explicit proof
+of that scheduling contract, including after startup.
+
+This path uses compact shipping builds with platform hooks,
+`SNESRECOMP_BLOCK_TRACE_FULL`, `SNESRECOMP_APU_IPL_BYTES` and
+`SNESRECOMP_REMOTE_APU_POLLS`. It requires live backend acknowledgements,
+masked IRQs, disabled NMI and unobserved ports and blocks. It declines
+on competing upload hooks, tracing, watchdog checks or conflicting APU
+timing. Paged ROM refills use non-faulting peeks. The scalar loop handles
+cache misses, index rollover, bank changes and the final byte. Each reply
+commits only the completed prefix and trailing polls, including trace
+history, CPU flags and audio clocks. This does not change the separate
+generated reset-only reader or synchronize the audio timeline.
+
 ## Save states and deterministic hashes
 
 The input update advanced portable snapshots from version 12 to 13 to include device type,

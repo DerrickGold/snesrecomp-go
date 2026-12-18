@@ -11,6 +11,7 @@
 #include "runtime_trace.h"
 #include "snesrecomp/game/cpu.h"
 #include "snesrecomp/game/trace.h"
+#include "snesrecomp/game/clock_inline.h"
 #include "support/audio_audit_internal.h"
 #include "snes/apu.h"
 #include "snes/cart.h"
@@ -108,9 +109,29 @@ static uint32 audio_voice_count(void) {
 
 static bool s_audio_extension_enabled;
 static RtlGameAudioExtensionSpcOpcodeFilterFunc *s_audio_opcode_filter;
-static RtlGameExecutionCheckpointFunc *s_execution_checkpoint;
 static RtlGamePollWaitFunc *s_poll_wait;
-static bool s_execution_checkpoint_active;
+/* Only a guest block callback can opt in to replaying nested blocks.
+ * A suspended host or poll callback also suppresses reentry. */
+typedef enum { kCheckpointIdle, kCheckpointHost, kCheckpointBlock } CheckpointState;
+#if SR_CLOCK_INLINE_ENABLED
+SNESRECOMP_HOT_BSS SrClockCheckpointGate g_sr_clock_gate;
+#define s_execution_checkpoint g_sr_clock_gate.owner
+#define s_execution_checkpoint_active g_sr_clock_gate.active
+#else
+static RtlGameExecutionCheckpointFunc *s_execution_checkpoint;
+static CheckpointState s_execution_checkpoint_active;
+#endif
+#if SNESRECOMP_NESTED_BLOCK_OBSERVER
+void (*g_sr_nested_block_observer)(const CpuState *, uint32);
+#endif
+/* A diagnostic rebuild can keep the generated loop callers while
+ * replacing the clock owner with the ordinary full observer. */
+#if SNESRECOMP_BLOCK_CLOCK_LOOPS && !SR_CLOCK_INLINE_ENABLED
+unsigned sr_clock_try_loop(CpuState *cpu, const uint32 *heads, unsigned length, unsigned trips) {
+    (void)cpu; (void)heads; (void)length; (void)trips;
+    return 0;
+}
+#endif
 static void install_game_hooks(void);
 
 static bool audio_extension_dsp_operation(
@@ -513,7 +534,7 @@ SrResult RtlRegisterGame(const RtlGameModule *module) {
     g_rtl_game_execution = module->execution;
     g_rtl_game_state_providers = module->state_providers;
     g_rtl_game_audio = module->audio;
-    s_execution_checkpoint_active = false;
+    s_execution_checkpoint_active = kCheckpointIdle;
     install_game_hooks();
     msu1_init();
     return SR_RESULT_OK;
@@ -628,9 +649,9 @@ uint8 *IndirPtrDB(uint8 direct_page_address, uint16 offset) {
 
 void cpu_yield_execution(void (*yield_to_host)(void *), void *context) {
     if (yield_to_host == NULL) return;
-    const bool previous = s_execution_checkpoint_active;
+    const CheckpointState previous = s_execution_checkpoint_active;
     const char *interrupted_name = g_last_recomp_func;
-    s_execution_checkpoint_active = true;
+    s_execution_checkpoint_active = kCheckpointHost;
     yield_to_host(context);
     s_execution_checkpoint_active = previous;
     g_last_recomp_func = interrupted_name;
@@ -653,10 +674,10 @@ void cpu_poll_wait(CpuState *cpu, uint32 resume_pc24,
         return;
     }
     interrupted_name = g_last_recomp_func;
-    s_execution_checkpoint_active = true;
+    s_execution_checkpoint_active = kCheckpointHost;
     s_poll_wait(cpu, resume_pc24 & 0xffffffu, read_address24 & 0xffffffu,
                 read_width_bytes);
-    s_execution_checkpoint_active = false;
+    s_execution_checkpoint_active = kCheckpointIdle;
     g_last_recomp_func = interrupted_name;
 }
 
@@ -722,6 +743,111 @@ void cpu_offer_apu_upload(CpuState *cpu, uint32 resume_pc24, uint16 address) {
     (void)cpu;
     (void)resume_pc24;
     (void)address;
+#endif
+}
+
+#if SNESRECOMP_REMOTE_APU_POLLS
+/* Both the generated leaf reader and the checkpoint inline reader have
+ * already accounted for DEX. Commit the exact prefix the backend consumed. */
+static inline void finish_ipl_stream(CpuState *cpu, const uint8 *ahead,
+                                     const SrApuPacketReply *reply, unsigned limit) {
+    const uint8 token = (uint8)(cpu->A + reply->count);
+    if (reply->count) {
+        const uint8 payload = ahead[reply->count - 1u];
+        cpu->A = (uint16)((payload << 8) | token);
+        cpu->Y += reply->count;
+        /* CMP succeeded. REP/SEP synchronize P and the refill LDA updates
+         * its cached N/Z. INY, XBA and further compares only touch mirrors. */
+        cpu->_flag_C = 1;
+        cpu->_flag_N = payload >> 7;
+        cpu->_flag_Z = payload == 0;
+        cpu_mirrors_to_p(cpu);
+        /* A successful consuming CMP left carry set in packed P. Any
+         * CPY is strictly below its limit, clearing only the mirror.
+         * XBA supplies the final N/Z until an optional tail poll. */
+        if (limit != 0x10000u) cpu->_flag_C = 0;
+        cpu->_flag_N = token >> 7;
+        cpu->_flag_Z = token == 0;
+    }
+    if (reply->tail_polls) {
+        const uint8 value = (uint8)reply->last_reply;
+        cpu->_flag_C = token >= value;
+        cpu->_flag_N = (uint8)(token - value) >> 7;
+        cpu->_flag_Z = token == value;
+    }
+}
+#endif
+
+void cpu_checkpoint_ipl_stream(CpuState *cpu, uint32 pc, uint8 pointer_dp,
+                               unsigned trace_count, const uint32 *trace_pcs) {
+#if SNESRECOMP_REMOTE_APU_POLLS && SNESRECOMP_COMPACT_SHIPPING && \
+    !SNESRECOMP_TRACE && !SNESRECOMP_WATCHDOG && !SNESRECOMP_COUNT_WATCHDOG_HEADERS && \
+    !SNESRECOMP_TRACE_RECORDER && !SNESRECOMP_SEMANTIC_DISPATCH_TRACE && \
+    !defined(SNESRECOMP_CALL_STATS) && SNESRECOMP_BLOCK_TRACE_MODE == SNESRECOMP_BLOCK_TRACE_FULL
+    /* The caller owns the cooperative scheduler and rules out interrupts
+     * in flight. Masked timer IRQs can stay armed during a synchronous copy.
+     * A subscribed block observer must instead see the scalar instructions. */
+    if (s_execution_checkpoint_active != kCheckpointBlock || !s_execution_checkpoint ||
+        cpu != &g_cpu || !g_snes || cpu->ram != g_snes->ram ||
+        !sr_interrupt_stack_ready(cpu) || !cpu->_flag_I ||
+        g_snes->nmiEnabled || g_snes->forceNmi ||
+        cpu->m_flag != 1u || cpu->x_flag || (cpu->DB & 0x40u) ||
+        pc > 0xffffffu || !sr_runs_at(cpu, pc) || !trace_pcs ||
+        (trace_count != 3u && trace_count != 4u) ||
+        g_sr_apu_packet_wait || !g_sr_apu_backend || !g_sr_apu_backend->read_ports ||
+        !g_sr_apu_backend->transfer_packets || g_sr_apu_backend->port_write ||
+        g_rtl_game_audio || g_sr_apu_trace || g_snes_register_write_hook ||
+        g_snes_hardware_read_hook || g_snes_apu_port_read_hook ||
+        sr_runner_event_enabled(SR_EVENT_MASK_DYNAMIC_DISPATCH |
+                                SR_EVENT_MASK_RECOMP_FUNCTION | SR_EVENT_MASK_AUDIO))
+        return;
+    for (unsigned i = 0; i < trace_count; ++i)
+        if ((trace_pcs[i] >> 16) != (pc >> 16)) return;
+
+    const unsigned ptr = (unsigned)cpu->D + pointer_dp;
+    if (ptr > 0x1ffdu) return;
+    const unsigned base = cpu_read16_dp(cpu, (uint16)ptr);
+    const uint32 bank = (uint32)cpu->ram[ptr + 2u] << 16;
+    while (cpu->X > 2u && cpu->Y < 0xfffeu) {
+        /* B holds the first byte. Leave loop exit, Y rollover and every
+         * bank transition to scalar code. Never fault in a speculative page. */
+        const unsigned source = base + cpu->Y;
+        if (source >= 0x10000u) return;
+        unsigned count = cpu->X - 1u;
+        if (count > SR_APU_PACKET_WORDS) count = SR_APU_PACKET_WORDS;
+        if (count > 0xffffu - cpu->Y) count = 0xffffu - cpu->Y;
+        if (count > 0x10000u - source) count = 0x10000u - source;
+        uint8 ahead[SR_APU_PACKET_WORDS];
+        while (count >= 2u && !sr_bus_peek_rom_span(bank | source, ahead, count))
+            count /= 2u;
+        if (count < 2u) return;
+        uint16 bytes[SR_APU_PACKET_WORDS];
+        bytes[0] = cpu_read_b(cpu);
+        for (unsigned i = 1; i < count; ++i) bytes[i] = ahead[i - 1u];
+
+        SrApuPacketReply reply;
+        if (!RtlApuTransferIplBytes(cpu_read_a8(cpu), bytes, count, &reply)) return;
+
+        /* The original block is recorded after this checkpoint returns.
+         * Replay all completed polls and success blocks with X at entry.
+         * cpu_trace_block suppresses nested scheduler calls. */
+        for (unsigned i = 0; i < reply.count; ++i) {
+            for (unsigned j = 0; j < reply.packets[i].polls; ++j) cpu_trace_block(cpu, pc);
+            cpu_trace_block(cpu, trace_pcs[0]);
+            cpu_trace_block(cpu, trace_pcs[1]);
+            --cpu->X;
+            for (unsigned j = 2; j < trace_count; ++j) cpu_trace_block(cpu, trace_pcs[j]);
+        }
+        for (unsigned j = 0; j < reply.tail_polls; ++j) cpu_trace_block(cpu, pc);
+        finish_ipl_stream(cpu, ahead, &reply, 0x10000u);
+        if (reply.tail_polls || reply.count != count) return;
+    }
+#else
+    (void)cpu;
+    (void)pc;
+    (void)pointer_dp;
+    (void)trace_count;
+    (void)trace_pcs;
 #endif
 }
 
@@ -795,31 +921,8 @@ static void offer_ipl_stream(CpuState *cpu, uint32 pc, uint16 address,
      * all subsequent port timing, including unsuccessful trailing polls. */
     SrApuPacketReply reply;
     if (!RtlApuTransferIplBytes(cpu_read_a8(cpu), bytes, count, &reply)) return;
-    const uint8 token = (uint8)(cpu->A + reply.count);
-    if (reply.count) {
-        const uint8 payload = ahead[reply.count - 1u];
-        cpu->A = (uint16)((payload << 8) | token);
-        cpu->Y += reply.count;
-        cpu->X -= reply.count;
-        /* CMP succeeded. REP/SEP synchronize P and the leaf LDA updates
-         * its cached N/Z. INY, XBA and further compares only touch mirrors. */
-        cpu->_flag_C = 1;
-        cpu->_flag_N = payload >> 7;
-        cpu->_flag_Z = payload == 0;
-        cpu_mirrors_to_p(cpu);
-        /* A successful consuming CMP left carry set in packed P. Any
-         * CPY is strictly below its limit, clearing only the mirror.
-         * XBA supplies the final N/Z until an optional tail poll. */
-        if (limit != 0x10000u) cpu->_flag_C = 0;
-        cpu->_flag_N = token >> 7;
-        cpu->_flag_Z = token == 0;
-    }
-    if (reply.tail_polls) {
-        const uint8 value = (uint8)reply.last_reply;
-        cpu->_flag_C = token >= value;
-        cpu->_flag_N = (uint8)(token - value) >> 7;
-        cpu->_flag_Z = token == value;
-    }
+    cpu->X -= reply.count;
+    finish_ipl_stream(cpu, ahead, &reply, limit);
 #else
     (void)pointer_dp;
     (void)return_word;
@@ -978,19 +1081,41 @@ poll:
 #endif
 
 #if SNESRECOMP_TRACE || SNESRECOMP_BLOCK_TRACE_MODE == SNESRECOMP_BLOCK_TRACE_FULL
+#if SNESRECOMP_BLOCK_CLOCK_HINTS
+#if SR_CLOCK_INLINE_ENABLED
+SNESRECOMP_HOT_BSS
+#endif
+uint32 g_sr_clock_token;
 void cpu_trace_block(CpuState *cpu, uint32 pc24) {
+    cpu_trace_block_clocked(cpu, pc24 & 0xffffffu);
+}
+#if SR_CLOCK_INLINE_ENABLED
+void sr_clock_checkpoint_fallback(CpuState *cpu, uint32 token) {
+#else
+void cpu_trace_block_clocked(CpuState *cpu, uint32 token) {
+#endif
+    const uint32 pc24 = token & 0xffffffu;
+    const uint32 previous_token = g_sr_clock_token;
+    g_sr_clock_token = token;
+#else
+void cpu_trace_block(CpuState *cpu, uint32 pc24) {
+#endif
     if (s_execution_checkpoint != NULL && !s_execution_checkpoint_active) {
         const char *interrupted_name = g_last_recomp_func;
-        s_execution_checkpoint_active = true;
+        s_execution_checkpoint_active = kCheckpointBlock;
         s_execution_checkpoint(cpu, pc24 & 0xffffffu);
-        s_execution_checkpoint_active = false;
+        s_execution_checkpoint_active = kCheckpointIdle;
         g_last_recomp_func = interrupted_name;
     }
-    unsigned slot = g_sr_block_index++ & kRuntimeBlockTraceRingMask;
-    g_sr_block_ring[slot] = pc24 & 0xffffffu;
-    g_sr_block_aux[slot] = ((uint32)(cpu->x_flag & 1u) << 17) |
-                         ((uint32)(cpu->m_flag & 1u) << 16) | cpu->X;
-    g_sr_block_stack[slot] = cpu->S;
+#if SNESRECOMP_NESTED_BLOCK_OBSERVER
+    else if (s_execution_checkpoint_active && g_sr_nested_block_observer) {
+        g_sr_nested_block_observer(cpu, pc24 & 0xffffffu);
+    }
+#endif
+#if SNESRECOMP_BLOCK_CLOCK_HINTS
+    g_sr_clock_token = previous_token;
+#endif
+    sr_record_block_history(cpu, pc24);
     if (sr_runner_event_enabled(SR_EVENT_MASK_EXECUTION_BLOCK)) {
         SrRunnerEvent event = {0};
         event.type = SR_EVENT_EXECUTION_BLOCK;

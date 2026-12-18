@@ -50,6 +50,7 @@ type ROMInfoReport struct {
 	NoWrite          bool                 `json:"no_write"`
 	RawSize          int                  `json:"raw_size"`
 	ROMSize          int                  `json:"rom_size"`
+	Chip             string               `json:"chip,omitempty"`
 	CopierHeader     bool                 `json:"copier_header"`
 	RawSHA256        string               `json:"raw_sha256"`
 	SHA256           string               `json:"sha256"`
@@ -75,7 +76,7 @@ func BuildROMInfo(options ROMInfoOptions) (ROMInfoReport, error) {
 	sha1Hash := sha1.Sum(image)
 	report := ROMInfoReport{
 		Version: romInfoVersion, Mode: "cartridge_identity_and_header", NoWrite: true,
-		RawSize: len(raw), ROMSize: len(image), CopierHeader: len(raw) != len(image),
+		RawSize: len(raw), ROMSize: len(image), Chip: image.Chip(), CopierHeader: len(raw) != len(image),
 		RawSHA256: hex.EncodeToString(rawHash[:]), SHA256: hex.EncodeToString(imageHash[:]),
 		SHA1: hex.EncodeToString(sha1Hash[:]), CRC32: crc32.ChecksumIEEE(image),
 	}
@@ -242,6 +243,9 @@ func WriteROMInfo(output io.Writer, report ROMInfoReport, format string) error {
 	case "", "text":
 		fmt.Fprintf(output, "ROM identity: %d bytes (raw %d, copier_header=%t)\n", report.ROMSize, report.RawSize, report.CopierHeader)
 		fmt.Fprintf(output, "  SHA-256 %s\n  SHA-1   %s\n  CRC32   %08X\n", report.SHA256, report.SHA1, report.CRC32)
+		if report.Chip != "" {
+			fmt.Fprintf(output, "  chip=%s\n", report.Chip)
+		}
 		if report.Header != nil {
 			header := report.Header
 			fmt.Fprintf(output, "Header @$%06X: %q, mapper=%s%s map_mode=$%02X type=$%02X\n",

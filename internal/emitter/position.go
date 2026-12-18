@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/DerrickGold/snesrecomp-go/internal/cfg"
 )
@@ -47,4 +48,45 @@ func blockAt(g *cfg.Graph, pc uint32, m, x uint8) *cfg.Block {
 		}
 	}
 	return nil
+}
+
+// Match only the standalone entries produced by emitBlockStatements and
+// CompactRun. Consume comments, quoted text and continued lines as units
+// so a specimen inside one cannot be mistaken for an executable head.
+var literalClockPosition = regexp.MustCompile(`(?ms)/\*.*?\*/|//(?:[^\\\n]|\\.)*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\\\n(?:[^\\\n]|\\.)*|^    (?:cpu_trace_block\(cpu, 0x[0-9A-F]{6}|sr_compact_run_block\(cpu, sr_compact_sequence_[0-9a-f]{24}, 0x[0-9A-F]{6}u)\);$`)
+
+// A window already takes a token. Match just the negated call with the
+// exact generated operands, inside either arm of a branch. Keep directives
+// and the same comments, continuations and quoted text opaque.
+var literalWindowPosition = regexp.MustCompile(literalClockPosition.String() +
+	`|^#(?:[^\\\n]|\\.)*|!sr_clock_window_(?:open\(real, 0x[0-9a-f]{6}u, &window\)|next\(&window, 0x[0-9a-f]{6}u, [0-3]u, )`)
+
+// ClockPositions decorates the final literal operands without changing
+// the block identities used for outlining, sharing or dispatch. Dynamic
+// positions, packed interiors and PCs without a hint keep the normal hook.
+func ClockPositions(source string, tags map[uint32]uint8) string {
+	if len(tags) == 0 {
+		return source
+	}
+	positions := literalClockPosition
+	if strings.Contains(source, "sr_clock_window_") {
+		positions = literalWindowPosition
+	}
+	return positions.ReplaceAllStringFunc(source, func(line string) string {
+		window := strings.HasPrefix(line, "!sr_clock_window_")
+		if !window && !strings.HasPrefix(line, "    ") {
+			return line
+		}
+		at := strings.LastIndex(line, "0x")
+		pc, err := strconv.ParseUint(line[at+2:at+8], 16, 24)
+		if err != nil || tags[uint32(pc)] == 0 {
+			return line
+		}
+		token := uint32(pc) | uint32(tags[uint32(pc)])<<24
+		if window {
+			return line[:at] + fmt.Sprintf("0x%08X", token) + line[at+8:]
+		}
+		open := strings.IndexByte(line, '(')
+		return line[:open] + "_clocked" + line[open:at] + fmt.Sprintf("0x%08Xu);", token)
+	})
 }

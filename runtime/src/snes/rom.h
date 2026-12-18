@@ -2,6 +2,7 @@
 #define SNESRECOMP_ROM_H
 
 #include "cart_map.h"
+#include "snesrecomp/runtime_config.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -33,6 +34,9 @@ typedef struct SrRomInfo {
     char title[22];
     /* The header declares a DSP coprocessor board (type $03-$05). */
     bool dsp;
+#if SNESRECOMP_SUPERFX
+    bool superfx;  /* Type $13. Work RAM belongs to the device, not SRAM. */
+#endif
 } SrRomInfo;
 
 typedef struct SrRomImage {

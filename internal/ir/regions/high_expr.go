@@ -91,6 +91,12 @@ func (b *expressions) memory(op string, s ir.SegRef, w int, args ...int) int {
 // Block materializes one block on demand. A report read back from JSON has
 // no instruction bodies and therefore cannot be used as proof input.
 func (p *Program) Block(id int) *ExpressionBlock {
+	return p.block(id, false)
+}
+
+// Only the arithmetic report can follow explicit CLD/SED. Keep the
+// original opaque effect for proofs relying on a binary-mode entry guard.
+func (p *Program) block(id int, decimalFlags bool) *ExpressionBlock {
 	if p.graph == nil || id < 0 || id >= len(p.graph.Nodes) {
 		return nil
 	}
@@ -106,6 +112,10 @@ func (p *Program) Block(id int) *ExpressionBlock {
 				b.add(Expression{Op: "branch", Reg: c.Flag, Immediate: c.TakeIf, Args: []int{b.input(c.Flag)}})
 				continue
 			}
+		}
+		if f, ok := single[ir.SetFlag](ops); decimalFlags && ok && f.Flag == ir.DF && (f.Value == 0 || f.Value == 1) {
+			b.instruction(ops)
+			continue
 		}
 		e, ok := ir.MemoryInstruction(ops, b.m, b.x)
 		if !ok {

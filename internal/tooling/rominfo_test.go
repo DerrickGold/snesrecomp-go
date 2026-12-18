@@ -41,3 +41,26 @@ func TestROMInfoSelectsLoROMHeaderAndReportsIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestROMInfoSuperFX(t *testing.T) {
+	image := make([]byte, 512+0x8000)
+	header := image[512+0x7fc0:]
+	header[0x15], header[0x16], header[0x1c], header[0x1d] = 0x20, 0x13, 0xff, 0xff
+	path := filepath.Join(t.TempDir(), "board.smc")
+	if err := os.WriteFile(path, image, 0600); err != nil {
+		t.Fatal(err)
+	}
+	report, err := BuildROMInfo(ROMInfoOptions{ROMPath: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !report.CopierHeader || report.Chip != "superfx" {
+		t.Fatalf("header: %+v", report)
+	}
+	for _, format := range []string{"json", "text"} {
+		var buf bytes.Buffer
+		if err := WriteROMInfo(&buf, report, format); err != nil || !strings.Contains(buf.String(), "superfx") {
+			t.Errorf("missing chip in %s report: %v %s", format, err, buf.String())
+		}
+	}
+}

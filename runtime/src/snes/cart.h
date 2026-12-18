@@ -2,6 +2,10 @@
 #define SNESRECOMP_CART_H
 
 #include "cart_map.h"
+#include "snesrecomp/runtime_config.h"
+#if SNESRECOMP_SUPERFX
+#include "snesrecomp/gsu.h"
+#endif
 
 #include <stddef.h>
 #include <stdint.h>
@@ -28,12 +32,16 @@ struct Cart {
     struct Dsp1 *dsp1;
     /* Set with dsp1, NULL without: see Dsp1Ops in dsp1.h. */
     const struct Dsp1Ops *dsp1_ops;
+#if SNESRECOMP_SUPERFX
+    SrGsu *gsu;  /* Borrowed, including its shared work RAM. */
+#endif
 };
 
 typedef enum SrCartChip {
     SR_CART_CHIP_NONE = 0,
     /* HiROM or small LoROM. The board selects the port addresses. */
-    SR_CART_CHIP_DSP1 = 1
+    SR_CART_CHIP_DSP1 = 1,
+    SR_CART_CHIP_SUPERFX = 2
 } SrCartChip;
 
 Cart *cart_init(Snes *snes);
@@ -58,10 +66,37 @@ static inline unsigned cart_dsp1_select(const Cart *cart) {
     return cart->type == SR_CART_MAPPING_HIROM ? 0x1000u : 0x4000u;
 }
 
+#if SNESRECOMP_SUPERFX
+/* Device-side physical ROM read. The CPU's access grants do not apply. */
+uint8_t cart_read_rom_at(void *ctx, uint32_t offset);
+#endif
+
+/* The Super FX board has both half-bank and linear ROM windows. Keep this
+ * decode shared by byte transfers and ROM shortcuts, including the pager. */
+static inline SrCartMapping cart_bank_mapping(const Cart *cart, uint8_t bank) {
+#if SNESRECOMP_SUPERFX
+    if (cart->chip == SR_CART_CHIP_SUPERFX) {
+        bank &= 0x7fu;
+        if (bank >= 0x60u) return SR_CART_MAPPING_NONE;
+        if (bank >= 0x40u) return SR_CART_MAPPING_HIROM;
+    }
+#else
+    (void)bank;
+#endif
+    return (SrCartMapping)cart->type;
+}
+
 /* Chip select takes precedence over SRAM on HiROM and ROM mirrors
  * on small LoROM. Keep this decode shared with direct CPU and DMA paths. */
 static inline bool cart_chip_window(const Cart *cart, uint8_t bank,
                                     uint16_t address) {
+#if SNESRECOMP_SUPERFX
+    if (cart->chip == SR_CART_CHIP_SUPERFX) {
+        if (sr_gsu_maps(bank, address)) return true;
+        return ((bank & 0x7fu) < 0x40u ? address >= 0x8000u : (bank & 0x7fu) < 0x60u) &&
+               cart->gsu && sr_gsu_rom_owned(cart->gsu);
+    }
+#endif
     if (cart->chip != SR_CART_CHIP_DSP1) return false;
     if (cart->type == SR_CART_MAPPING_HIROM)
         return (bank & 0x7fu) < 0x20u && address >= 0x6000u && address < 0x8000u;

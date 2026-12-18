@@ -12,6 +12,7 @@ type Program struct {
 	// DeviceLoops summarize ordered effects at retry edges without relaxing
 	// any node barriers or the ordinary may-effect summaries.
 	DeviceLoops []*DeviceLoop `json:",omitempty"`
+	Math        *MathSummary  `json:",omitempty"`
 	graph       *Graph
 }
 

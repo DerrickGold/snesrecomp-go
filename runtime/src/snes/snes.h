@@ -106,6 +106,7 @@ void snes_writeReg(Snes *snes, uint16_t address, uint8_t value);
 unsigned snes_skipSameStatusReads(Snes *snes);
 void snes_setBeamPosition(Snes *snes, uint16_t h_master_cycles,
                           uint16_t v_line);
+enum { SNES_FRAME_SCANLINES = 262 };
 void snes_beginVblank(Snes *snes);
 void snes_latchPpuCounters(Snes *snes);
 uint16_t SwapInputBits(uint16_t value);

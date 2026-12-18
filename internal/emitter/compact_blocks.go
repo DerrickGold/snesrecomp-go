@@ -100,6 +100,14 @@ func (known CompactDefinitions) ShareBlocks(units map[string]string, stripEntryN
 			}
 			params += ", const " + record + " *args"
 		}
+		// This pass can run over helpers already created by M/X sharing.
+		// Their selector is the routine's original entry width, which can
+		// differ from the live flags at this block. Forward it explicitly.
+		modeArgument := ""
+		if strings.Contains(body, "switch (_compact_mode)") {
+			params += ", unsigned _compact_mode"
+			modeArgument = ", _compact_mode"
+		}
 		fn := strings.Replace(record, "args", "block", 1)
 		if known.add(fn) {
 			fmt.Fprintf(&header, "typedef struct %s {\n", record)
@@ -114,13 +122,13 @@ func (known CompactDefinitions) ShareBlocks(units map[string]string, stripEntryN
 			for _, field := range fields {
 				values = append(values, site.operands[field.slot])
 			}
-			call := fn + "(cpu, &_args);"
+			call := fn + "(cpu, &_args" + modeArgument + ");"
 			if isReturn {
 				call = "return " + fn + "(cpu, _entry_s, _hrv"
 				if !stripEntryNames {
 					call += ", " + site.owner
 				}
-				call += ", &_args);"
+				call += ", &_args" + modeArgument + ");"
 			}
 			replacement := fmt.Sprintf("    { static const %s _args = {%s};\n      %s }\n", record, strings.Join(values, ", "), call)
 			edits[site.file] = append(edits[site.file], compactEdit{site.begin, site.end, replacement})

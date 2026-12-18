@@ -109,7 +109,8 @@ typedef void RtlGamePpuDisplayControlWriteFunc(uint8_t value);
 typedef void RtlGameExecutionCheckpointFunc(CpuState *cpu, uint32_t pc24);
 
 /** Optional cooperative scheduler boundary on a taken, statically recognized
- * WRAM load/test self-loop. resume_pc24 is its next load, after the branch;
+ * WRAM load/test loop, including an optional immediate compare and zero
+ * exit. resume_pc24 is its next load, after the branch;
  * read_address24/read_width_bytes describe the read already performed. No
  * additional memory read is made by the runner. This is NOT evidence that a
  * particular interrupt owns the flag, or that waiting will terminate.

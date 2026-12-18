@@ -63,6 +63,10 @@ static int score_header(const uint8_t *header, SrRomReadFunc *read, void *user,
         ? 0u : decode_capacity(header[0x18]);
     candidate->info.dsp = candidate->coprocessor == 0u &&
                           candidate->chips >= 3u && candidate->chips <= 5u;
+#if SNESRECOMP_SUPERFX
+    candidate->info.superfx = candidate->info.mapping == SR_CART_MAPPING_LOROM &&
+                              header[0x16] == 0x13u;
+#endif
     candidate->info.region = header[0x19];
     candidate->info.version = header[0x1b];
     candidate->complement = read_le16(header + 0x1c);

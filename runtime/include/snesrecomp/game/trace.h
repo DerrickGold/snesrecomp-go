@@ -108,6 +108,48 @@ static inline void cpu_trace_block(CpuState *cpu, uint32 pc24) {
 void cpu_trace_block(CpuState *cpu, uint32 pc24);
 #endif
 
+#if SNESRECOMP_BLOCK_CLOCK_HINTS && (SNESRECOMP_TRACE || SNESRECOMP_BLOCK_TRACE_MODE == SNESRECOMP_BLOCK_TRACE_FULL)
+/* The optional high byte names a timing row in this generated program.
+ * Read only inside the checkpoint or nested observer. Always use the
+ * ordinary PC for dispatch, event reporting and history. */
+extern uint32 g_sr_clock_token;
+void cpu_trace_block_clocked(CpuState *cpu, uint32 token);
+#else
+static inline void cpu_trace_block_clocked(CpuState *cpu, uint32 token) {
+    cpu_trace_block(cpu, token & 0xffffffu);
+}
+#endif
+
+#if SNESRECOMP_BLOCK_CLOCK_LOOPS
+unsigned sr_clock_try_loop(CpuState *cpu, const uint32 *heads, unsigned length, unsigned trips);
+#endif
+
+#if SNESRECOMP_BLOCK_CLOCK_WINDOWS && SNESRECOMP_BLOCK_CLOCK_INLINE && \
+    SNESRECOMP_BLOCK_CLOCK_HINTS && !SNESRECOMP_TRACE && !SNESRECOMP_TRACE_RECORDER && \
+    !SNESRECOMP_SEMANTIC_DISPATCH_TRACE && !SNESRECOMP_BLOCK_TRACE_AUX && \
+    SNESRECOMP_BLOCK_TRACE_MODE == SNESRECOMP_BLOCK_TRACE_FULL && \
+    (!defined(SNESRECOMP_REVERSE_DEBUG) || !SNESRECOMP_REVERSE_DEBUG) && \
+    (!defined(SNESRECOMP_WATCHDOG) || !SNESRECOMP_WATCHDOG) && !SNESRECOMP_COUNT_WATCHDOG_HEADERS
+#define SR_CLOCK_WINDOWS_ENABLED 1
+/* For compiler-proved, synchronous regions with stable D and DB. No calls
+ * to observers, devices or other checkpoints may occur inside a window.
+ * Open performs the first checkpoint. Next charges the previous block's
+ * exact edge cost and records the new head at entry width mx = 2*M + X.
+ * Both return zero without effects on refusal. Close exactly once on every
+ * path after a successful open, including refusal by next. The last accepted
+ * head remains pending for the ordinary checkpoint at the actual exit. */
+typedef struct {
+    const uint8 *blocked;
+    uint32 available, used, token;
+    unsigned mx;
+} SrClockWindow;
+int sr_clock_window_open(CpuState *cpu, uint32 token, SrClockWindow *window);
+int sr_clock_window_next(SrClockWindow *window, uint32 token, unsigned mx, uint32 clocks);
+void sr_clock_window_close(SrClockWindow *window);
+#else
+#define SR_CLOCK_WINDOWS_ENABLED 0
+#endif
+
 /* Stands at the top of a block, for the promoted-body check: the widths it has
  * code for. */
 #ifndef SR_BLOCK_WIDTHS

@@ -54,7 +54,7 @@ func TestBuildFlagReference(t *testing.T) {
 		t.Fatalf("build CLI help: %v\n%s", err, output)
 	}
 	for tool, commands := range map[string][]string{
-		"v2regen":   {"regen", "analyze", "materialize", "cache-plan", "dsp1", "sync-funcs", "metadata", "emit-function"},
+		"v2regen":   {"regen", "analyze", "materialize", "cache-plan", "dsp1", "gsu", "sync-funcs", "metadata", "emit-function"},
 		"snesbuild": {"regen", "analyze", "materialize", "configure", "build", "all", "runtime archive", "install", "doctor", "toolchain fetch", "sdl stage", "sdl resolve", "replay-bench"},
 	} {
 		bin := filepath.Join(dir, tool)

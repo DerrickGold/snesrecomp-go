@@ -114,6 +114,8 @@ type Config struct {
 	DataRegions         []DataRegion               `json:"data_regions,omitempty"`
 	ExitMXAt            []ExitMXAt                 `json:"exit_mx_at,omitempty"`
 	AutoVectors         bool                       `json:"auto_vectors,omitempty"`
+	AutoRTLTables       bool                       `json:"auto_rtl_tables,omitempty"`
+	AutoRTLFields       bool                       `json:"auto_rtl_fields,omitempty"`
 	IndirectDispatch    []IndirectDispatch         `json:"indirect_dispatch,omitempty"`
 	RTSDispatch         []RTSDispatch              `json:"rts_dispatch,omitempty"`
 	HLESPCUpload        []uint16                   `json:"hle_spc_upload,omitempty"`
@@ -122,6 +124,7 @@ type Config struct {
 	HLEFunctionsIf      map[uint16]HLEFunctionIf   `json:"hle_functions_if,omitempty"`
 	HLEDispatch         map[uint16]string          `json:"hle_dispatch,omitempty"`
 	InlineArgs          map[uint16]uint16          `json:"inline_args,omitempty"`
+	InlineArgsFor       map[uint16]uint16          `json:"inline_args_for,omitempty"`
 	CopDispatch         string                     `json:"cop_dispatch,omitempty"`
 	ForceVariantAt      map[uint32]MX              `json:"force_variant_at,omitempty"`
 }
@@ -175,24 +178,40 @@ func Load(path string) (*Config, error) {
 			}
 		case "comment":
 			// v2 intentionally ignores this v1 directive.
+		case "auto_rtl_fields":
+			if len(fields) != 1 || cfg.AutoRTLFields {
+				return nil, fail("auto_rtl_fields takes no arguments and can appear only once")
+			}
+			cfg.AutoRTLFields = true
+		case "auto_rtl_tables":
+			if len(fields) != 1 || cfg.AutoRTLTables {
+				return nil, fail("auto_rtl_tables takes no arguments and can appear only once")
+			}
+			cfg.AutoRTLTables = true
 		case "auto_vectors":
 			cfg.AutoVectors = true
-		case "inline_args":
+		case "inline_args", "inline_args_for":
+			name, key, declarations := fields[0], "call-pc", &cfg.InlineArgs
+			if name == "inline_args_for" {
+				key, declarations = "callee-pc", &cfg.InlineArgsFor
+			}
 			if len(fields) != 3 {
-				return nil, fail("inline_args needs <call-pc> <decimal-byte-count>")
+				return nil, fail("%s needs <%s> <decimal-byte-count>", name, key)
 			}
 			pc, err := parseHex(fields[1], 16)
 			n, countErr := strconv.ParseUint(fields[2], 10, 16)
-			if err != nil || countErr != nil || n == 0 || pc+3+n > 0xffff {
-				return nil, fail("invalid inline_args site or byte count")
+			// Target declarations have no known call PC yet. The decoder
+			// validates the mapped continuation at every matching site.
+			if err != nil || countErr != nil || n == 0 || n+3 > 0xffff || (name == "inline_args" && pc+3+n > 0xffff) {
+				return nil, fail("invalid %s %s or byte count", name, key)
 			}
-			if cfg.InlineArgs == nil {
-				cfg.InlineArgs = make(map[uint16]uint16)
+			if *declarations == nil {
+				*declarations = make(map[uint16]uint16)
 			}
-			if _, exists := cfg.InlineArgs[uint16(pc)]; exists {
-				return nil, fail("duplicate inline_args at %04X", pc)
+			if _, exists := (*declarations)[uint16(pc)]; exists {
+				return nil, fail("duplicate %s at %04X", name, pc)
 			}
-			cfg.InlineArgs[uint16(pc)] = uint16(n)
+			(*declarations)[uint16(pc)] = uint16(n)
 		case "cop_dispatch":
 			if len(fields) != 2 || !isCIdentifier(fields[1]) {
 				return nil, fail("cop_dispatch needs one valid C function identifier")

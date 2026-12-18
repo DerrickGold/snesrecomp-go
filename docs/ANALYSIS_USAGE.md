@@ -182,6 +182,241 @@ v2regen regen --rom game.sfc --cfg-dir recomp --out-dir build/gen \
 The report requires whole-ROM regeneration and is independent of
 `--compact-code`. It makes no changes to generated C or the runtime.
 
+## Guest clock estimates
+
+Add `--clock-report build/clocks.json` to a full `v2regen regen` command
+for ordinary or compact C. This opt-in report reads guest instructions
+and block boundaries from the decoded graphs. It does not instrument
+the C, enable runtime tracing, or change device scheduling.
+
+The version 1 JSON includes `semantic_source_sha256` and sorted `blocks`.
+A row begins at a 24-bit `pc` with `mx = 2*M + X`. Its `end` is the
+exclusive sequential byte address. Shared code is split at the union
+of entry points. `ops` counts guest instructions. A row can end early
+at a control transfer or a program-bank boundary.
+
+To reproduce the estimate, start with `base` master clocks. Add
+`direct_page` if D's low byte is nonzero. Subtract `io_rebate` if
+`(DB & 0x7f) < 0x40`. Add `taken` for a conditional transfer when
+the actual successor differs from `end`. Follow `end` with `exit_mx`
+only for a known straight continuation in the same bank. Stop on
+`stop`, on arrival at the observed successor, or when coverage ends.
+A missing row is unknown. Never charge it as zero.
+
+REP and SEP can change widths within a row. An `alternate` row
+estimates a different incoming width only when every instruction
+retains its decoded length. Costs are recalculated at that width.
+Such a row says nothing about whether the variant can be executed.
+
+These are native-mode estimates under a slow-fetch bus model. Resolve
+D and DB at instruction boundaries for precise accounting. A block
+observer that samples them only on entry can miss changes inside a
+block. Indexed page crossings, block moves and waits can set
+`uncertain`. Even unmarked rows omit effective bus timing, DMA,
+interrupt latency, FastROM and device waits. Compare against a
+separate timing reference before using this data for scheduling.
+
+### C11 clock lookup
+
+Use `--clock-header` to generate a standalone header for a timing probe
+or port. You can request the JSON and the header together or separately.
+Both require full regeneration and use the same decoded rows.
+
+```sh
+v2regen regen --rom game.sfc --cfg-dir recomp --out-dir build/gen \
+  --clock-report build/clocks.json --clock-header build/gen/clocks.h
+```
+
+Choose a dedicated `.h` path. The generator can refresh its own header
+and refuses to overwrite unrelated headers. Include it in one C file
+to keep a single copy of the read-only tables. It adds no instrumentation
+or allocation. The port decides when to sample the CPU and use the result.
+
+```c
+#include "clocks.h"
+
+bool estimate_span(uint32_t pc, uint32_t next, unsigned mx,
+                   unsigned d, unsigned db, uint32_t *clocks, uint32_t *ops)
+{
+    return sr_clock_estimate(pc, next, mx, d & 255u, db, clocks, ops);
+}
+```
+
+Pass the preceding block's 24-bit PC and its observed successor, with
+`mx = 2*M + X`, D's low byte and DB from the start of the span. The
+lookup follows consecutive rows in the same bank, applying width changes
+as it goes. It uses the initial D and DB adjustments throughout. On
+success, `*clocks` receives the estimated master clocks and `*ops` the
+guest instruction count, both as 32-bit values. Invalid inputs and
+missing rows, including a missing continuation, return `false` and
+leave both outputs untouched. The JSON provides the row-level
+`uncertain` and `alternate` annotations for auditing.
+
+When spans repeat, the port can supply its own zero-initialized cache.
+The example uses 128 entries and occupies 2 KiB on systems with
+four-byte `uint32_t` and no extra structure padding.
+
+```c
+struct timing_probe {
+    struct sr_clock_cache_entry cache[128];
+};
+
+bool estimate_repeated_span(struct timing_probe *probe, uint32_t pc,
+                            uint32_t next, unsigned mx, unsigned d,
+                            unsigned db, uint32_t *clocks, uint32_t *ops)
+{
+    return sr_clock_estimate_cached(probe->cache, 128, pc, next, mx,
+                                    d & 255u, db, clocks, ops);
+}
+```
+
+Initialize the owner with `struct timing_probe probe = {0};`. Give each
+concurrent caller its own cache and clear it when changing programs.
+Use a power-of-two entry count within the allocated array. A null cache,
+zero slots or a non-power-of-two count selects direct lookup. Each hit
+checks the full PC, successor, M/X, whether D's low byte is nonzero and
+whether DB qualifies for the I/O rebate. Collisions replace one entry
+only after a successful lookup. Both APIs return the same estimates.
+
+### Checkpoint clock hints
+
+For frequent block lookups, add `--clock-hints` alongside `--clock-header`.
+The compiler adds a one-byte hint to eligible literal checkpoints in the
+final C after code sharing and packed layout. It keeps the original guest
+PC in the low 24 bits. Treat the high byte as opaque. It can name a
+position in a bucket of PCs or a shared row of costs for all four M/X
+widths. Native and packed heads use the same table. Dynamic entries
+and positions that cannot fit a hint use a zero high byte.
+
+```sh
+v2regen regen --rom game.sfc --cfg-dir recomp --out-dir build/gen \
+  --clock-header build/gen/clocks.h --clock-hints
+```
+
+Compile the generated code, runtime and port with
+`SNESRECOMP_BLOCK_CLOCK_HINTS=1` and the full block hook. Inside the
+execution checkpoint or nested block observer, copy `g_sr_clock_token`
+from `snesrecomp/game/trace.h` together with the incoming M/X, D and DB.
+Use the saved token when the actual successor becomes known.
+
+```c
+bool known = sr_clock_estimate_token(saved_token, next, saved_mx,
+                                     saved_d & 255u, saved_db,
+                                     &clocks, &ops);
+```
+
+The hint accelerates selection of the first row. A zero hint or a
+subsequent row uses ordinary PC lookup. Each still uses the live width
+and the same continuation and penalty rules. Keep the generated C and
+clock header together. A stale token can select a different row. Use
+only the ordinary 24-bit PC for dispatch, event history and the direct or
+cached APIs. Disabling the runtime option preserves ordinary checkpoints.
+
+If only elapsed time is needed, try
+`sr_clock_try_single(saved_token, next, saved_mx, saved_d & 255u, saved_db, &clocks)`.
+It succeeds only when one hinted row accounts for the complete span. On
+failure it leaves the output untouched. Retry the original token with
+`sr_clock_estimate_token` to handle missing hints and multi-row spans,
+then use the usual unknown-cost policy if that also fails. A successful
+zero-clock result is valid.
+
+For a checkpoint that can span multiple rows, use `sr_clock_try_span`
+with the same arguments. It follows indexed fallthroughs within the
+bank and applies the intermediate width changes and penalties. The
+generated index needs 5 KiB when available and referenced. If the
+index cannot represent the decoded targets, the helper still handles
+single rows. On failure retry the original token with the full estimator.
+Use only tokens from the same generated program. The index covers the
+closed set of decoded continuations and assumes a canonical starting
+token. Retire the elapsed time at the existing checkpoint so that
+observers, interrupts and deadlines retain their ordering.
+
+For a scheduler that needs clocks on every block, define
+`SR_CLOCK_DIRECT_COSTS=1` before including the generated clock header.
+This selects one word per width with the cost for an aligned direct
+page and low bus quadrant, the length, adjustment index and continuation
+kind. Other direct page and data bank combinations use one lookup
+to restore the exact penalties. The instruction count stays
+in a separate array so it can drop out of a time-only build. If any row
+or penalty index does not fit, the entire program uses the ordinary
+dictionary. Both formats support the same APIs and make the same checks.
+Compare linked size and execution time on the target. Direct costs can
+use more read-only data when many widths share the same cost.
+
+For dense programs the direct format can combine the low bits of a
+16-byte group number and the one-byte hint into an array index. This
+saves two offset reads per hinted lookup. The compiler considers
+this layout when every bucket fits 255 distinct starts and the array
+is at least 75% full. Unused slots have no valid widths.
+
+With hints enabled, the compiler also tries sharing complete timing rows.
+It counts distinct starting PCs per row and assigns the 127 most common
+rows a direct index. Other rows use a small PC-based table to resolve
+the index. Each row preserves missing widths, instruction counts, costs,
+penalties and continuation rules. The compiler uses this layout only
+when the tables shrink in both formats. A program that cannot fit these
+indices keeps the ordinary PC lookup or rank hints. Selection uses
+static code alone. Always regenerate the header and sources together,
+even if the semantic hash is unchanged.
+
+A port that owns a checkpoint can also opt into
+[`SNESRECOMP_BLOCK_CLOCK_INLINE`](../runtime/docs/API_REFERENCE.md).
+An eligible callback may retire private timing state directly. It must
+fall back without side effects whenever an interrupt, yield, device or
+other callback needs service.
+
+### Clocked loop prefixes
+
+Combine `-floops`, compact shipping, `--clock-hints` and `--clock-header`
+with the [runtime reservation contract](../runtime/docs/API_REFERENCE.md#clocked-loop-reservations).
+This experiment keeps the ordinary native or packed root as the fallback.
+It supports a fixed path of at most eight same-width block heads with
+guarded work RAM access and a proved trip count. Separate branches,
+callbacks, device effects and unknown addresses can prevent batching.
+Promoted bodies can remap block positions and are excluded from this path.
+
+The compiler preserves the ordered entry PCs before packing. After the
+range guards pass, the owner can accept a prefix of at least two laps.
+The helper carries out just that work and publishes the register and flag
+state. On partial completion the next ordinary root marker retires the
+last taken backedge. On full completion the exit marker retires the
+fallthrough. A refusal executes the original loop without any prior charge.
+
+A constant fill can use an accumulator countdown ending in BPL with
+independent index increments. The proof handles split and combined steps,
+keeps the accumulator high byte in narrow mode, and checks indexed
+endpoints against the index width and the WRAM mapping. An accumulator
+whose value is being stored cannot also be this changing fill counter.
+
+### Resumable clock windows
+
+With compact shipping, add `-floops --clock-header build/gen/clocks.h
+--clock-hints --clock-windows` to generate a second, native implementation
+of suitable branching loops. This is an experiment for ports with a
+clock owner and a [deadline contract](../runtime/docs/API_REFERENCE.md#clock-windows-across-branches).
+It is disabled at every optimization level unless requested.
+
+The compiler finds strongly connected components in the decoded control
+flow after removing calls, hooks, polling, stack operations and unsafe
+effects. It keeps scalar registers and flags local until a side exit.
+A guard checks each indexed direct-page range before that block starts.
+For example, after a register transfer the guard can use the incoming
+value of the source register. Absolute indexed accesses into work RAM
+can carry across the bank boundary. A missing proof keeps the ordinary
+block. The code makes no assumptions about the number of laps.
+
+The timing owner accepts or declines **each** successor. A deadline
+returns to that successor's original checkpoint with the previous head
+still pending. This preserves the device schedule even with changes to
+accumulator width. Promoted block positions are excluded. Paid branch
+costs follow the same estimates as the generated clock table.
+
+A candidate can have at most 64 distinct resumption labels including its
+exits. Equivalent owners share the helper and can share the dispatch
+switch. Ordinary packed or native bodies stay available for fallbacks,
+so measure linked size, startup memory and the number of accepted edges
+before enabling this on a constrained target.
+
 ## Cross-function loops
 
 Use this report to find loops whose iterations span calls, and to inspect
@@ -572,6 +807,23 @@ The optional `Algorithms` section contains the following views.
   the external destination. Each event retains its source node and slot.
   `Reader` describes the matched call, index, wrap arm and return residue.
   This list can be empty even when the graph includes generic waits.
+* `Math` summarizes arithmetic within 65C816 blocks. `Blocks` counts
+  decoder contexts with matches. `Patterns` counts matched values by kind.
+  `NeedsBinary` counts a separate set of matches that require decimal mode
+  to be clear. `Examples` lists up to three roots per kind with node,
+  instruction index, width in bits and any binary-mode requirement.
+
+`Math.MaxPasses` records the most rounds that changed matches in any
+one block. A shift can supply a scale, then a constant addition can turn
+that scale into an affine expression. Both values count. A right shift
+after doubling can produce a `scaled-extract` through either a left shift
+or an addition of the same value to itself. The analysis accepts individual
+shifts and fused shift runs. It preserves the high byte of A on a byte
+write and keeps separate identities for repeated loads. It follows ADC
+with known clear carry and SBC with known set carry. Explicit SED blocks
+those matches until binary mode is established again. Opaque operations
+cut dependencies. The report does not select replacements or prove that
+flags, bus events or intermediate results can be discarded.
 
 Compiler clients can call `Graph.Lift()`, `Program.FunctionViews(owner)`
 and `Program.Block(node)`. The latter builds an arithmetic expression DAG

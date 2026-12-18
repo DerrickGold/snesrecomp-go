@@ -19,7 +19,6 @@
 
 enum {
     SNES_SCANLINE_MASTER_CYCLES = 1364,
-    SNES_FRAME_SCANLINES = 262,
     SNES_HBLANK_START = 1024,
     SNES_VBLANK_START = 225,
     SNES_OVERSCAN_VBLANK_START = 240,
@@ -87,6 +86,14 @@ void snes_saveload(Snes *snes, SaveLoadInfo *info) {
     if (snes == NULL || info == NULL || info->func == NULL) {
         return;
     }
+#if SNESRECOMP_SUPERFX
+    /* No snapshot format yet for pending instructions and borrowed RAM.
+     * Refuse before loading even the CPU portion of a partial image. */
+    if (snes->cart && snes->cart->chip == SR_CART_CHIP_SUPERFX) {
+        info->failed = true;
+        return;
+    }
+#endif
     if (!info->portable) {
         cpu_saveload(snes->cpu, info);
         apu_saveload(snes->apu, info);
@@ -338,7 +345,16 @@ void snes_latchPpuCounters(Snes *snes) {
     /* Recompiled instructions do not consume a cycle-exact clock. Advancing
      * one scanline per explicit latch keeps polling live and deterministic,
      * while sharing the same beam state used by $4212 and scanout. */
-    snes_advanceBeam(snes, SNES_SCANLINE_MASTER_CYCLES);
+    uint32_t step = SNES_SCANLINE_MASTER_CYCLES;
+#if SNESRECOMP_SUPERFX
+    /* A scanline-sized step aliases every horizontal latch to the same
+     * dot. Give the recompiled board a sub-line step so both OPHCT and
+     * OPVCT waits can progress. The two reads of each latch stay atomic.
+     * This is a cooperative clock approximation, not CPU cycle timing. */
+    if (snes->cart && snes->cart->chip == SR_CART_CHIP_SUPERFX)
+        step = 8u * 4u;
+#endif
+    snes_advanceBeam(snes, step);
     ppu_latchCounters(snes->ppu, (uint16_t)(snes->hPos / 4u), snes->vPos);
 }
 
@@ -472,7 +488,12 @@ uint8_t snes_readReg_at(Snes *snes, uint16_t address, uint32_t read_site_pc24) {
         case 0x421bu:
             value = (uint8_t)(snes_input_auto_result(snes, 1u) >> 8);
             break;
-        default: break;
+        default:
+#if SNESRECOMP_SUPERFX
+            if (snes->cart && snes->cart->gsu)
+                value = sr_gsu_read(snes->cart->gsu, 0u, address);
+#endif
+            break;
     }
     if (sr_runner_event_enabled(SR_EVENT_MASK_REGISTER_ACCESS)) {
         sr_runner_emit_register_access(snes, false, address, value, 1u);
@@ -523,11 +544,26 @@ void snes_writeReg(Snes *snes, uint16_t address, uint8_t value) {
             dma_run_to_idle(snes->dma);
             break;
         case 0x420cu: dma_startDma(snes->dma, value, true); break;
-        default: break;
+        default:
+#if SNESRECOMP_SUPERFX
+            if (snes->cart && snes->cart->gsu)
+                sr_gsu_write(snes->cart->gsu, 0u, address, value);
+#endif
+            break;
     }
     if (sr_runner_event_enabled(SR_EVENT_MASK_REGISTER_ACCESS)) {
         sr_runner_emit_register_access(snes, true, address, value, 1u);
     }
+}
+
+static inline bool system_register(const Snes *snes, uint16_t offset) {
+#if SNESRECOMP_SUPERFX
+    if (offset < 0x6000u && snes->cart && snes->cart->chip == SR_CART_CHIP_SUPERFX &&
+        sr_gsu_maps(0u, offset)) return true;
+#else
+    (void)snes;
+#endif
+    return offset >= 0x4200u && offset < 0x4220u;
 }
 
 static bool is_system_bank(uint8_t bank) {
@@ -554,7 +590,7 @@ uint8_t snes_read(Snes *snes, uint32_t address) {
             if (g_snes_hardware_read_hook != NULL) g_snes_hardware_read_hook(offset, value);
             return value;
         }
-        if (offset >= 0x4200u && offset < 0x4220u) {
+        if (system_register(snes, offset)) {
             value = snes_readReg(snes, offset);
             if (g_snes_hardware_read_hook != NULL) g_snes_hardware_read_hook(offset, value);
             return value;
@@ -587,7 +623,7 @@ void snes_write(Snes *snes, uint32_t address, uint8_t value) {
             if (g_snes_register_write_hook != NULL) g_snes_register_write_hook(offset, value);
             return;
         }
-        if (offset >= 0x4200u && offset < 0x4220u) {
+        if (system_register(snes, offset)) {
             snes_writeReg(snes, offset, value);
             if (g_snes_register_write_hook != NULL) g_snes_register_write_hook(offset, value);
             return;

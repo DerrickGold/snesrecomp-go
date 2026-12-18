@@ -19,13 +19,14 @@ const ProgramReportVersion = 1
 // ProgramReport is what --program-report writes: what the recompiler knows
 // about a game that can help to arrange its code and data on some platform.
 type ProgramReport struct {
-	Version  int             `json:"version"`
-	ROM      ReportROM       `json:"rom"`
-	Routines []ReportRoutine `json:"routines"`
-	Helpers  []ReportHelper  `json:"helpers"`
-	WorkRAM  []ReportRAM     `json:"work_ram"`
-	Hardware []ReportRAM     `json:"hardware"`
-	ROMReads []ROMReadBase   `json:"rom_reads"`
+	Version        int                     `json:"version"`
+	ROM            ReportROM               `json:"rom"`
+	Routines       []ReportRoutine         `json:"routines"`
+	Helpers        []ReportHelper          `json:"helpers"`
+	WorkRAM        []ReportRAM             `json:"work_ram"`
+	Hardware       []ReportRAM             `json:"hardware"`
+	ROMReads       []ROMReadBase           `json:"rom_reads"`
+	PackedExecutor *codegen.PackedExecutor `json:"packed_executor,omitempty"`
 }
 
 type ReportROM struct {
@@ -98,6 +99,9 @@ func (repo *repository) programReport(results map[byte][]*emitter.FunctionResult
 	reads := collectROMReadHints(repo.image, graphs, 0)
 	out := ProgramReport{Version: ProgramReportVersion, ROM: ReportROM{reads.SHA256, reads.Mapper, reads.ROMBytes, repo.image.Chip()},
 		Routines: []ReportRoutine{}, Helpers: []ReportHelper{}, WorkRAM: []ReportRAM{}, Hardware: []ReportRAM{}, ROMReads: reads.Bases}
+	if repo.compactCatalog != nil {
+		out.PackedExecutor = repo.compactCatalog.PackedExecutor()
+	}
 	census, usage := repo.programEntries(), repo.program.Usage
 	// Variants that were left out have no C. The others move up.
 	at, names := make([]int, len(census)), map[string]bool{}

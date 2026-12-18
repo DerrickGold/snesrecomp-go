@@ -32,6 +32,8 @@ import (
 )
 
 type Options struct {
+	SuperFX     bool
+	Relocations []rom.Relocation
 	// Other driver-owned inputs and sidecars that a report must not overwrite.
 	ReservedPaths                 []string
 	Optimization                  optimization.Request
@@ -110,6 +112,11 @@ type Options struct {
 	OptimizationReport          string
 	RegionReport                string
 	LoopRegionReport            string
+	ClockReport                 string
+	ClockHeader                 string
+	ClockHints                  bool
+	ClockWindows                bool
+	clockTags                   map[uint32]uint8
 	PromotedReport              string
 	ProgramReport               string // see ProgramReport
 	// PromoteBudget is the most guest instructions that fast bodies may hold, or
@@ -173,6 +180,7 @@ type bankState struct {
 }
 
 type repository struct {
+	code                               *rom.CodeMap
 	scriptRoutes                       *script.RouteTable
 	sharedUnits                        map[string][]string
 	reportOptimizations                bool
@@ -252,6 +260,8 @@ type repository struct {
 	shipHooks                          bool
 	compactShipping                    bool
 	compactCode                        bool
+	clockHints                         bool
+	clockWindows                       bool
 	inventoryRegions                   bool
 	inventoryLoops                     bool
 	lookupPlans                        map[ir.HandlerKey]*regions.LookupPlan
@@ -272,6 +282,7 @@ type repository struct {
 	sharedIntersectionStats            emitter.IntersectionStats
 	compactCatalog                     *codegen.CompactCatalog
 	compactMacroSelection              map[string]bool
+	relocatedLoops                     map[uint32]struct{}
 	compactHotBlocks                   map[uint32]struct{}
 	shareReturnBlocks                  bool
 	outlineFunctionEntry               bool
@@ -347,6 +358,18 @@ func Run(options Options) (Report, error) {
 	}
 	if options.ROMReadHints != "" && options.OnlyBanks != nil {
 		return Report{}, fmt.Errorf("--rom-read-hints requires whole-ROM discovery")
+	}
+	if options.ClockWindows && (!options.ClockHints || !options.CompactCode) {
+		return Report{}, fmt.Errorf("--clock-windows requires --clock-hints and compact code")
+	}
+	if options.ClockHints && options.ClockHeader == "" {
+		return Report{}, fmt.Errorf("--clock-hints requires --clock-header")
+	}
+	if options.ClockHeader != "" && (options.OnlyBanks != nil || options.ROMReadHintsOnly) {
+		return Report{}, fmt.Errorf("--clock-header requires full regeneration")
+	}
+	if options.ClockReport != "" && (options.OnlyBanks != nil || options.ROMReadHintsOnly) {
+		return Report{}, fmt.Errorf("--clock-report requires full regeneration")
 	}
 	if options.LoopRegionReport != "" {
 		for _, path := range []string{options.RegionReport, options.OptimizationReport, options.ROMReadHints} {
@@ -483,6 +506,9 @@ func Run(options Options) (Report, error) {
 	if semanticErr != nil {
 		return Report{}, semanticErr
 	}
+	if options.ClockWindows && !semantic.Loops {
+		return Report{}, fmt.Errorf("--clock-windows requires -floops")
+	}
 	if options.ExperimentalSemanticIR != "" && (!options.CompactCode || !options.compactShipping || options.OnlyBanks != nil) {
 		return Report{}, fmt.Errorf("--experimental-semantic-ir requires compact shipping and full regeneration")
 	}
@@ -572,7 +598,7 @@ func Run(options Options) (Report, error) {
 			logf("optimization %s skipped: %s", pass.Name, pass.Skipped)
 		}
 	}
-	repo, err := loadRepository(options.ROMPath, options.ConfigDir)
+	repo, err := loadMappedRepository(options.ROMPath, options.ConfigDir, options.SuperFX, options.Relocations)
 	if err != nil {
 		return Report{}, err
 	}
@@ -634,6 +660,8 @@ func Run(options Options) (Report, error) {
 	}
 	repo.exactDirectCallMX = options.ExperimentalExactDirectCallMX
 	repo.compactCode = options.CompactCode
+	repo.clockHints = options.ClockHints
+	repo.clockWindows = options.ClockWindows
 	repo.inventoryRegions = options.RegionReport != ""
 	repo.inventoryLoops = options.LoopRegionReport != "" || semantic.RegionState || semantic.AlgorithmIR
 	repo.shareIRRoutines = options.ShareIRRoutines
@@ -682,6 +710,12 @@ func Run(options Options) (Report, error) {
 	repo.shipHooks = options.ShipHooks
 	if options.CompactCode {
 		repo.compactHotBlocks = hot
+		if plan.Enabled["native-relocated-loops"] {
+			if len(options.Relocations) == 0 {
+				return Report{}, fmt.Errorf("-fnative-relocated-loops requires --relocate")
+			}
+			repo.relocatedLoops = make(map[uint32]struct{})
+		}
 		if len(repo.compactHotBlocks) > 0 {
 			logf("compact code: preserving %d profiled block PCs as native", len(repo.compactHotBlocks))
 		}
@@ -787,6 +821,12 @@ func Run(options Options) (Report, error) {
 		if repo.templateFreeEntryFacts > 0 {
 			logf("experimental analysis overlay: synthesized %d/%d canonical routine template(s)", repo.templateFreeSynthesized, repo.templateFreeEntryFacts)
 		}
+	}
+	if repo.relocatedLoops != nil {
+		for pc := range repo.relocatedLoops {
+			repo.compactHotBlocks[pc] = struct{}{}
+		}
+		logf("compact code: %d unique instruction addresses in relocated cycles", len(repo.relocatedLoops))
 	}
 	repo.finalizeStaticEntryDiscoveries()
 	report.StaticEntryDiscoveries = repo.sortedStaticEntryDiscoveries()
@@ -1112,6 +1152,22 @@ func Run(options Options) (Report, error) {
 	}
 	logf("generated semantic source sha256 %s", report.SemanticSourceSHA256)
 
+	// Resolve only the final graph, after pruning, promotion and placement.
+	// Checkpoint hints participate in the emitted hash, never guest identity.
+	var clockSource string
+	if options.ClockHeader != "" {
+		clockRows, err := clockBlocks(results)
+		if err != nil {
+			return report, err
+		}
+		if options.ClockHints {
+			options.clockTags = make(map[uint32]uint8)
+		}
+		clockSource, err = buildClockHeader(report.SemanticSourceSHA256, clockRows, options.clockTags)
+		if err != nil {
+			return report, err
+		}
+	}
 	files, changed, unresolved, oversized, err := repo.writeOutputs(options, results)
 	if err != nil {
 		return report, err
@@ -1126,6 +1182,16 @@ func Run(options Options) (Report, error) {
 	report.GeneratedSHA256 = repo.generatedSHA256
 	report.OutlinedEntries = repo.outlinedEntries
 	report.SharedReturnSites = repo.sharedReturnSites
+	if options.ClockHeader != "" {
+		if _, err := writeIfChanged(options.ClockHeader, clockSource); err != nil {
+			return report, err
+		}
+	}
+	if options.ClockReport != "" {
+		if err := writeClockReport(options.ClockReport, report.SemanticSourceSHA256, results); err != nil {
+			return report, err
+		}
+	}
 	if options.LoopRegionReport != "" {
 		if err := writeLoopRegions(options.LoopRegionReport, report.SemanticSourceSHA256, loops); err != nil {
 			return report, err
@@ -1186,11 +1252,16 @@ func Run(options Options) (Report, error) {
 }
 
 func loadRepository(romPath, configDir string) (*repository, error) {
+	return loadMappedRepository(romPath, configDir, false, nil)
+}
+
+func loadMappedRepository(romPath, configDir string, superFX bool, relocations []rom.Relocation) (*repository, error) {
 	image, err := rom.Load(romPath)
 	if err != nil {
 		return nil, err
 	}
-	if err := image.ValidateMapping(); err != nil {
+	code, err := rom.NewCodeMap(image, superFX, relocations)
+	if err != nil {
 		return nil, err
 	}
 	paths, err := filepath.Glob(filepath.Join(configDir, "bank*.cfg"))
@@ -1202,7 +1273,7 @@ func loadRepository(romPath, configDir string) (*repository, error) {
 		return nil, fmt.Errorf("no bank*.cfg under %s", configDir)
 	}
 	repo := &repository{
-		image: image, byBank: make(map[byte]*bankState), names: make(map[uint32]string),
+		code: code, image: image, byBank: make(map[byte]*bankState), names: make(map[uint32]string),
 		canonical: make(map[uint32]map[[2]uint8]struct{}), dispatchHelpers: make(map[uint32]string),
 		provenDispatchMX:        make(map[uint32]struct{}),
 		provenResumePCs:         make(map[uint32]struct{}),
@@ -1369,7 +1440,7 @@ func (repo *repository) discoverDispatchHelpers(jobs int, logf func(string, ...a
 	})
 	short, long := 0, 0
 	for target := range targets {
-		kind := decoder.ClassifyDispatchHelper(repo.image, byte(target>>16), uint16(target))
+		kind := decoder.ClassifyMappedHelper(repo.code, repo.image, byte(target>>16), uint16(target))
 		if kind != "" {
 			repo.dispatchHelpers[target] = kind
 			if kind == "short" {
@@ -1452,14 +1523,34 @@ func sideBySide(jobs int, analyses ...func() []uint32) []uint32 {
 	return slices.Concat(found...)
 }
 
+func (repo *repository) addRTLRoots(demands map[codegen.Variant]variantDemandEvidence, roots []decoder.Variant) {
+	for _, root := range roots {
+		bankID := canonicalBank(repo.byBank, byte(root.Address>>16))
+		addr := decoder.Address24(bankID, uint16(root.Address))
+		if len(repo.canonical[addr]) != 0 || repo.autorouteWindowBlocked(bankID, uint16(addr), 1, repo.nativeReturnBarriers) ||
+			(addr != root.Address && repo.autorouteWindowBlocked(byte(root.Address>>16), uint16(addr), 1, repo.nativeReturnBarriers)) {
+			continue // Preserve authored widths and overrides through bank aliases.
+		}
+		v := codegen.Variant{Address: root.Address, M: root.M, X: root.X}
+		demands[v] = mergeVariantDemand(demands[v], variantDemandEvidence{})
+	}
+}
+
 func (repo *repository) discoverVariants(jobs int) (int, error) {
 	totalAdded := 0
+	wantRTLTables := slices.ContainsFunc(repo.banks, func(bank *bankState) bool { return bank.Config.AutoRTLTables })
+	wantRTLFields := slices.ContainsFunc(repo.banks, func(bank *bankState) bool { return bank.Config.AutoRTLFields })
 	for round := 0; round < variantDiscoveryRoundLimit; round++ {
 		demands := make(map[codegen.Variant]variantDemandEvidence)
 		var lock sync.Mutex
 		var firstErr error
 		var graphs []*decoder.Graph
+		// Retain only cycles from the final round. Earlier graphs can
+		// have different return-width inferences and sibling boundaries.
+		clear(repo.relocatedLoops)
 		var fieldGraphs []*decoder.Graph
+		var rtlFields []decoder.RTLFieldFact
+		var rtlSelectors []decoder.RTLSelectorFact
 		var decodeIssues int
 		repo.parallelEntries(jobs, nil, func(task entryTask) {
 			bank, entry := task.bank, task.bank.Config.Entries[task.index]
@@ -1477,6 +1568,20 @@ func (repo *repository) discoverVariants(jobs int) (int, error) {
 				return
 			}
 			local := discoverGraphDemandEvidence(graph, task.allStarts, repo.exactDirectCallMX, repo.forceVariants)
+			var fields []decoder.RTLFieldFact
+			var selectors []decoder.RTLSelectorFact
+			if wantRTLFields || wantRTLTables {
+				options.DataRegions = repo.allDataRegions
+				if wantRTLTables {
+					selectors = decoder.RTLSelectorFacts(graph, options, bank.Config.AutoRTLTables)
+				}
+				if bank.Config.AutoRTLTables {
+					repo.addRTLRoots(local, decoder.PackedRTLTargets(repo.image, graph, options))
+				}
+				if wantRTLFields {
+					fields = decoder.RTLFieldFacts(graph, options, bank.Config.AutoRTLFields)
+				}
+			}
 			if filter := os.Getenv("SNESRECOMP_TRACE_DEMAND"); filter != "" {
 				if address, err := strconv.ParseUint(filter, 16, 24); err == nil {
 					for variant, evidence := range local {
@@ -1486,7 +1591,16 @@ func (repo *repository) discoverVariants(jobs int) (int, error) {
 					}
 				}
 			}
+			var loops []uint32
+			if repo.relocatedLoops != nil {
+				loops = relocatedLoopPCs(graph)
+			}
 			lock.Lock()
+			for _, pc := range loops {
+				repo.relocatedLoops[pc] = struct{}{}
+			}
+			rtlFields = append(rtlFields, fields...)
+			rtlSelectors = append(rtlSelectors, selectors...)
 			if (repo.experimentalThreadedTargets || repo.readHints != nil) && !repo.experimentalStoredTargets {
 				graphs = append(graphs, graph)
 			}
@@ -1507,6 +1621,13 @@ func (repo *repository) discoverVariants(jobs int) (int, error) {
 		})
 		if firstErr != nil {
 			return totalAdded, firstErr
+		}
+		if len(rtlSelectors) != 0 {
+			o := decoder.Options{Code: repo.code, DataRegions: repo.allDataRegions, NativeReturnBarriers: repo.nativeReturnBarriers}
+			repo.addRTLRoots(demands, decoder.RTLSelectorTargets(repo.image, rtlSelectors, o))
+		}
+		if len(rtlFields) != 0 {
+			repo.addRTLRoots(demands, decoder.RTLFieldTargets(rtlFields))
 		}
 		if repo.experimentalStoredTargets {
 			addresses := sideBySide(jobs,
@@ -1764,7 +1885,7 @@ func (repo *repository) applyDemands(demands map[codegen.Variant]variantDemandEv
 		evidence := demands[demand]
 		address := demand.Address & 0xffffff
 		pc := uint16(address)
-		offset, offsetErr := repo.image.Offset(byte(address>>16), pc)
+		offset, offsetErr := repo.code.Offset(repo.image, byte(address>>16), pc)
 		if offsetErr != nil || offset < 0 || offset >= len(repo.image) {
 			// The ordinary direct-call emitter diagnoses invalid LoROM
 			// operands inline. Do not create an unreferenced external stub
@@ -1838,7 +1959,7 @@ func (repo *repository) recordUnresolvedEmittedDemands(
 		for demand := range context.Demands {
 			address := demand.Address & 0xffffff
 			pc := uint16(address)
-			offset, offsetErr := repo.image.Offset(byte(address>>16), pc)
+			offset, offsetErr := repo.code.Offset(repo.image, byte(address>>16), pc)
 			bankID := canonicalBank(repo.byBank, byte(address>>16))
 			if bank := repo.byBank[bankID]; bank != nil && bank.Config != nil && bank.Config.HLEFunctions[pc] != "" {
 				// An explicitly authored RAM-code replacement already has a real
@@ -2001,6 +2122,7 @@ func (repo *repository) decodeOptions(bank *bankState, current config.Entry) dec
 // them after discovery, root activation, width inference or pruning.
 func (repo *repository) bankDecodeOptions(bank *bankState) decoder.Options {
 	options := emitter.DecodeOptionsFromConfig(bank.ID, bank.Config)
+	options.Code = repo.code
 	options.NativeReturnTables = true
 	options.NativeReturnBarriers = repo.nativeReturnBarriers
 	for site := range repo.provenDispatchMX {
@@ -2097,6 +2219,8 @@ func (repo *repository) emitFunctions(jobs int, only map[byte]struct{}) (map[byt
 		repo.compactCatalog.Placement = repo.packedPlacement
 		repo.compactCatalog.PackedLineBytes = repo.packedLineBytes
 		repo.compactCatalog.Semantic = repo.semantic
+		repo.compactCatalog.ClockHints = repo.clockHints
+		repo.compactCatalog.ClockWindows = repo.clockWindows
 		repo.compactCatalog.IndexedReturns = repo.indexedReturns
 		repo.compactCatalog.ScriptCallSites = repo.scriptCallSites
 		repo.compactCatalog.ScriptPublicEntries = repo.scriptPublicEntries

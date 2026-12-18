@@ -146,6 +146,7 @@ the specific entry you call.
 | `SR_RUNNER_CAP_PPU_BACKGROUND_POLICY` | `SNES_RUNNER_API_PPU_BACKGROUND_POLICY_SIZE` | `update_ppu_layer_extents`, `replace_ppu_virtual_tilemaps`, `update_ppu_authentic_camera` | Frame/game-owned providers; observe each request's copy/retain rules |
 | `SR_RUNNER_CAP_PPU_SCANOUT` | `SNES_RUNNER_API_PPU_SCANOUT_SIZE` | `run_ppu_scanout` | Runner owns scanlines, `$420C`-armed HDMA, IRQ timing, and margin hold; request suppression can only narrow HDMA |
 | `SR_RUNNER_CAP_PPU_BULK_OBJ_CLEAR` | `SNES_RUNNER_API_PPU_SCANOUT_SIZE` | `run_ppu_scanout` | Optional `SR_PPU_SCANOUT_BULK_OBJ_CLEAR`: clear OBJ color/attribute rows together before scanout; caller grants exclusive access to disjoint outputs until return |
+| `SR_RUNNER_CAP_PPU_VBLANK_IRQ` | `SNES_RUNNER_API_PPU_SCANOUT_SIZE` | `run_ppu_scanout` | Set `SR_PPU_SCANOUT_VBLANK_IRQ` when scanout owns V timer callbacks through the end of blanking. Timers can chain forward. No additional line rendering or HDMA occurs. The zero flag keeps visible-only callbacks. |
 | `SR_RUNNER_CAP_GAME_TIMING_CONTROL` | `SNES_RUNNER_API_GAME_TIMING_CONTROL_SIZE` | `control_game_timing` | Timing-latch transitions only; the game adapter owns body/NMI/scanout ordering |
 | `SR_RUNNER_CAP_INPUT_STATE` | `SNES_RUNNER_API_INPUT_STATE_SIZE` | `query_input_state` | Copied controller state |
 | `SR_RUNNER_CAP_PPU_FRAME_POLICY` | `SNES_RUNNER_API_PPU_FRAME_POLICY_SIZE` | `apply_ppu_frame_policy` | BEGIN clears prior frame providers; FINALIZE preserves newly published ones |
@@ -402,22 +403,143 @@ The hook does not prove a polling loop safe, choose a frame schedule, emulate
 an interrupt, or replace game code. Those remain explicit adapter duties.
 In particular, an error inside an interrupt is not a successful frame.
 
+#### Optional inline clock checkpoints
+
+An adapter with frequent CPU timing checks can implement its normal
+checkpoint's no-work case in the block entry itself. Use the same build
+settings for generated code, runtime and adapter. This option requires
+the full block hook, `SNESRECOMP_TRACE=0`, `SNESRECOMP_BLOCK_CLOCK_HINTS=1`
+and `SNESRECOMP_BLOCK_CLOCK_INLINE=1`. The inline option defaults off.
+It leaves the execution API layout unchanged. With the option enabled
+the adapter supplies the `cpu_trace_block_clocked` symbol, so rebuild the
+runtime and adapter together when changing it.
+
+Include `snesrecomp/game/clock_inline.h` in the adapter. The owner must
+name the registered function itself, with a non-weak definition, so its
+address cannot match an empty registration. After defining `checkpoint`
+and a `bool try_checkpoint(const CpuState *, uint32_t token)` helper, emit
+this exactly once at file scope.
+
+```c
+#if SR_CLOCK_INLINE_ENABLED
+SR_DEFINE_CLOCK_CHECKPOINT(checkpoint, try_checkpoint)
+#endif
+```
+
+The helper receives the complete token directly. Use `token & 0xffffffu`
+for the guest PC and retain the high byte only with matching generated
+timing tables. A zero high byte is valid. The ordinary callback receives
+the guest PC and can read `g_sr_clock_token` within its dynamic scope.
+Native and packed entries use the same guard.
+
+Return true only when the helper fully implements this checkpoint with
+private bookkeeping. Never reenter the runtime, yield, run guest code,
+call observers or modify CPU state in the helper. Return false **without
+committing any state** whenever work could be due. For example,
+`sr_gsu_try_retire` checks a stable CPU span against the next period or
+deferred grant, leaving the charge unapplied on failure. Its caller must
+exclude polls, pending IRQs and changes in coprocessor activity first.
+The normal checkpoint handles every decline. It also handles a changed
+owner or a block-event subscription. Nested execution retains its normal
+reentry guard and observer. Both routes record block history exactly once
+after checkpoint processing.
+
+### Clocked loop reservations
+
+An inline owner can enable `SNESRECOMP_BLOCK_CLOCK_LOOPS=1` and
+`SNESRECOMP_BLOCK_TRACE_AUX=0` with the [matching compiler options](../../docs/ANALYSIS_USAGE.md#clocked-loop-prefixes).
+Supply this additional definition once alongside the checkpoint.
+
+```c
+#if SR_CLOCK_INLINE_ENABLED && SNESRECOMP_BLOCK_CLOCK_LOOPS
+static unsigned reserve_loop(const CpuState *cpu, const uint32 *heads,
+                             unsigned length, unsigned trips);
+SR_DEFINE_CLOCK_LOOP(checkpoint, reserve_loop)
+#endif
+```
+
+The callback receives the ordered block PCs for one lap, before the first
+marker fires. All laps have the same path, M/X, D and DB. Return zero
+without effects when the path needs a device, interrupt, wait or another
+observer. The wrapper already rejects an inactive owner, nested execution
+and block, register or memory-write subscriptions. On success return
+a count between two and `trips` inclusive. The wrapper publishes the
+corresponding PC history. No guest instruction in the accepted prefix
+may call out, suspend or fail. The owner must account for every head
+including any adapter-specific position tracking.
+
+For a scheduler retiring the previous block, price the incoming block
+and all edges up to the final head of the first lap. Add one whole lap
+including the taken backedge per extra iteration. Keep the last head
+pending until its actual successor is known. For Super FX scheduling,
+`sr_gsu_deadline` snapshots the invariant timing terms. Refresh it after
+a grant or a change to DMA, the calendar or other scheduling state.
+Clear the limit to invalidate it. `sr_gsu_try_deadline` charges a single
+span. `sr_gsu_try_repeats` admits only whole laps strictly before the
+deadline. Both update the live counter immediately and leave it unchanged
+on refusal.
+
+### Clock windows across branches
+
+Use `--clock-windows` and `SNESRECOMP_BLOCK_CLOCK_WINDOWS=1` to let
+compiler-proved regions take different branches inside a single scheduler
+deadline. This opt-in uses the same inline owner and PC-only full block
+history as loop reservations. Disable watchdog and header counting, deep
+trace, the recorder, semantic dispatch tracing and reverse debugging.
+Define the adapter once with the same settings as the generated units
+and runtime.
+
+```c
+#if SR_CLOCK_WINDOWS_ENABLED
+static bool open_window(const CpuState *cpu, uint32 token, SrClockWindow *w);
+static void close_window(const SrClockWindow *w);
+SR_DEFINE_CLOCK_WINDOW(checkpoint, open_window, close_window)
+#endif
+```
+
+The wrapper declines nested or suspended execution, a changed owner or
+an event subscription beyond errors. The owner's `open_window` must
+either decline without effects or complete the first checkpoint,
+including its incoming charge and any site checks. On success set
+`w->available` to the **inclusive** additional clock budget. A scheduler
+that must stop before `limit` first checks `elapsed < limit`, then grants
+`limit - elapsed - 1`. Set `w->blocked` to a stable 256-byte table.
+Mark the low PC byte of **every** head that needs ordinary handling.
+Collisions safely shorten a window. No external work may become due
+within the grant.
+
+Each successful `sr_clock_window_next` charges the preceding block's
+actual edge cost and records the successor token and entry widths
+(`mx = 2*M + X`). The wrapper keeps masked PC history in order.
+A refused edge changes nothing. The generated helper publishes CPU state
+and closes the window **before** the ordinary checkpoint for the unentered
+successor. The owner applies `w->used` exactly once and keeps `w->token`
+and `w->mx` pending for the next retirement. D and DB are stable. A
+window can close immediately after opening with zero internal clocks.
+Neither callback may yield, reenter guest code or invoke observers.
+
+### Poll waits
+
 `SR_RUNNER_CAP_POLL_WAIT` additionally advertises the appended
 `RtlGameExecutionApi.poll_wait(cpu, resume_pc24, read_address24, read_width_bytes)`
 callback, enabled with `RTL_GAME_EXECUTION_API_V4_SIZE`. V2 and V3 extents
 retain their previous meanings. Regenerate with the matching compiler/runtime
 pair to insert this seam; older generated C does not invoke it.
 
-The compiler recognizes a deliberately narrow two-instruction self-loop:
-an unindexed direct-page, absolute, or long `LDA`/`LDX`/`LDY`, followed by
-`BEQ`/`BNE`/`BMI`/`BPL` back to that same block and M/X state. Only the taken
-backedge invokes `cpu_poll_wait`, immediately before the original goto.
-The runtime offers it to the adapter only when the entire one- or two-byte
-read is in WRAM (including its low-bank mirrors). MMIO, ROM, SRAM, wrapping
-reads, indexed accesses, masked tests, and read-modify-write loops are not
-offered by this first contract. The original read and flags are retained;
-the hook performs no additional bus read. With no callback, behavior is
-unchanged and the ordinary compiled loop remains in place.
+The compiler recognizes unindexed direct-page, absolute or long
+`LDA`/`LDX`/`LDY` followed by `BEQ`/`BNE`/`BMI`/`BPL` back to the
+same block and M/X state. It also accepts `LDA`, immediate `CMP`, then
+`BNE` back to the load. An optional `BEQ` immediately after the load
+must exit to the same successor as a successful comparison and the
+comparison block must have a single incoming edge.
+
+Only the taken backedge invokes `cpu_poll_wait`. The runtime offers the
+callback when the entire one- or two-byte read is in WRAM, including
+low-bank mirrors. MMIO, ROM, SRAM, wrapping reads, indexed accesses,
+masked tests and read-modify-write loops remain ineligible. The original
+read, flags and branches remain in the compiled code. No additional
+bus read occurs. The adapter must verify that a yield at this address
+and PC is safe. Without a callback the loop continues normally.
 
 `resume_pc24` names the load at the loop header, not a new function entry.
 The address includes live D/DB and the width comes from the decoded M/X

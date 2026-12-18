@@ -9,18 +9,54 @@ import (
 	"github.com/DerrickGold/snesrecomp-go/internal/decoder"
 )
 
-// A two-instruction load/test self-loop has no changing CPU state or memory
-// effect between repeated reads. Offer its TAKEN backedge to an optional host
-// scheduler, retaining the original read, flags and branch. This is structural
-// evidence of a poll, not proof that an interrupt writes the polled byte, nor
-// permission to clear it. The runtime only offers whole WRAM reads; hardware
-// ports (and their side effects/timing) need a separate contract.
-func memoryPollWait(block *cfg.Block, taken decoder.DecodeKey) string {
-	if taken != block.Entry || len(block.Instructions) != 2 {
-		return ""
+// memoryPollRead proves the read executed on the taken wait edge. Besides a
+// simple self-loop, admit LDA/CMP #value/BNE and a two-block version that
+// first exits on zero. In the latter the compare must have no other entry,
+// and both exit tests must go to the same successor. No flags, reads or
+// branches are removed. The host decides whether to yield on a WRAM poll.
+func memoryPollRead(g *cfg.Graph, block *cfg.Block, taken decoder.DecodeKey) *cpu65816.Instruction {
+	tail := block.Instructions
+	if len(tail) < 2 {
+		return nil
 	}
-	read, branch := block.Instructions[0].Instruction, block.Instructions[1].Instruction
-	if branch.Mnemonic != "BEQ" && branch.Mnemonic != "BNE" && branch.Mnemonic != "BMI" && branch.Mnemonic != "BPL" {
+	branch := block.Last().Instruction
+	if block.Entry == taken && len(tail) == 2 {
+		switch branch.Mnemonic {
+		case "BEQ", "BNE", "BMI", "BPL":
+			return tail[0].Instruction
+		}
+		return nil
+	}
+	cmp := tail[len(tail)-2].Instruction
+	if branch.Mnemonic != "BNE" || cmp.Mnemonic != "CMP" || cmp.Mode != cpu65816.IMM {
+		return nil
+	}
+	head := block
+	if block.Entry == taken {
+		if len(tail) != 3 {
+			return nil
+		}
+	} else {
+		head = g.Blocks[taken]
+		if head == nil || len(tail) != 2 || len(head.Instructions) != 2 ||
+			head.Last().Instruction.Mnemonic != "BEQ" || block.Entry == g.Entry ||
+			len(block.Predecessors) != 1 || block.Predecessors[0] != taken ||
+			len(head.Successors) != 2 || head.Successors[0] != block.Entry ||
+			len(block.Successors) != 2 || head.Successors[1] != block.Successors[0] {
+			return nil
+		}
+	}
+	read := head.Instructions[0].Instruction
+	if read.Mnemonic != "LDA" || read.M != cmp.M {
+		return nil
+	}
+	return read
+}
+
+// The runtime accepts only whole WRAM reads. MMIO needs a separate contract.
+func memoryPollWait(g *cfg.Graph, block *cfg.Block, taken decoder.DecodeKey) string {
+	read := memoryPollRead(g, block, taken)
+	if read == nil {
 		return ""
 	}
 	width := 2 - int(read.M&1)

@@ -160,6 +160,12 @@ static int sram_offset(uint8 bank, uint16 address) {
 
 /* A cartridge coprocessor can replace either save RAM or a ROM mirror. */
 static int chip_window(uint8 bank, uint16 address) {
+#if SNESRECOMP_SUPERFX
+    /* The Super FX board controls the full bank, including $70:0000.
+     * Keep unmapped holes out of the unconditional LoROM fallback too. */
+    if (g_snes && g_snes->cart && g_snes->cart->chip == SR_CART_CHIP_SUPERFX)
+        return true;
+#endif
     return address >= 0x6000u && g_snes != NULL &&
            g_snes->cart != NULL && cart_chip_window(g_snes->cart, bank, address);
 }
@@ -204,8 +210,13 @@ static inline int32 rom_half_offset(uint8 bank, uint16 address) {
     if (address < 0x8000u || (uint8)(bank - 0x7eu) <= 1u || g_snes == NULL) return -1;
     cart = g_snes->cart;
     if (cart == NULL || (size = cart->romSize) == 0u) return -1;
-    if (cart->type == SR_CART_MAPPING_HIROM) raw = ((uint32)(bank & 0x3fu) << 16) | address;
-    else if (cart->type == SR_CART_MAPPING_LOROM) {
+    const SrCartMapping mapping = cart_bank_mapping(cart, bank);
+    if (mapping == SR_CART_MAPPING_HIROM) {
+#if SNESRECOMP_SUPERFX
+        if (cart_chip_window(cart, bank, address)) return -1;
+#endif
+        raw = ((uint32)(bank & 0x3fu) << 16) | address;
+    } else if (mapping == SR_CART_MAPPING_LOROM) {
         if (cart_chip_window(cart, bank, address)) return -1;
         raw = ((uint32)(bank & 0x7fu) << 15) | (address & 0x7fffu);
     } else return -1;
@@ -248,7 +259,7 @@ int sr_bus_peek_rom_span(uint32 start, void *dest, uint32 length) {
          length > 0x10000u - address)) return 0;
     if (cart_chip_window(cart, bank, address)) return 0;
     const SrCartAddress mapped = sr_cart_map_read_inline(
-        (SrCartMapping)cart->type, bank, address, cart->romSize, 0);
+        cart_bank_mapping(cart, bank), bank, address, cart->romSize, 0);
     if (mapped.region != SR_CART_REGION_ROM || length > cart->romSize - mapped.offset)
         return 0;
     if (g_rom) {
@@ -419,7 +430,7 @@ uint16 cpu_read16(CpuState *cpu, uint8 bank, uint16 address) {
     return bus_mapped_word(cpu, bank, address, kBusRead);
 }
 
-#if SNESRECOMP_FAST_BUS && SNESRECOMP_ROM_PAGING && defined(SNESRECOMP_FAST_BUS_HIROM_SIZE) && !SNESRECOMP_ROM_SHADOW
+#if SNESRECOMP_FAST_BUS && SNESRECOMP_ROM_PAGING && defined(SNESRECOMP_FAST_BUS_HIROM_SIZE) && !SNESRECOMP_ROM_SHADOW && !SNESRECOMP_SUPERFX
 SNESRECOMP_HOT_DISPATCH(sr_bus_read8_paged_hirom)
 uint8 sr_bus_read8_paged_hirom(CpuState *cpu, uint8 bank, uint16 address) {
     if (address >= 0x8000u && (uint8)(bank - 0x7eu) > 1u) {
@@ -434,7 +445,7 @@ uint8 sr_bus_read8_paged_hirom(CpuState *cpu, uint8 bank, uint16 address) {
 #if SNESRECOMP_FAST_BUS
 SNESRECOMP_HOT_DISPATCH(sr_bus_read16_fallback)
 uint16 sr_bus_read16_fallback(CpuState *cpu, uint8 bank, uint16 address) {
-#if defined(SNESRECOMP_FAST_BUS_HIROM_SIZE) && !SNESRECOMP_ROM_SHADOW
+#if defined(SNESRECOMP_FAST_BUS_HIROM_SIZE) && !SNESRECOMP_ROM_SHADOW && !SNESRECOMP_SUPERFX
     if (address >= 0x8000u && address != 0xffffu && (uint8)(bank - 0x7eu) > 1u) {
         const uint32 offset = (((uint32)(bank & 0x3fu) << 16) | address) &
                               (SNESRECOMP_FAST_BUS_HIROM_SIZE - 1u);
@@ -480,8 +491,8 @@ uint16 sr_bus0_read16(CpuState *cpu, uint16 address) {
 SNESRECOMP_HOT_CODE(sr_bus0_read16_dp)
 uint16 sr_bus0_read16_dp(CpuState *cpu, uint16 address) {
     if (address < 0x1fffu) return (uint16)(cpu->ram[address] | (cpu->ram[address + 1u] << 8));
-    return (uint16)cpu_read8(cpu, 0u, address) |
-           ((uint16)cpu_read8(cpu, 0u, (uint16)(address + 1u)) << 8);
+    const uint8 low = cpu_read8(cpu, 0u, address);
+    return (uint16)low | ((uint16)cpu_read8(cpu, 0u, (uint16)(address + 1u)) << 8);
 }
 
 /* The general functions raise the memory-write event, so a watched build stays

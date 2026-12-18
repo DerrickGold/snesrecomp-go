@@ -115,3 +115,32 @@ func TestPhysicalBankWindows(t *testing.T) {
 		t.Fatal("upper half of partial bank should be absent")
 	}
 }
+
+func TestSuperFXHeader(t *testing.T) {
+	image := make(Image, 0x8000)
+	header := image[0x7fc0:]
+	header[0x1c], header[0x1d] = 0xff, 0xff
+	for _, mode := range []byte{0x20, 0x30} {
+		header[0x15] = mode
+		for _, kind := range []byte{0x13, 0x14, 0x15, 0x1a} {
+			header[0x16] = kind
+			if image.Chip() != SuperFX || image.ValidateMapping() == nil {
+				t.Errorf("type %02X mode %02X requires separate GSU translation", kind, mode)
+			}
+		}
+	}
+	for _, mode := range []byte{0x21, 0x31, 0x60, 0x23} {
+		header[0x15] = mode
+		if image.Chip() != "" {
+			t.Errorf("unexpected chip for map mode %02X", mode)
+		}
+	}
+	header[0x15], header[0x1c] = 0x20, 0
+	if image.Chip() != "" {
+		t.Error("invalid header identified as Super FX")
+	}
+	header[0x1c], header[0x16] = 0xff, 0x03
+	if image.Chip() != "dsp" {
+		t.Error("lost DSP identity")
+	}
+}

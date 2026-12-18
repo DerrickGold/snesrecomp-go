@@ -341,6 +341,9 @@ func invalidLoROMTarget(context *Context, address uint32) bool {
 	if _, named := context.Names[address]; named {
 		return false
 	}
+	if context.Code != nil {
+		return !context.Code.ValidTarget(address)
+	}
 	offset, err := context.ROMMapper.Offset(byte(address>>16), uint16(address))
 	if err != nil {
 		return true

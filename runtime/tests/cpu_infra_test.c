@@ -2,6 +2,7 @@
 #include "snesrecomp/game/generated_support.h"
 #include "snesrecomp/game/cpu.h"
 #include "snesrecomp/game/trace.h"
+#include "snesrecomp/game/clock_inline.h"
 #include "runner_internal.h"
 #include "runner_game_module_internal.h"
 #include "runner_state_internal.h"
@@ -34,11 +35,21 @@ void (*g_apu_extra_saveload_hook)(Apu *, SaveLoadInfo *);
 void (*g_spc_opcode_patch_hook)(Spc *, uint16_t);
 int (*g_spc_opcode_cycle_hook)(Spc *, uint16_t, int);
 
+#if SR_CLOCK_INLINE_ENABLED
+static unsigned clock_events;
+static uint32 clock_event_pc;
+#endif
 void sr_runner_emit_event(Snes *snes, SrEventMask event_mask,
                           SrRunnerEvent *event) {
     (void)snes;
     (void)event_mask;
     (void)event;
+#if SR_CLOCK_INLINE_ENABLED
+    if (event_mask == SR_EVENT_MASK_EXECUTION_BLOCK) {
+        ++clock_events;
+        clock_event_pc = event->pc24;
+    }
+#endif
 }
 
 void sr_runner_emit_interrupt(Snes *snes, SrInterruptKind kind,
@@ -935,8 +946,12 @@ static void test_block_history(void) {
           "block history reports truncated copy");
     check(output[0] == 0x234567u,
           "truncated block history keeps newest window");
+#if SNESRECOMP_TRACE || SNESRECOMP_BLOCK_TRACE_AUX
     check(g_sr_block_aux[0] == 0x14567u && g_sr_block_stack[0] == 0x01e0u,
           "block register metadata");
+#else
+    check(!g_sr_block_aux[0] && !g_sr_block_stack[0], "PC-only history omits auxiliary state");
+#endif
     g_sr_block_index = kRuntimeBlockTraceRingCapacity + 7u;
     check(sr_block_history_available() == kRuntimeBlockTraceRingCapacity,
           "block history available count caps at ring capacity");
@@ -1147,6 +1162,21 @@ static void test_poll_wait(void) {
 
 static unsigned checkpoint_calls;
 static unsigned checkpoint_depth;
+#if SNESRECOMP_BLOCK_CLOCK_LOOPS
+static void check_loop_blocked(CpuState *cpu);
+#endif
+#if SNESRECOMP_BLOCK_CLOCK_HINTS
+static uint32 expected_clock_token;
+#if SNESRECOMP_NESTED_BLOCK_OBSERVER
+static unsigned clock_nested_visits;
+static void nested_clock_observer(const CpuState *cpu, uint32 pc) {
+    (void)cpu;
+    ++clock_nested_visits;
+    check((pc == 0x8000u && g_sr_clock_token == 0x23008000u) ||
+          (pc == 0x8010u && g_sr_clock_token == 0x8010u), "nested timing token");
+}
+#endif
+#endif
 static void execution_checkpoint(CpuState *cpu, uint32_t pc24) {
     CpuState interrupted = *cpu;
     ++checkpoint_depth;
@@ -1169,15 +1199,187 @@ static void execution_checkpoint(CpuState *cpu, uint32_t pc24) {
           "synchronous checkpoints preserve pending continuation ownership");
     g_sr_paired_tail_owner = previous_owner;
     RtlAudioExtensionConfigure(false); /* refresh hooks without losing guard */
-    cpu_trace_block(cpu, 0x008000u);
+#if SNESRECOMP_BLOCK_CLOCK_LOOPS
+    if (checkpoint_calls == 1u) check_loop_blocked(cpu);
+#endif
+    cpu_trace_block_clocked(cpu, 0x23008000u);
     ++g_ram[0x10];
     cpu_trace_block(cpu, 0x008010u);
+#if SNESRECOMP_BLOCK_CLOCK_HINTS
+    check(g_sr_clock_token == expected_clock_token, "outer timing token restored");
+#endif
     RecompStackPop();
     *cpu = interrupted;
     /* The checkpoint wrapper must also restore the suspended trace label. */
     g_last_recomp_func = "synthetic-interrupt-exit";
     --checkpoint_depth;
 }
+
+#if SR_CLOCK_INLINE_ENABLED
+static unsigned inline_attempts, inline_accepts, replacement_calls;
+static void trace_during_host_yield(void *context) {
+#if SNESRECOMP_BLOCK_CLOCK_LOOPS
+    check_loop_blocked((CpuState *)context);
+#endif
+    cpu_trace_block_clocked((CpuState *)context, 0xab123456u);
+}
+static void replacement_checkpoint(CpuState *cpu, uint32 pc) {
+    (void)cpu;
+    check(pc == 0x123456u && g_sr_clock_token == 0xab123456u,
+          "replacement callback sees the ordinary token scope");
+    ++replacement_calls;
+}
+static bool try_clock_checkpoint(const CpuState *cpu, uint32 token) {
+    (void)cpu;
+    ++inline_attempts;
+    /* Nested calls in execution_checkpoint have these same tokens. They
+     * must never reach this shortcut while that callback is running. */
+    if (token != 0xab123456u && token != 0x23008000u && token != 0x8010u)
+        return false;
+    ++inline_accepts;
+    return true;
+}
+SR_DEFINE_CLOCK_CHECKPOINT(execution_checkpoint, try_clock_checkpoint)
+
+#if SR_CLOCK_WINDOWS_ENABLED
+static const uint8 window_sites[256] = { [0x56] = 1 };
+static unsigned window_attempts, window_pending_mx;
+static uint32 window_charged, window_pending_token;
+static bool open_window(const CpuState *cpu, uint32 token, SrClockWindow *w) {
+    ++window_attempts;
+    if (window_sites[token & 255u]) return false;
+    w->available = 15u;
+    w->blocked = window_sites;
+    window_charged += 3u;  /* incoming edge */
+    window_pending_token = token;
+    window_pending_mx = 2u * cpu->m_flag + cpu->x_flag;
+    return true;
+}
+static void close_window(const SrClockWindow *w) {
+    window_charged += w->used;
+    window_pending_token = w->token;
+    window_pending_mx = w->mx;
+}
+SR_DEFINE_CLOCK_WINDOW(execution_checkpoint, open_window, close_window)
+
+static void test_clock_window(CpuState *cpu) {
+    const unsigned cursor = g_sr_block_index;
+    const unsigned attempts = window_attempts;
+    SrClockWindow w = {0};
+    check(!sr_clock_window_open(NULL, 0x8010u, &w) &&
+              !sr_clock_window_open(cpu, 0x8010u, NULL) &&
+              window_attempts == attempts, "invalid window input bypasses owner");
+    check(!sr_clock_window_open(cpu, 0xab123456u, &w) &&
+              window_attempts == attempts + 1u && !window_charged &&
+              !w.blocked && g_sr_block_index == cursor, "owner decline leaves no effects");
+    g_sr_runner_event_mask = SR_EVENT_MASK_ERROR;
+    check(sr_clock_window_open(cpu, 0xcd008010u, &w), "error-only observer permits window");
+    sr_clock_window_close(&w);
+    check(window_charged == 3u && window_pending_token == 0xcd008010u &&
+              window_pending_mx == 2u && g_sr_block_index == cursor + 1u,
+          "immediate close records only the first checkpoint and incoming edge");
+
+    g_sr_block_index = ~0u - 1u;
+    check(sr_clock_window_open(cpu, 0x11001234u, &w) &&
+              sr_clock_window_next(&w, 0x22002345u, 1, 8),
+          "accept a timed edge and width change across history wrap");
+    check(!sr_clock_window_next(&w, 0x33004356u, 0, 1) &&
+              !sr_clock_window_next(&w, 0x33004357u, 4, 1) &&
+              !sr_clock_window_next(&w, 0x33004357u, 3, UINT32_MAX) &&
+              !sr_clock_window_next(&w, 0x33004357u, 3, 8) &&
+              w.token == 0x22002345u && w.mx == 1u && w.used == 8u &&
+              !g_sr_block_index && window_charged == 6u,
+          "special site, invalid width, overflow and deadline refusal preserve the pending edge");
+    check(sr_clock_window_next(&w, 0xfe004357u, 3, 7) &&
+              !sr_clock_window_next(&w, 0xff007890u, 0, 1),
+          "consume the last allowed clock and side exit before the next head");
+    sr_clock_window_close(&w);
+    check(window_charged == 21u && window_pending_token == 0xfe004357u &&
+              window_pending_mx == 3u && g_sr_block_index == 1u &&
+              g_sr_block_ring[kRuntimeBlockTraceRingMask - 1u] == 0x1234u &&
+              g_sr_block_ring[kRuntimeBlockTraceRingMask] == 0x2345u &&
+              g_sr_block_ring[0] == 0x4357u && !g_sr_clock_token,
+          "close preserves exact clocks, tagged pending head and masked history");
+    g_sr_runner_event_mask = 0;
+}
+#endif
+
+#if SNESRECOMP_BLOCK_CLOCK_LOOPS
+static const uint32 loop_heads[] = {
+    0xab123456u, 0x00001234u, 0xfe000000u, 0xffabcdefu,
+    0x12345678u, 0x00000001u, 0x01800000u, 0xffffffffu
+};
+static unsigned loop_attempts, loop_prefix;
+static unsigned reserve_loop(const CpuState *cpu, const uint32 *heads,
+                             unsigned length, unsigned trips) {
+    ++loop_attempts;
+    check(cpu && heads == loop_heads && length >= 1u && length <= 8u &&
+              trips >= 2u && trips <= 65536u, "loop owner gets validated arguments");
+    return loop_prefix <= trips ? loop_prefix : trips;
+}
+SR_DEFINE_CLOCK_LOOP(execution_checkpoint, reserve_loop)
+
+static void check_loop_blocked(CpuState *cpu) {
+#if SR_CLOCK_WINDOWS_ENABLED
+    SrClockWindow w;
+    const unsigned opens = window_attempts, before = g_sr_block_index;
+    check(!sr_clock_window_open(cpu, 0x8010u, &w) &&
+              window_attempts == opens && g_sr_block_index == before,
+          "window rejection bypasses owner and history");
+#endif
+    const unsigned attempts = loop_attempts, cursor = g_sr_block_index;
+    check(!sr_clock_try_loop(cpu, loop_heads, 3, 4) &&
+              loop_attempts == attempts && g_sr_block_index == cursor,
+          "loop rejection bypasses owner and history");
+}
+
+/* A literal replay of every lap is the reference, including partial laps
+ * left at the front of a full ring and unsigned cursor overflow. */
+static void check_loop_history(CpuState *cpu, unsigned length, unsigned trips,
+                               unsigned prefix, unsigned start) {
+    uint32 expected[kRuntimeBlockTraceRingCapacity];
+    unsigned cursor = start;
+    const unsigned attempts = loop_attempts;
+    memcpy(expected, g_sr_block_ring, sizeof(expected));
+    for (unsigned lap = 0; lap < prefix; ++lap)
+        for (unsigned i = 0; i < length; ++i)
+            expected[cursor++ & kRuntimeBlockTraceRingMask] = loop_heads[i] & 0xffffffu;
+    g_sr_block_index = start;
+    loop_prefix = prefix;
+    check(sr_clock_try_loop(cpu, loop_heads, length, trips) == prefix &&
+              loop_attempts == attempts + 1u, "one reservation returns the accepted prefix");
+    check(g_sr_block_index == cursor && !memcmp(expected, g_sr_block_ring, sizeof(expected)),
+          "loop history equals individual masked entries and advances the full cursor");
+}
+
+static void test_clock_loop(CpuState *cpu) {
+    static const SrEventMask observed[] = {
+        SR_EVENT_MASK_EXECUTION_BLOCK, SR_EVENT_MASK_MEMORY_WRITE, SR_EVENT_MASK_REGISTER_ACCESS
+    };
+    const unsigned attempts = loop_attempts, cursor = g_sr_block_index;
+    check(!sr_clock_try_loop(NULL, loop_heads, 1, 2) &&
+              !sr_clock_try_loop(cpu, NULL, 1, 2) &&
+              !sr_clock_try_loop(cpu, loop_heads, 0, 2) &&
+              !sr_clock_try_loop(cpu, loop_heads, 9, 2) &&
+              !sr_clock_try_loop(cpu, loop_heads, 1, 0) &&
+              !sr_clock_try_loop(cpu, loop_heads, 1, 1) &&
+              !sr_clock_try_loop(cpu, loop_heads, 1, 65537) &&
+              loop_attempts == attempts && g_sr_block_index == cursor,
+          "invalid loop input never reaches the owner");
+    for (unsigned i = 0; i < sizeof(observed)/sizeof(observed[0]); ++i) {
+        g_sr_runner_event_mask = observed[i];
+        check_loop_blocked(cpu);
+    }
+    g_sr_runner_event_mask = SR_EVENT_MASK_ERROR;
+    check_loop_history(cpu, 1, 2, 0, cursor);
+    check_loop_history(cpu, 1, 2, 2, cursor);
+    check_loop_history(cpu, 3, 11, 4, kRuntimeBlockTraceRingCapacity - 2u);
+    check_loop_history(cpu, 7, 200, 199, 5);
+    check_loop_history(cpu, 8, 65536, 65536, ~0u - 3u);
+    g_sr_runner_event_mask = 0;
+}
+#endif
+#endif
 
 static void test_execution_checkpoint(void) {
     static const RtlGameIdentity identity = {
@@ -1213,8 +1415,22 @@ static void test_execution_checkpoint(void) {
     cpu.host_return_valid = 1u; cpu.ram = g_ram;
     CpuState expected = cpu;
     g_ram[0x10] = 0;
+#if SNESRECOMP_BLOCK_CLOCK_HINTS && SNESRECOMP_NESTED_BLOCK_OBSERVER
+    g_sr_nested_block_observer = nested_clock_observer;
+#endif
     for (unsigned i = 0; i < 10000u; ++i) {
-        cpu_trace_block(&cpu, 0xff123456u);
+#if SNESRECOMP_BLOCK_CLOCK_HINTS
+        expected_clock_token = i & 1u ? 0xff123456u : 0x123456u;
+#endif
+        if (i & 1u) cpu_trace_block_clocked(&cpu, 0xff123456u);
+        else cpu_trace_block(&cpu, 0xff123456u);
+#if SNESRECOMP_BLOCK_CLOCK_HINTS
+        check(g_sr_clock_token == 0, "timing token does not leak out of callback");
+#if SNESRECOMP_NESTED_BLOCK_OBSERVER
+        check(clock_nested_visits == 2 * (i+1), "both interrupt blocks observed");
+        if (i == 9999u) g_sr_nested_block_observer = NULL;
+#endif
+#endif
         /* Compare fields, not ABI padding (which structure assignment need
          * not preserve on every compiler/CPU architecture). */
         check(cpu.A == expected.A && cpu.X == expected.X && cpu.Y == expected.Y &&
@@ -1237,11 +1453,63 @@ static void test_execution_checkpoint(void) {
     check(sr_block_history(history, 3) == 3 && history[0] == 0x008000u &&
               history[1] == 0x008010u && history[2] == 0x123456u,
           "nested interrupt blocks precede resumed block in history");
+#if SR_CLOCK_INLINE_ENABLED
+    check(inline_attempts == 10000u && !inline_accepts,
+          "nested and unregistered checkpoints bypass inline attempts");
+    cpu_yield_execution(trace_during_host_yield, &cpu);
+    check(inline_attempts == 10000u && checkpoint_calls == 10000u &&
+          !g_sr_clock_token && sr_block_history(history, 1) == 1 && history[0] == 0x123456u,
+          "suspended owner records the host block without entering either checkpoint");
+    cpu_trace_block_clocked(&cpu, 0xab123456u);
+    cpu_trace_block(&cpu, 0xff008010u);
+    check(inline_accepts == 2u && !g_sr_clock_token && checkpoint_calls == 10000u,
+          "tagged and untagged fast entries execute exactly once");
+    check(sr_block_history(history, 2) == 2 && history[0] == 0x123456u && history[1] == 0x8010u,
+          "inline checkpoints retain masked block history in order");
+#if SNESRECOMP_BLOCK_TRACE_AUX
+    unsigned slot = (g_sr_block_index - 1u) & kRuntimeBlockTraceRingMask;
+    check(g_sr_block_aux[slot] == (0x10000u | cpu.X) && g_sr_block_stack[slot] == cpu.S,
+          "inline checkpoints publish full auxiliary state");
+#endif
+    expected_clock_token = 0xab123456u;
+    clock_events = 0;
+    g_sr_runner_event_mask = SR_EVENT_MASK_EXECUTION_BLOCK;
+    cpu_trace_block_clocked(&cpu, expected_clock_token);
+    g_sr_runner_event_mask = 0;
+    check(inline_attempts == 10002u && checkpoint_calls == 10001u &&
+          clock_events == 3u && clock_event_pc == 0x123456u && !g_sr_clock_token,
+          "block subscribers get nested events and the resumed callback with no token leak");
+#if SNESRECOMP_BLOCK_CLOCK_LOOPS
+    test_clock_loop(&cpu);
+#endif
+#if SR_CLOCK_WINDOWS_ENABLED
+    test_clock_window(&cpu);
+#endif
+#endif
     RecompStackPop();
     execution.execution_checkpoint = NULL;
     check(RtlRegisterGame(&module) == SR_RESULT_OK, "disable optional checkpoint");
+#if SNESRECOMP_BLOCK_CLOCK_LOOPS
+    check_loop_blocked(&cpu);
+#endif
     cpu_trace_block(&cpu, 0x123456u);
+#if SR_CLOCK_INLINE_ENABLED
+    cpu_trace_block_clocked(&cpu, 0xab123456u);
+    check(checkpoint_calls == 10001u && inline_attempts == 10002u,
+          "unregistering the owner disables its shortcut");
+    execution.execution_checkpoint = replacement_checkpoint;
+    check(RtlRegisterGame(&module) == SR_RESULT_OK, "replace clock owner");
+#if SNESRECOMP_BLOCK_CLOCK_LOOPS
+    check_loop_blocked(&cpu);
+#endif
+    cpu_trace_block_clocked(&cpu, 0xab123456u);
+    check(replacement_calls == 1u && inline_attempts == 10002u,
+          "new callback never consults another owner's deadline check");
+    execution.execution_checkpoint = NULL;
+    check(RtlRegisterGame(&module) == SR_RESULT_OK, "clear replacement");
+#else
     check(checkpoint_calls == 10000u, "null hook leaves ordinary path alone");
+#endif
 }
 
 /* Dispatch seam for this infrastructure-only unit. Actual registry lookup /
@@ -3147,7 +3415,8 @@ int main(void) {
     WatchdogFrameStart();
     WatchdogCheck();
     WatchdogFrameEnd();
-    check(g_watchdog_loop_headers == 1u && !g_watchdog_tripped,
+    check(g_watchdog_loop_headers == (SNESRECOMP_COUNT_WATCHDOG_HEADERS ? 1u : 0u) &&
+              !g_watchdog_tripped,
           "production watchdog accounting");
 #endif
     if (failures != 0) return 1;

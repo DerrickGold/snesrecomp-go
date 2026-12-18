@@ -4,6 +4,7 @@ import (
 	"sort"
 
 	"github.com/DerrickGold/snesrecomp-go/internal/cpu65816"
+	"github.com/DerrickGold/snesrecomp-go/internal/rom"
 )
 
 // DecodeKey is comparable so it can be used directly as a Go map key. PHP
@@ -53,6 +54,7 @@ type ConstantZFold struct {
 }
 
 type Graph struct {
+	Code         *rom.CodeMap `json:"-"`
 	Entry        DecodeKey
 	Instructions map[DecodeKey]*DecodedInstruction
 	Order        []DecodeKey
@@ -137,9 +139,13 @@ type DataRegion struct {
 }
 
 type Options struct {
+	Code *rom.CodeMap
 	// InlineArgs maps direct call PCs in this bank to the number of data
 	// bytes consumed by the callee before returning to the caller.
-	InlineArgs         map[uint16]uint16
+	InlineArgs map[uint16]uint16
+	// InlineArgsFor supplies the default byte count for a bank-local JSR
+	// target. A call-site declaration takes precedence.
+	InlineArgsFor      map[uint16]uint16
 	NativeReturnTables bool
 	// Inclusive bus-PC ranges whose authored semantics must not be replaced
 	// by a ROM-only helper contract. Includes HLE and body/width overrides.

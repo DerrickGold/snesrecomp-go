@@ -231,3 +231,55 @@ func TestApuPortComparePollEmission(t *testing.T) {
 		})
 	}
 }
+
+// Verify the generic scheduler gets exactly one offer and only after the
+// last comparison. The backedge reloads memory even if the adapter declines.
+func TestCompareWaitEdges(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code []byte
+		m    uint8
+		want string
+	}{
+		{"absolute", []byte{0xad, 0x01, 0x01, 0xc9, 0x0a, 0xd0, 0xf9, 0x60}, 1, "0x0101u)"},
+		{"wide", []byte{0xa5, 0x39, 0xc9, 0x42, 0x01, 0xd0, 0xf9, 0x60}, 0, "0x39u)"},
+		{"two exits", []byte{0xa5, 0x30, 0xf0, 4, 0xc9, 0x12, 0xd0, 0xf8, 0x60}, 1, "0x30u)"},
+		{"distinct exits", []byte{0xa5, 0x30, 0xf0, 5, 0xc9, 0x12, 0xd0, 0xf8, 0xea, 0x60}, 1, ""},
+		{"extra incoming edge", []byte{0xb0, 4, 0xa5, 0x30, 0xf0, 4, 0xc9, 0x12, 0xd0, 0xf8, 0x60}, 1, ""},
+		{"compare memory", []byte{0xa5, 0x30, 0xc5, 0x12, 0xd0, 0xfa, 0x60}, 1, ""},
+		{"wrong register", []byte{0xa6, 0x30, 0xc9, 0x12, 0xd0, 0xfa, 0x60}, 1, ""},
+		{"body side effect", []byte{0xa5, 0x30, 0xe8, 0xc9, 0x12, 0xd0, 0xf9, 0x60}, 1, ""},
+	} {
+		for _, mode := range []string{"plain", "compact", "packed"} {
+			t.Run(tc.name+"/"+mode, func(t *testing.T) {
+				image := make(rom.Image, 0x8000)
+				copy(image, tc.code)
+				ctx := codegen.NewContext()
+				if mode == "packed" {
+					ctx.Compact = codegen.NewProfiledCompactCatalog(map[uint32]struct{}{})
+					ctx.Compact.PackedFlow = true
+				} else if mode == "compact" {
+					ctx.Compact = codegen.NewCompactCatalog()
+				}
+				r, err := EmitFunction(image, 0, 0x8000, tc.m, 0, FunctionOptions{Name: "CompareWait", Codegen: ctx})
+				if err != nil {
+					t.Fatal(err)
+				}
+				count := strings.Count(r.Source, "cpu_poll_wait(")
+				if tc.want == "" {
+					if count != 0 {
+						t.Fatal(r.Source)
+					}
+					return
+				}
+				width := "1"
+				if tc.m == 0 {
+					width = "2"
+				}
+				if count != 1 || !strings.Contains(r.Source, "if (cpu->_flag_Z == 0) { cpu_poll_wait(cpu, 0x008000u, ") || !strings.Contains(r.Source, tc.want) || !strings.Contains(r.Source, ", "+width+"u); goto L_8000_") {
+					t.Fatal(r.Source)
+				}
+			})
+		}
+	}
+}

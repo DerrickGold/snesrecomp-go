@@ -10,7 +10,7 @@ type CountedLoop struct {
 	Body               [][]Op
 	Memory             WRAMBlock
 	State              RegionState
-	// Step identifies the final index update. A trailing compare may
+	// Step identifies the final counter update. A trailing compare may
 	// supply carry to the next iteration, so it stays in the loop by default.
 	Step     int
 	Fill     *LoopFill
@@ -23,6 +23,7 @@ type CountedLoop struct {
 }
 
 // Accept an index step followed by BNE or BPL, or CPX/CPY #limit and BNE.
+// A BPL countdown in A is restricted to constant fills below.
 // The last compare is retained to preserve carry as well as N and Z.
 func (p *CountedLoop) induction(br CondBranch) bool {
 	if br.TakeIf != 0 || (br.Flag != N && br.Flag != ZF) {
@@ -34,6 +35,29 @@ func (p *CountedLoop) induction(br CondBranch) bool {
 		return false
 	}
 	last := p.Body[end]
+	if p.Negative && len(last) == 1 {
+		if step, ok := last[0].(IncReg); ok && step.Reg == A {
+			// A fill has one store, one address step and one decrement.
+			// Adjacent steps may already be fused. Fold the split form
+			// only in this private plan, retaining the original CFG.
+			body := p.Body[:1]
+			for _, ins := range p.Body[1:] {
+				if len(ins) != 1 {
+					return false
+				}
+				if _, ok := ins[0].(IncReg); !ok {
+					return false
+				}
+				if op, ok := composeRegisters(body[len(body)-1], ins); ok {
+					body[len(body)-1] = []Op{op}
+				} else {
+					body = append(body, ins)
+				}
+			}
+			p.Body = body
+			end = len(body) - 1
+		}
+	}
 	if len(last) == 3 && !p.Negative {
 		a, okA := last[0].(ReadReg)
 		b, okB := last[1].(ConstI)
@@ -54,7 +78,7 @@ func (p *CountedLoop) induction(br CondBranch) bool {
 		return false
 	}
 	step, ok := p.Body[end][0].(IncReg)
-	if !ok || (step.Reg != X && step.Reg != Y) || p.Counter != "" && p.Counter != step.Reg {
+	if !ok || (step.Reg != X && step.Reg != Y && !(step.Reg == A && p.Negative)) || p.Counter != "" && p.Counter != step.Reg {
 		return false
 	}
 	p.Step, p.Counter, p.Delta = end, step.Reg, step.Delta
@@ -194,5 +218,10 @@ func (f RoutineFlow) CountedLoopAt(root int) *CountedLoop {
 	}
 	p.State = *plan
 	p.Fill = p.fill()
+	// A changes on every trip. A store from A itself would need a
+	// different byte per iteration, and cannot be replaced by memset.
+	if p.Counter == A && (p.Fill == nil || p.Fill.FromA || p.Fill.Width != 2-int(p.M)) {
+		return nil
+	}
 	return p
 }

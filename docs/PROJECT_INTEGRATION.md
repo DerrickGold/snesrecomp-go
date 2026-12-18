@@ -804,10 +804,31 @@ a frame, so the per-byte path matters.
   Set it to 0 for differential checks. The runtime tests named
   `hdma_storage` and `cpu_paged_bus` exercise both storage modes with
   synthetic data and a single evicting page.
-- **Headless frames skip what nobody observes.** With a platform scanout hook
-  and no line callback, the beam position is set only on the IRQ line, the
-  last line, and every line while any event has a subscriber. This used to
-  apply only to frames with no HDMA.
+- **Headless scanout.** With a platform line sink, no request-level line
+  callback and no CPU-rendered view or guard bands, the visible-line loop
+  updates the beam at the IRQ and the last line. It also updates the beam
+  while active HDMA can notify register-access or memory-write observers.
+- **Unchanged rows.** To opt in, define `SNESRECOMP_PLATFORM_HOOKS` and set
+  `SNESRECOMP_HDMA_STABLE_SPANS=1`, `SNESRECOMP_HDMA_REPEAT_FAST=1` and
+  `SNESRECOMP_HDMA_WORD_WRITES=1` for the scanout runtime. Leave
+  `SNESRECOMP_HDMA_STATS` and `SNESRECOMP_PPUW_STATS` undefined. This
+  path works independently of matrix planning.
+
+Install both `g_sr_ppu_scanout_line` and `g_sr_ppu_scanout_span` from
+[`platform_hooks.h`](../runtime/include/snesrecomp/platform_hooks.h).
+For a stable span the runtime passes 2–127 rows and four null matrix
+streams. Consume the entire span synchronously using the given first
+line and read-only PPU state. Return false without side effects to
+decline. Never retain the pointers or advance the HDMA channels yourself.
+
+A span can include idle lines, descriptor waits and direct WRAM tables
+with one `$01` or `$81` descriptor per row. Supported writes are window
+pairs in mode 1 and BG2 horizontal scroll pairs in modes 2 and 6. Every
+active channel must leave the registers and latches unchanged. A span
+ends before the next IRQ or the last line. Register-access and memory-write
+observers disable this shortcut. After acceptance the runtime advances
+the table cursors, repeat counts, write counters and any enabled HDMA
+clocks. Individual lines remain available whenever the proof fails.
 
 For platform renderers that draw from PPU state (`platform_hooks.h`), two
 counters say whether a line can differ from the one before:
@@ -821,6 +842,669 @@ itself.
 The dispatch cache (`SNESRECOMP_DISPATCH_CACHE`) is now on by default at 256
 entries. The registry is a constant of the program, so an entry cannot go
 stale.
+
+## Super FX cartridges
+
+The experimental `v2regen gsu` command produces C11 for the cartridge's
+graphics processor. [Command options](BUILD_FLAGS.md#static-super-fx-translation)
+cover ROM normalization, reporting and explicit roots. This is a separate
+translation unit. Use `v2regen regen --superfx` for the type `$13` CPU program
+and declare [code copied to WRAM](BUILD_FLAGS.md#cpu-code-copied-to-wram)
+with `--relocate`. Compile both outputs against the same board-enabled runtime.
+The host must still coordinate both processors.
+
+The compiler recognizes LoROM types `$13`, `$14`, `$15` and `$1A` for
+analysis. The runtime identifies the type `$13` board automatically.
+Other boards can have distinct RAM and battery requirements.
+
+Automatic discovery looks for 8-bit A and 16-bit index loads feeding either
+a launch sequence or a call to an inferred launch wrapper, including a wrapper
+copied to WRAM. Treat this as a list of **candidates**. The GSU pass follows
+relative branches, delay slots, immediate writes to R15 and LINK
+continuations. It also follows linear paths conservatively. A count can
+include unexecuted instructions. The indirect-site inventory highlights
+LOOP, register jumps, TO R15 and indirect loads to R15 identified in
+compiled regions. Other prefix-dependent transfers and computed
+destinations can still require explicit entries.
+
+Generated C dispatches by guest PC into functions covering 1 KiB of ROM
+each. It selects the operations at translation time. No opcode interpreter or
+firmware loader is linked. Branches preserve their prefetched instruction.
+The rare multi-byte delay slot obtains its *operands* from the redirected
+fetch address. FMULT followed by ROL, optionally with an intervening TO,
+can use the same signed product and Q15 extraction as DSP-1. The scalar
+entries remain valid for unexpected prefixes, alternate destinations and
+small scheduling slices. The two chips retain separate control state.
+
+### Wiring a board
+
+1. Include the [runtime option](BUILD_FLAGS.md#static-super-fx-translation)
+   and compile the generated file with the runtime headers. Match its
+   `image_sha256` against the normalized input before running. The portable
+   attachment verifies size and mapping only. Code patches require regeneration.
+2. Allocate an `SrGsu` and zeroed, board-sized shared RAM (32, 64 or 128 KiB).
+   The device borrows those objects. After loading the cart, call
+   `sr_gsu_init(&state, &g_sr_gsu_program, ram, sizeof ram, cart_read_rom_at, cart)`
+   and `sr_gsu_attach(cart, &state)`. Check both results. A custom physical ROM
+   reader can use the same resident image, shadow or pager as CPU reads.
+   Return the immutable byte at the supplied offset. A reader can update
+   its own cache, but must be independent of live GSU state. Generated
+   blocks can defer writes to PC, selectors and flags until an exit.
+   Use a region hook to inspect the device at an instruction boundary.
+   In a paged build without shadow checking, an attached LoROM board
+   with no resident image can use `sr_gsu_bind_paged(&state, cart, &map)`.
+   Supply a separate `SrGsuPagedRom map` that outlives the device and check
+   the return value. Bind once after attachment with the original
+   `cart_read_rom_at` reader. The map holds immutable bank offsets and
+   masks. It survives reset and retains no pointers to evictable pages.
+   Reads still go through the platform's physical pager. Other readers
+   and shadow builds can continue to use ordinary attachment.
+
+   Keep callbacks non-reentrant. Wire `irq` and `irq_context` to the host's
+   interrupt line if required.
+3. The CPU programs registers and writes the high byte of R15 at `$301F`
+   to launch. At scheduler boundaries, call `sr_gsu_step(&state, budget)`.
+   The return value counts GSU instructions. Yield to the host on zero
+   progress. Inspect `fault`, `fault_pc`, GO and the ROM/RAM grants. A CPU
+   status poll alone does not advance this processor. Reading `$3031`
+   acknowledges a pending STOP interrupt.
+4. A missing PC faults explicitly. Review the transfer and supply the complete
+   root list with repeated `--entry` if needed. The report and generated
+   C are local build outputs.
+
+GSU code must be immutable ROM. The model covers word and byte operations,
+banked RAM, buffered ROM data, two-slot pixel writes, RPIX synchronization
+and bus ownership. The bus rejects unsafe direct spans across mirrors or
+ownership boundaries. There is no executable RAM, writable code cache,
+master-cycle timing, automatic CPU scheduler, or Super FX save-state support.
+CACHE tracks its base without modelling fills and stalls. CPU writes to the
+cache window raise a sticky fault. Reset clears faults and preserves board RAM.
+
+Reference material includes [GSU instruction behavior](https://github.com/ares-emulator/ares/blob/master/ares/component/processor/gsu/instructions.cpp),
+[the register interface](https://github.com/ares-emulator/ares/blob/master/ares/sfc/coprocessor/superfx/io.cpp)
+and [the fetch pipeline](https://github.com/ares-emulator/ares/blob/master/ares/sfc/coprocessor/superfx/memory.cpp).
+For regression tests run `go test ./internal/gsu/... ./cmd/v2regen` and run
+the runtime CTest suite with `-DSNESRECOMP_SUPERFX=ON`.
+
+### Compiled GSU regions
+
+`v2regen gsu` builds straight-line regions of up to 32 guest instructions.
+It resolves TO, FROM, WITH and ALT prefixes into operands, combines repeated
+increments or decrements when safe, and tracks the sign/zero pair, carry
+and overflow independently. A backward pass after sequence folding keeps
+all flags live at region exits and checks branch conditions before the
+delay slot. An intermediate sum can use plain wrapping arithmetic or
+compute only the needed flag groups. A compare with no surviving result
+can disappear. Shifts, rotates and products also avoid unused flag work.
+
+Native `MERGE` snapshots the high bytes of R7 and R8 before writing the
+destination, even when it aliases an input. Its flags test masks in
+both bytes. In particular Z is set when either high nibble is nonzero.
+Only live flag groups need updating. An R14 destination latches ROM
+before flags change. An R15 target is captured before its delay slot.
+
+R14 updates still latch ROM in order. A bank change ends the
+region. After ROMB the compiler can link directly to the successor if
+the live ROM bank is valid. With an invalid bank the first instruction
+that actually reads ROM still owns the fault. The compiler
+also recognizes fixed-point multiply sequences inside longer regions.
+
+With `--experimental-page-clusters`, the generator pairs selected 1 KiB
+dispatch slots in the same bank. It considers transfers in both directions
+and direct calls with a local LINK continuation. The two indexed entries
+point to one C function that distinguishes the full PC. Direct transfers
+and flag analysis may now cross the old split. Hook and credit checks,
+the live return address and scalar resumption still apply. The pass uses
+the decoded graph alone. `program.dispatch_pairs` records physical slot
+numbers. Each pair saves one C function while leaving the physical slot
+count unchanged. A larger function can raise the cost of an instruction
+cache miss, so check the final executable on your target.
+
+Within a region, two or more compatible memory operations share a bank
+base and, when required, a low-address mask. Loads and stores keep guest
+order, including overlapping copies and odd word lanes. The last address
+is materialized for SBK and region exits. Bank changes, R14 writes and
+pixel operations split groups. A fixed offset below 32 KiB needs no mask
+on any supported board. In the JSON report, `program.ram_groups` and
+`program.ram_grouped_accesses` count static groups and their memory
+instructions. A single-instruction entry never depends on a previous group.
+Word-aligning the borrowed RAM also permits aligned DMA transfers on
+platforms that support them. The default build accepts unaligned buffers.
+
+With `SNESRECOMP_GSU_ALIGNED_RAM=1` on the generated program, the
+program descriptor requests a two-byte-aligned work buffer. The runtime
+checks the descriptor at board initialization, including when compiled
+separately. For even constant word addresses the generator can then
+use a fixed-size aligned copy on little-endian GCC and Clang. Odd
+addresses keep the reversed byte lanes. Other hosts retain byte accesses.
+
+A transfer can include its single-byte delay slot. Generated C captures
+the destination before running the slot, including for GETB or a RAM load
+into R15. An edge can jump directly to a compatible block in the same
+dispatch group. A predicted LOOP edge must match the current R13. The
+remaining budget must cover the next block in full. Entry guards check
+sequential fetch state, selectors, bank validity and RAM access. Every
+decoded label retains a single-instruction path for short slices, pending
+transfers and unusual entries. A marked hook splits regions.
+
+For a plain GETB into R15 with clean selectors after its delay slot,
+the generated code checks for a contiguous table of decoded IWT R15
+jumps followed by NOP. The longest eligible run in the bank supplies
+the destinations. A dynamic byte must land on the first instruction of
+an unhooked pair and have two more instructions of credit. The original
+delay slot finishes first. The compiler retains both ordinary labels for
+short grants, hooks, other entry points and out-of-range values.
+
+The compiler considers each 256-byte alignment of the 1 KiB C functions.
+It prefers fewer cross-group backward edges without increasing the total
+number of cut edges in the candidate graph. A tie keeps the default.
+The pass rejects a rotation that would disable an existing indexed
+dispatcher. `program.dispatch_groups` counts populated dispatch slots.
+`program.dispatch_slots` gives the table length, zero for a switch. To
+count generated page functions, subtract the number of `dispatch_pairs`
+from `dispatch_groups`. When `region_groups` is present, use its length
+instead. Outlined loop functions are counted separately.
+`program.byte_jump_tables` lists the selected table starts.
+`byte_jump_entries` counts the stored destinations and
+`byte_jump_checks` counts the emitted guards across regions and short
+slices. These are static counts. A nonzero `program.dispatch_bias` shifts
+only the page key.
+For an unpaired 1 KiB group `g`, a switch case at offset `k` represents
+guest PC `1024*g + k - dispatch_bias`. Shared functions distinguish full
+PCs. ROM addresses and entry points are unchanged.
+
+For four or more generated 1 KiB dispatch groups, the compiler can index
+an immutable array of compiled C functions. The array spans at most 1024
+slots and at most 16 slots per populated group on average. Out-of-range
+fetches and empty entries report the original missing-code fault. Tiny
+or widely separated sets use a switch. Both forms go directly to decoded
+instructions and preserve the same instruction budget and delay slots.
+
+After a region or an individual operation, the generated page can continue
+locally while the next PC stays in that group. It checks progress, remaining
+credit, GO, faults and bank validity before re-entering the switch. A blocked
+memory access yields immediately, including after successful instructions
+in the same call. All original entry guards and hook offers still apply.
+Repeated scalar cases share statically selected operations across register
+numbers when their instruction length, operation, selector reset and
+bus guards agree. Each site supplies its own register and literal.
+Indirect jumps keep
+their own prefetched slot handling. No saved host PC or runtime instruction
+fetch is needed to resume at the next grant.
+
+A local branch can consume a result before its delay slot replaces
+the sign and zero flags. Across direct edges the compiler skips flag
+publication only when every possible path overwrites the required flags
+before observation and the remaining issue budget covers that path.
+The proof follows at most four successor regions. It keeps the normal
+publication path for shorter grants. Observing ROM readers still see
+the arithmetic flags in guest order at both reads of a paired transfer.
+For INC and DEC on R14, the ROM latch precedes the flag update.
+
+A branch slot can carry an operand selection to its destination.
+When the selected and ordinary paths consume their prefixes and converge,
+the compiler specializes just the leading instructions and shares the
+suffix. These edges require a sufficient instruction grant for both blocks.
+The JSON report counts them as `prefix_edges`. Eligible single-instruction
+blocks and non-self LOOP/PLOT tails can also link. A true self-loop
+uses the complete span operation. A proven same-page predecessor can
+enter that operation directly. After a complete span, a valid ROM bank
+and enough remaining credit allow entry into the next native region.
+Partial spans, odd final instructions and marked hooks retain normal
+dispatch and the two pending pixel slots.
+
+A relative branch chooses its direction before executing its delay
+slot. Direct edges reuse the decision, even when the slot changes
+flags. The compiler still forms the selected PC for an R15 read or
+a dispatch exit. Register-indirect transfers and LOOP retain the
+target read before the slot.
+
+For grants too short for a long block, the compiler also emits `slice_regions`
+of at most eight instructions. Each instruction can appear in at most
+one such secondary region. Each piece has independent flag and memory
+analysis. Every possible device handoff retains committed state. These
+pieces overlap the main regions, so their counts are separate from the
+main static instruction and RAM group totals.
+
+The compiler also tracks flag use at linked region exits. When the
+target overwrites the flags before reading them, a successful direct
+link can skip the last sign/zero or arithmetic flag write. Conditional
+branches test the saved result before the delay slot. A short grant,
+an indirect target or an edge to a consumer still publishes the flags.
+The report counts eligible links in `deferred_flag_edges`. This is a
+static count across main and secondary paths. Inside a guarded region
+the read following an R14 write uses the validated ROM bank. Each read
+still goes through the current cartridge mapping or custom reader.
+
+The JSON report counts 256-byte ROM pages separately from the generated
+dispatch grouping. Under `program`, `regions` counts blocks and
+`region_instructions` counts their original guest instructions before
+folding. `delayed_exits` counts transfers with a slot and `direct_edges`
+counts statically linked successors. Some entry points intentionally
+overlap. A known target inside a branch delay slot can start a short
+independent region on a sequential fetch. A store at the start of a
+possible word fill can execute as an ordinary loop tail when the live
+loop target points elsewhere. The original delay path, bulk helper,
+partial-fill restart and single-instruction entries remain available.
+`alternate_regions` and `alternate_instructions` report this subset of
+the totals. Do not add them to the number of distinct decoded addresses.
+These are static coverage estimates.
+Only a run can establish how often the guards succeed.
+
+`program.loop_tails` lists entries to native paths that converge on a
+counted LOOP and its delay slot. A path can start at the loop head or
+partway through the body. Both arms must stay in the same dispatch page.
+An indirect exit, hook, ROM read or pixel operation breaks the proof.
+The compiler walks the arms backwards to find which flags, registers
+and RAM addresses the next iteration needs. It still performs the
+physical RAM accesses in order. The live target in R13 must match,
+R12 must allow another iteration, and the remaining instruction budget
+must cover the longest arm and its guaranteed continuation. The ordinary
+regions handle a short budget, a changed target or the last iteration.
+
+`tail_regions` and `tail_instructions` count the regions and guest
+instructions included in these paths. They overlap the regular regions.
+Each candidate spans at most 12 regions and 96 guest instructions.
+The compiler limits the extra copies to 256 guest instructions per
+program, preferring complete loops. Use the profiling events below
+to measure how often these paths execute.
+
+With `gsu --experimental-rom-streams` the compiler recognizes counted
+loops with a fixed number of INC R14
+latches per trip. A LOOP needs a proven target and a matching live R13.
+A backward BNE needs a single DEC that controls the branch. Other writes
+to the counter, a changed ROM bank or an interior hook disqualify the loop.
+For two or more complete trips in the current grant, up to 48 consecutive
+bytes can be copied into private scratch. The first GETB still consumes
+the incoming ROMDR. Each INC consumes the next scratch byte and the last
+latch is published at exit. No pager pointer survives a read.
+
+The built-in cartridge reader checks grants, physical bounds, mirrored
+windows and overlapping storage before copying. Observing readers, shadow
+verification, wraparound and short grants use the ordinary generated regions,
+including existing word-pair paths. The report lists `program.rom_streams`
+and counts the extra guest instructions in `program.stream_instructions`.
+For a single translation the planner caps extra copies at 512 guest
+instructions and favors more latches per instruction. Each candidate stays
+within eight regions, 128 instructions and one dispatch page.
+
+With `gsu --experimental-guarded-loops`, the compiler follows direct
+forward edges from a loop head to a LOOP that can return there. It
+selects a short path with a conditional branch, a RAM store and a RAM
+load or sequential ROM input. The other arm of each conditional is a
+side exit. This pass uses no game addresses or profile data. It limits
+each path to 12 regions and 96 guest instructions, visits at most 64
+nodes per search and copies at most 256 instructions per program.
+
+A matching R13, an R12 other than one and enough credit for at least
+two full trips enable the fast path. R12 zero wraps as on a single step.
+The generated loop carries registers between iterations, reapplies the
+math proofs and keeps the original memory order. A branch uses its
+pre-slot condition. Its slot still runs on both paths. Each exit commits
+the live registers, flags, ROM byte, RAM address and exact credit used.
+The loop carries the last RAM address locally. It can defer the LOOP
+sign and zero flags until exit when the slot and the next lap cannot
+read them first. Once the state is visible, an existing direct link can
+resume a successor with sufficient credit. Other exits use dispatch.
+A store can change a later test, even through a mirror. The compiler
+never treats a RAM predicate as invariant merely because its address is
+constant. Hooks, bank changes, bulk helpers, indirect transfers and
+other writes to R12, R13 or R14 prevent combining that path.
+
+For sequential INC R14 inputs the generated loop may inspect up to
+48 upcoming bytes with `sr_gsu_peek_rom_stream`. The first GETB
+uses the incoming latch. Only executed increments consume bytes.
+A pager must implement `SNESRECOMP_ROM_PEEK` without fetching or
+reordering pages. A miss, custom reader, shadow check, wrap or alias
+falls back to ordinary execution. RAM-only loops need no ROM peek.
+All original entries and short-grant paths remain available.
+
+`program.guarded_loops` lists selected heads. The separate
+`program.guarded_instructions` count measures guest instructions
+copied into those paths. Each `SR_GSU_WORK_GUARDED` counts a lap
+entered, including a lap that leaves early. Only the reached regions
+charge instruction credit. Compare the linked code size, executed
+instructions and total time together.
+
+`program.division_loops` lists the heads of restoring division loops
+proved across three regions. A subtraction branches on borrow. One path
+rotates the quotient through carry. The other restores the remainder and
+doubles the quotient. Both end in LOOP with a remainder rotate in its slot.
+The compiler requires distinct quotient and divisor registers in R1–R11,
+the exact two exits and no hooks inside the loop. At run time R13 must
+point to the head and the usual region guards must pass. Each complete
+step costs seven or eight guest instructions. With fewer than eight left,
+normal issue handles the tail, including partial steps. The fast path
+preserves the last path's flags, address and the R12 zero-count wrap.
+
+`program.fill_loops` lists the addresses of `STW (Rn), INC Rn, LOOP, INC Rn`
+candidates with R1 through R11 as pointers. The shortcut requires a word
+store from R0, the loop's own PC in R13, sequential fetch and RAM access.
+After at least one complete iteration it can use the remaining one,
+two or three instructions of a grant on the next iteration. A stop
+after LOOP keeps the delayed increment prefetched and the original
+branch decision pending. The helper preserves RAM wrapping, odd byte
+lanes, the last transfer address and the final flags. A hook on any of
+the four instructions disables batching. When the two bytes in R0 match,
+a run of at least eight word stores uses `memset` within the selected
+bank. The helper splits a wrapping fill at the RAM mirror or 16-bit
+address boundary. Different byte lanes retain ordered word writes.
+
+A new grant can rejoin at the first increment, LOOP or its delay slot.
+Finishing the current iteration and one full following iteration needs
+at least seven, six or five instructions respectively. The helper checks
+RAM access, bank validity and the live R13 target. The first two entries
+also require sequential fetch, clean selectors and a loop that will
+branch. The delay slot requires a pending jump back to the store with
+the expected R15. The previous store is never repeated. The next store
+uses the current R0. A failed check leaves ordinary execution available.
+
+### Composing fixed-point math
+
+`v2regen gsu --experimental-math` is opt-in. The 65C816
+[algorithm report](ANALYSIS_USAGE.md#algorithm-ir) and this
+pass use the same fixed-width value graph in `internal/mathir`. The CPU
+report alone leaves generated code unchanged. Every read in the graph
+has its own identity. Matching values never authorizes reordering memory
+accesses. An opaque result starts a new dependency chain.
+
+One round recognizes products and scales. Later rounds revisit only
+consumers of changed facts. They can turn a multiply-add into a longer
+dot, or a scale followed by a logical shift into a byte extraction.
+A final grouping pass compares ordered input vectors of maximal dots.
+A row group indicates common inputs. It does not prove that the rows
+are contiguous in memory, independent or safe to evaluate ahead of time.
+The graph keeps the original producer of each value, including any
+partial reduction used by a second expression.
+
+For signed Q15, the caller truncates each 32-bit product separately
+before adding modulo 65536. The shared C helper `sr_dot3_q15` implements
+this order for both DSP-1 projection and qualifying Super FX reductions.
+Shifting the accumulated products changes the result when discarded
+fractions add up. A negative product and the extreme product
+`-32768 * -32768` retain their original bit patterns.
+
+Super FX can replan a linear sequence of up to 96 guest instructions when
+an ordinary 32-instruction boundary splits a sum of products or related
+rows. It plans from the original operations before selecting RAM groups,
+local registers or exit flags. All normal entry checks and intermediate
+scalar labels remain. A short grant uses the existing short slices or
+single instructions. The planner keeps hooks, transfers, ROM latches
+and pixel operations out of extended paths.
+
+The emitter combines a three-term Q15 dot only after checking each
+multiply, the subtotal, all uses, register liveness and final flags.
+It captures factors at their original positions. An observable subtotal
+or final carry keeps the ordinary operations. A wrapping double followed
+by HIB can become a middle-byte extraction if the double has no other
+live result. The high-byte instruction retains its own flag behavior.
+
+Signed 8-bit multiplication produces a 16-bit word. A separate analysis
+of the same values retains the original addition or subtraction tree,
+including operands that are already available as partial results. It
+also recognizes the high byte of a wrapping sum or double and a second
+signed multiplication using that byte. It limits trees to eight levels
+of sums and eight product uses. A shared subtotal remains separately
+available even when the enclosing tree is too large.
+
+The Super FX emitter tries outer consumers first. Within a span of at
+most 25 native operations it folds only connected register arithmetic
+whose intermediate register writes and flags can disappear. It stops
+at memory, ROM latches, observers, transfers, uncertain selectors and
+shared values. A shorter expression can still qualify. The final
+operation uses its ordinary flag handling. In particular a subtraction
+with live overflow preserves the original order and input widths.
+A high byte taken after wrapping a doubled 16-bit value is bits 7..14
+of the original. Its bit 7 becomes the sign for a signed byte multiply.
+
+Read `program.math` in the GSU JSON report. `max_passes` includes the
+row grouping round when it finds a group. Counts of `products`,
+`multiply_adds`, `dots` and `row_groups` can overlap. A three-term dot
+can contain a two-term dot. The lists `extended_regions`,
+`combined_q15_dots`, `combined_scaled_extracts` and
+`combined_signed_reductions` name selected sites. A signed expression
+can contain a scaled extraction, so these counts can overlap.
+For short slices, loop tails and ROM streams the compiler repeats the
+register and flag proof using that path's exits. A partial grant can
+require a carry that the full path overwrites. The optional
+`alternate_paths` list reports these extra selections by `path` and
+`start` separately from the primary counts. Use the zero-credit work
+events below to distinguish executed sites from static opportunities.
+All original work still retires as regions.
+
+### Super FX graph experiments
+
+Each switch below is independent and defaults to off. Use the JSON
+report for static coverage and the work counters for executed coverage.
+None of the passes use observed hot addresses.
+
+- `--experimental-region-layout` tries a finer partition of an indexed
+  program. The compiler groups up to eight 256-byte slots in the same
+  bank into one page function, spanning at most two contiguous ranges.
+  The table can span at most 4,096 slots and at most 64 times the number
+  of populated slots. The compiler accepts the layout only if fewer
+  candidate transfers cross function boundaries than in the previous
+  layout, including any requested page clustering. It tries both raw
+  edge counts and a ranking that favors sequential and relative transfers.
+  Fewer unweighted cuts decide between them. A sequential R15 plus an
+  immediate can identify another entry to a decoded delay slot. Every
+  such arrival still requires an independent linear fetch check.
+  On acceptance,
+  `program.region_groups` lists the slot numbers (`PC >> 8`) per function
+  and the dispatch bias becomes zero. Compare `layout_cuts_before` and
+  `layout_cuts_after` with measured page lookups and instruction misses.
+  Static edge counts include predicted transfers and carry no frequency
+  information.
+
+  The same option follows a LINK immediately before an IBT or IWT to R15
+  to find possible continuations of `JMP R11`. It can link up to four
+  targets per return in the same function, even if the previous layout
+  wins. The generated code tests the actual target captured before the
+  delay slot and checks credit for the successor. A miss retains the
+  ordinary computed transfer. Hooks and bulk entries keep their own
+  paths. `program.guarded_returns` counts emitted candidate edges.
+- `--experimental-loop-components` finds cycles among primary regions.
+  It moves the entire connected group into a separate C function when
+  all incoming and outgoing direct links can stay together. This keeps
+  register forwarding, prefix joins and delayed flag writes on direct
+  edges. A new entry uses a dense selector after the page has checked
+  instruction credit, hooks and bulk helpers. Short grants stay in the
+  page. A group that needs a span bridge also stays in the page. See
+  `loop_components` and `loop_component_regions`. The host compiler
+  controls the final layout, so measure the linked result.
+- `--experimental-paired-branches` tests the available credit once
+  using the branch direction captured before the delay slot. Both
+  destinations must be direct with compatible flag requirements.
+  When a later overwrite requires more credit than the next region,
+  the shorter path still publishes flags and tries the ordinary link.
+  `paired_branches` counts eligible branch sites.
+- `--experimental-mask-loops` recognizes a bit stream in R0 shifted
+  left by doubling or right by LSR. A carry branch skips or performs
+  PLOT followed by DEC R1. Both paths decrement a counter in R3–R11
+  and branch back on nonzero, stepping R1 in the delay slot. A batch
+  requires eight available instructions before each step and charges
+  six for a skipped pixel or eight for a draw. The shared pixel writer
+  still handles dithering, transparency, clipping and delayed writes.
+  A completed batch can jump directly to the successor if the existing
+  links keep the loop head, latch and exit together and enough credit
+  remains for the exit region. Ordinary code handles partial steps and
+  alternate entries. A hook anywhere inside the loop disqualifies it.
+  See `mask_loops` and `SR_GSU_WORK_MASK`, which counts all instructions
+  retired by a batch.
+
+### Register forwarding and paired transfers
+
+Inside a granted straight-line region, the generator keeps an intermediate
+register value in a C local when a later instruction must overwrite it.
+Uses in between read the local. The last definition writes the guest
+register. The proof stops at a join, hook, transfer, observer or grant
+boundary. Shorter entry slices get their own analysis.
+
+With `--experimental-edge-locals`, connected regions can instead pass
+R0 through R11 in C locals. The source must produce the value after its
+last observer and the target must redefine it before its first observer.
+The target can read the incoming value before that redefinition. A
+successful edge has credit for the whole target. A different branch,
+unverified target or partial grant publishes any outstanding values.
+Entry through the dispatcher reloads the register file. Counted helpers,
+specialized prefix joins and bank or ROM latch changes limit the proof.
+The report counts distinct eligible final writes in `edge_local_writes`
+and direct links carrying at least one value in `edge_local_links`.
+The work profiler counts actual forwards under `SR_GSU_WORK_LOCAL` at
+the source region's PC. No additional copy of either body is generated.
+
+Generated pages that access work RAM keep the current bank pointer and
+mirror mask locally. The board allocation is stable for the call.
+A native or scalar RAMB or an accepted hook refreshes the pointer.
+A fixed address below `$8000` needs no mirror mask on the supported
+32, 64 and 128 KiB boards. Both byte lanes stay within that window,
+even for an odd guest address. The unmasked transfer address remains
+visible to `SBK` and observers.
+
+Two word loads can share a helper if the index advances by two and no
+intervening access can change the result. For paired copies the first
+store precedes the second load, including when addresses alias through
+a mirror. The helper preserves odd lanes, wrapping and the last transfer
+address used by `SBK`. For a write to R14 followed by `GETB` and an R14
+increment, the generator can combine the ROM reads and optionally fold a
+matching `GETBH`. A high-byte merge alone also qualifies when the
+source and destination are the same register below R14, and the
+following increment prefetches the next byte. Both latch writes must
+belong to the same granted path. The direct word path requires a contiguous mapping and
+an ordinary resident or word-capable paged reader. Other configurations,
+custom readers and half-bank crossings retain both byte reads.
+
+The report counts static opportunities across emitted regions and entry
+slices. Overlapping paths can count a site more than once.
+`local_register_writes` counts forwarded definitions, `rom_pairs` counts
+latch pairs, and `word_pairs` includes the `word_copies` subset.
+
+### Profiling GSU work
+
+For a separate diagnostic run, compile the generated C and the board
+implementation with `-DSNESRECOMP_GSU_PROFILE=1`. Include
+`snesrecomp/gsu.h` and implement this function in the host.
+
+```c
+void sr_gsu_account(const SrGsu *instance, uint32_t pc, SrGsuWork kind,
+                    unsigned count);
+```
+
+Group by board instance and the most recent `SR_GSU_WORK_LAUNCH` PC.
+A launch is reported on its first granted step. Track this even outside
+the measurement window. `SR_GSU_WORK_DISPATCH` counts entries into a
+dispatch switch, including local restarts and stalls. `SR_GSU_WORK_PAGE`
+counts the subset that needs an outer page lookup. Direct linked edges
+avoid both. These events retire zero instructions. The following
+events also record visits without charging instructions.
+
+| Event | Unit per visit |
+| --- | --- |
+| `SR_GSU_WORK_LOOP_TAIL` | One accelerated iteration from the selected loop entry |
+| `SR_GSU_WORK_ROM_STREAM` | One complete iteration served by a ROM batch |
+| `SR_GSU_WORK_MATH` | One execution of an extended math region |
+| `SR_GSU_WORK_DOT` | One fused three-term Q15 dot |
+| `SR_GSU_WORK_SCALE` | One combined double and high-byte extraction |
+| `SR_GSU_WORK_GUARDED` | One lap entered in a counted memory loop with side exits |
+| `SR_GSU_WORK_SIGNED` | One combined expression using signed byte arithmetic |
+| `SR_GSU_WORK_LOCAL` | One intermediate register definition kept local or forwarded on a native edge |
+| `SR_GSU_WORK_READ_PAIR` | Two RAM word loads |
+| `SR_GSU_WORK_COPY_PAIR` | Two ordered RAM load and store pairs |
+| `SR_GSU_WORK_ROM_PAIR` | A paired ROM path, including byte fallback |
+
+Count visits separately from instructions. The other kinds partition
+retired work into compiled regions, scalar instructions, accepted hooks,
+fills (including restarts), plots, Q15 sequences, division loops and
+mask loops. Sum their counts over each step and compare with the return from
+`sr_gsu_step`. A direct edge may bypass dispatch and keep the PC in a local.
+Always use the supplied site PC. Treat the instance pointer as an identifier
+and avoid inspecting intermediate registers or reentering the board.
+
+These counts show which paths execute. Measure elapsed time and native
+helper costs with profiling disabled on the target. The default build
+compiles out the sink and needs no callback or extra board storage.
+
+### Horizontal pixel loops
+
+The compiler records candidate `LOOP` addresses under `program.plot_loops`
+when the next instruction is `PLOT`. At execution it checks R13 for a
+self-loop, the sequential fetch address, RAM access and the remaining
+instruction budget. Each accepted pair retires two instructions, including
+the final untaken branch and its pixel. A zero initial R12 means 65,536
+iterations. A slice can end between the two instructions. Hooks on either
+instruction keep every visit observable and disable the shortcut there.
+
+The runtime helper `sr_gsu_plot_span(g, count)` advances R1 by `count`
+and preserves the two pending pixel slots. It assembles planar bytes for
+whole eight-pixel groups and handles partial tiles, dithering and wrapping
+in guest order. The writeback path transposes four planes together. A
+span constructs the alternating plane bytes once and advances by the
+tile stride between page boundaries. It writes a leading partial group
+directly only when a subsequent complete group forces its retirement.
+It retires older queued writes first, including when addresses alias.
+It does not update R12, PC, flags or the instruction budget.
+Keep those effects in generated code or in the calling region hook.
+
+Use `sr_gsu_plot_rows(g, first_y, x, length, rows)` for consecutive rows
+with one ink and one drawing mode. Each row sets R1 to `x[i]`, R2 to
+`first_y+i`, and plots `length[i]` pixels. A zero length still sets
+both registers. Both byte arrays must be stable and separate from the
+board and its RAM. The caller must first prove that all rows can finish
+in the current grant, with no intervening reads, observers or changes of
+ink. Call the single-span helper instead at an observable boundary.
+
+For an in-range 4bpp background, the runtime can write retired rows
+directly into tile memory. Two later nonempty rows guarantee that both
+pixel slots of the prefix have become visible. The runtime preserves
+the most recent color in each lane, then draws the tail normally.
+Other formats, transparent ink and unsupported coordinates take the
+ordinary span path. Neither helper advances the scheduler.
+
+### Optional GSU region hooks
+
+A host can supply a specialized implementation for a verified drawing routine.
+The compiler has no concept of a particular renderer or polygon format.
+Select a **GSU instruction address** already present in the translation.
+For example, to add an offer at `01:9230` while keeping automatic launch
+discovery, run
+
+```sh
+v2regen gsu --rom game.sfc --hook 01:9230 --out build/program.c --report build/gsu.json
+```
+
+The report lists selected addresses in `program.hooks`. An unknown address
+is a generation error. With no `--hook`, generated C contains no hook checks.
+A hook inside a fused sequence keeps that sequence scalar. The rest of the
+translation can still use fusions.
+
+After initializing the device, call
+`sr_gsu_set_region_hook(&state, try_region, context)`. Use a callback with
+signature `unsigned try_region(void *context, SrGsu *g, unsigned budget)`.
+The binding survives reset. Passing a null callback removes it.
+
+- Inspect `g->pc`, the registers, prefixes, drawing mode, pixel queues and
+  RAM layout before accepting. The runtime offers a marked entry only with
+  both ROM and RAM granted, outside a pending jump's delay slot.
+- Return zero to execute the original compiled path. The runtime stages
+  registers and pixel queues in a temporary device copy. RAM and external
+  resources are **shared**. Decline before writing to either, issuing an
+  irreversible operation or causing an observable read. Never retain the
+  temporary pointer or re-enter the scheduler.
+- Accept only a region you can finish within the remaining instruction
+  budget. Return the exact count retired and leave the guest at its next
+  instruction boundary, with its original register, flag, latch, RAM, pixel
+  and prefix effects. Set `pc` to the next prefetched instruction, `pbr` to
+  its bank and R15 to its offset plus one, wrapping at 16 bits. Keep the
+  scheduler counter, callback bindings and bus controls unchanged. Use
+  `sr_gsu_stop(g)` if the replacement includes STOP. The runtime publishes
+  the IRQ after accepting the result. Invalid progress, excess charge and
+  malformed continuations fault at the original PC with `SR_GSU_BAD_HOOK`.
+- Complete any accelerated work that affects guest state before returning.
+  Preserve buffered pixel writes and the exact points at which the original
+  made them visible. RPIX, ordinary GSU reads, CPU readback, DMA transfers
+  and STOP interrupts must all see the same results at the same boundaries.
+  A renderer that produces only a display image cannot replace observable
+  framebuffer data. Keep the compiled path until that contract is verified.
 
 ## DSP-1 cartridges
 

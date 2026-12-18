@@ -45,6 +45,65 @@ seeded and registered for live-state dispatch. An explicit `func` at a vector
 PC replaces the automatic variants when a project has proved a narrower
 interrupt-state invariant.
 
+### `auto_rtl_tables`
+
+Opt in per bank to discover loops that dispatch through packed three-byte
+records (bank, low address, high address). The decoder checks both indexed
+loads, the null test, the synthetic return frame and the return path that
+increments X by three. It scans up to 256 aligned records, skipping empty
+separators because the initial X is unknown. It stops at mapping boundaries,
+invalid records and declared data targets.
+
+The same directive also recognizes a separate form where an 8-bit selector
+is doubled, added to the original byte with carry clear, then transferred
+to X. For this form, only decoded adjacent `LDA #byte` and `JSL` callers
+provide candidates. The compiler evaluates the 8-bit binary arithmetic,
+reads just the selected word and bank, and validates the decrement and
+return sequence. It never infers intervening records or an array length.
+Variable selectors and decimal-mode arithmetic still use the original
+instructions and may need additional declared entries.
+
+The resulting entries are candidates for decoding. The original stack writes,
+RTL and runtime dispatch remain intact. Handlers use the M/X widths at RTL.
+The continuation admits all four return widths. Explicit `func` declarations
+take precedence. Declare other targets explicitly when the table is larger
+or constructed at runtime.
+
+### `auto_rtl_fields`
+
+Use this in the bank containing an RTL dispatcher that reads a three-byte
+callback from an indexed direct-page field. The compiler looks across
+decoded banks for all three parts of the protocol.
+
+- A writer stores a literal 16-bit X or Y and an 8-bit bank in adjacent slots.
+- A pair of overlapping word copies moves those bytes into the field.
+- A dispatcher loads the indexed word and bank, tests for a null word, and
+  pushes the return address and decremented handler address before RTL.
+
+Only a matched field also admits literal updates written directly to that
+field. Both stores must use the same addressing mode and index register.
+Enable `auto_rtl_fields` in any additional producer bank that uses
+absolute indexed stores to the same fields. In those banks only, a pair
+of absolute X or Y stores at the same numeric offsets as the
+direct-page field can suggest a callback, even though the index and bank
+at runtime may identify a different object.
+
+Another three-byte field accessed with long,X addressing qualifies
+when its reader uses the same bank scratch and branches on a nonzero word
+to the exact same decoded address store before RTL. An individual long,X
+writer must store a word and bank at the matching full 24-bit offsets.
+
+Opted-in producer banks can also initialize two adjacent triples with
+absolute,X stores. The decoded path must write the primary direct-page
+callback first, then both bank bytes, then the two address words in the
+same order. Both corresponding long,X readers must use adjacent triples
+in one bank and join the same dispatcher for that primary field.
+The recognized protocol uses a 16-bit index and dispatches with
+M1/X0. Return widths remain open. Matching offsets suggests candidate
+callbacks. It cannot establish the runtime values of D, DB or X. The
+generated code still reads and dispatches the actual pointer. Authored
+entries and overrides take precedence.
+
 ### `func NAME START [options...]`
 
 Declares a named entry at a 16-bit PC. `NAME` must be a valid C identifier.
@@ -77,8 +136,10 @@ Excludes a half-open 16-bit address range from executable decoding.
 
 ### `data_region BANK START END`
 
-Marks a half-open range as data so discovery does not treat table bytes as
-code.
+Marks a half-open range as data. Discovery stops when a branch or fall-through
+would begin decoding an instruction inside the range. The incoming edge remains
+visible so emission can diagnose a transfer into data. An explicit function
+entry still starts decoding at its declared PC.
 
 ### `exit_mx_at BBPPPP M X`
 
@@ -272,6 +333,29 @@ normally, including changes to registers, flags and memory. The declaration
 is a contract for every returning path through this call site. Only use it
 after verifying that the adjustment is constant and stays in the same bank.
 It does not suppress other entries that explicitly target these bytes.
+
+### `inline_args_for CALLEE_PC BYTE_COUNT`
+
+Use this bank-local contract when one helper consumes the same number of
+inline bytes at every direct absolute JSR. Give the helper's entry PC in
+hex and a positive byte count in decimal.
+
+```text
+inline_args_for 9300 4
+```
+
+For example, a JSR at $8120 to $9300 pushes $8122 as usual. Its helper can
+pull the word, read parameters from $8123 through $8126, add four to the
+word and push it back before RTS. The decoder follows the continuation at
+$8127. Every other direct JSR to $9300 in this bank uses the same rule.
+An explicit `inline_args` at a call site takes precedence. JSL and indexed
+indirect JSR do not inherit this contract.
+
+Verify the stack adjustment on all returning paths, including the relevant
+register widths and any custom hooks. The directive supplies that evidence
+to the decoder. It does not infer a return adjustment from the callee's
+first few instructions or replace the callee. The continuation must be
+mapped in the current bank and cannot wrap through $FFFF.
 
 ### `cop_dispatch C_FUNCTION`
 

@@ -1,6 +1,12 @@
 #ifndef SNESRECOMP_RUNTIME_CONFIG_H
 #define SNESRECOMP_RUNTIME_CONFIG_H
 
+/* A Super FX board requires a translated program and explicit device
+ * attachment. All runtime and generated sources must agree on this switch. */
+#ifndef SNESRECOMP_SUPERFX
+#define SNESRECOMP_SUPERFX 0
+#endif
+
 #ifndef SNESRECOMP_HOT_CODE
 #define SNESRECOMP_HOT_CODE(name)
 #endif
@@ -77,7 +83,8 @@
  * is known to use (a positive power of two). Level 2 then maps the upper half
  * of a bank directly, reading either the resident image or the platform ROM
  * pager. This is an explicit mapper/size contract, not inferred from a replay.
- * Shadow-validation builds retain the general observed/checking path. */
+ * Shadow-validation and Super FX builds retain the dynamic mapper so
+ * direct HiROM reads cannot bypass validation or an active bus grant. */
 /* Share repeated packed bus tests to free executable storage on split
  * targets. A platform can allocate the saved space to other hot routines.
  * Keep this off on ports without a corresponding placement policy. */
@@ -134,6 +141,11 @@
 #ifndef SNESRECOMP_HDMA_MATRIX_SPANS
 #define SNESRECOMP_HDMA_MATRIX_SPANS 0
 #endif
+/* A read-only span sink can also consume rows of unchanged scroll and
+ * window pairs from direct WRAM tables, independent of matrix planning. */
+#ifndef SNESRECOMP_HDMA_STABLE_SPANS
+#define SNESRECOMP_HDMA_STABLE_SPANS 0
+#endif
 #ifndef SNESRECOMP_HDMA_MATRIX_PLAN
 #define SNESRECOMP_HDMA_MATRIX_PLAN 0
 #endif
@@ -141,6 +153,24 @@
 #define SNESRECOMP_HDMA_REPEAT_FAST 0
 #endif
 
+/* Expose optional compiler clock hints during block callbacks only. */
+#ifndef SNESRECOMP_BLOCK_CLOCK_HINTS
+#define SNESRECOMP_BLOCK_CLOCK_HINTS 0
+#endif
+/* Let one adapter supply a side-effect-free negative deadline check
+ * before a full clock checkpoint. See game/clock_inline.h. */
+#ifndef SNESRECOMP_BLOCK_CLOCK_INLINE
+#define SNESRECOMP_BLOCK_CLOCK_INLINE 0
+#endif
+/* Allow a clock owner to authorize proven WRAM loop prefixes. */
+#ifndef SNESRECOMP_BLOCK_CLOCK_LOOPS
+#define SNESRECOMP_BLOCK_CLOCK_LOOPS 0
+#endif
+
+/* Allow proved CPU-only paths to advance between scheduler deadlines. */
+#ifndef SNESRECOMP_BLOCK_CLOCK_WINDOWS
+#define SNESRECOMP_BLOCK_CLOCK_WINDOWS 0
+#endif
 #define SNESRECOMP_BLOCK_TRACE_FULL 0
 #define SNESRECOMP_BLOCK_TRACE_RING 1
 #define SNESRECOMP_BLOCK_TRACE_LATEST 2
@@ -150,6 +180,11 @@
 #if SNESRECOMP_BLOCK_TRACE_MODE < SNESRECOMP_BLOCK_TRACE_FULL || \
     SNESRECOMP_BLOCK_TRACE_MODE > SNESRECOMP_BLOCK_TRACE_LATEST
 #error Invalid SNESRECOMP_BLOCK_TRACE_MODE
+#endif
+/* Keep the full scheduling and observer contract in small builds that
+ * only need PC history. Trace builds always retain the diagnostic fields. */
+#ifndef SNESRECOMP_BLOCK_TRACE_AUX
+#define SNESRECOMP_BLOCK_TRACE_AUX 1
 #endif
 /* When recording only the most recent PC, allow the unused history
  * storage to live outside a platform's fast data section. */

@@ -30,7 +30,7 @@ func DecodeFunction(image rom.Image, bank byte, start uint16, entryM, entryX uin
 		options.MaxInstructions = 12000
 	}
 	entry := DecodeKey{PC: Address24(bank, start), M: entryM & 1, X: entryX & 1}
-	graph := &Graph{Entry: entry, Instructions: make(map[DecodeKey]*DecodedInstruction)}
+	graph := &Graph{Code: options.Code, Entry: entry, Instructions: make(map[DecodeKey]*DecodedInstruction)}
 	worklist := []workItem{{Key: entry, Kind: "entry"}}
 	for len(worklist) > 0 {
 		if len(graph.Instructions) >= options.MaxInstructions {
@@ -61,10 +61,13 @@ func DecodeFunction(image rom.Image, bank byte, start uint16, entryM, entryX uin
 				}
 			}
 		}
-		if !image.IsROM(bank, pc) {
+		// Keep the edge for the normal unresolved-transfer guard, but do
+		// not let a speculative width decode run through declared data.
+		// An explicit function root at this PC is a stronger directive.
+		if item.Kind != "entry" && inDataRegion(options.DataRegions, bank, pc) {
 			continue
 		}
-		offset, err := image.Offset(bank, pc)
+		offset, err := options.Code.Offset(image, bank, pc)
 		if err != nil || offset >= len(image) {
 			continue
 		}
@@ -75,6 +78,9 @@ func DecodeFunction(image rom.Image, bank byte, start uint16, entryM, entryX uin
 		if instruction == nil {
 			return nil, fmt.Errorf("v2 decoder: unknown opcode $%02X at $%02X:%04X entry_mx=(%d,%d)", image[offset], bank, pc, item.Key.M, item.Key.X)
 		}
+		if !options.Code.Contiguous(image, bank, pc, offset, int(instruction.Length)) {
+			return nil, fmt.Errorf("instruction at $%02X:%04X crosses mapped code boundary", bank, pc)
+		}
 		instruction.M, instruction.X = item.Key.M, item.Key.X
 		if instruction.Mnemonic == "COP" && options.CopDispatch != "" {
 			// A game-owned interrupt may rewrite the return PC or status. Other
@@ -84,12 +90,12 @@ func DecodeFunction(image rom.Image, bank byte, start uint16, entryM, entryX uin
 		// The callee reads its real stacked return word and adjusts it over
 		// inline arguments. Redirect only the continuation edge. Extending the
 		// instruction itself would change the word observed by the callee.
-		if n, declared := options.InlineArgs[pc]; declared {
+		if n, declared := options.inlineArgBytes(instruction); declared {
 			resume := int(pc) + int(instruction.Length) + int(n)
 			if instruction.Opcode != 0x20 && instruction.Opcode != 0x22 {
 				return nil, fmt.Errorf("inline_args at $%02X:%04X requires a direct JSR or JSL", bank, pc)
 			}
-			if n == 0 || resume > 0xffff || !image.IsROM(bank, uint16(resume)) {
+			if n == 0 || resume > 0xffff || !options.Code.Contains(image, bank, uint16(resume)) {
 				return nil, fmt.Errorf("invalid inline_args continuation at $%02X:%04X", bank, pc)
 			}
 			if instruction.Opcode == 0x22 && options.DispatchHelpers[instruction.Operand&0xffffff] != "" {
@@ -132,7 +138,7 @@ func DecodeFunction(image rom.Image, bank byte, start uint16, entryM, entryX uin
 		graph.record(&DecodedInstruction{Key: item.Key, Instruction: instruction, Successors: keys})
 		for _, successor := range successors {
 			if successor.Kind == "fall_brk" {
-				if brkContinuationLooksValid(image, byte(successor.Key.PC>>16), uint16(successor.Key.PC), successor.Key.M, successor.Key.X) {
+				if brkContinuationLooksValid(options.Code, image, byte(successor.Key.PC>>16), uint16(successor.Key.PC), successor.Key.M, successor.Key.X) {
 					if _, done := graph.Instructions[successor.Key]; !done {
 						worklist = append(worklist, workItem{Key: successor.Key, Kind: successor.Kind, Predecessor: item.Key, HasPredecessor: true})
 					}
@@ -180,8 +186,8 @@ func decodeDispatchHelper(image rom.Image, bank byte, start, pc uint16, key Deco
 	tablePC := pc + uint16(instruction.Length)
 	var entries []uint32
 	for len(entries) < 256 && uint32(tablePC)+uint32(entrySize)-1 <= 0xffff {
-		offset, err := image.Offset(bank, tablePC)
-		if err != nil || offset+entrySize > len(image) {
+		offset, err := options.Code.Offset(image, bank, tablePC)
+		if err != nil || !options.Code.Contiguous(image, bank, tablePC, offset, entrySize) {
 			break
 		}
 		address := uint16(image[offset]) | uint16(image[offset+1])<<8
@@ -192,7 +198,7 @@ func decodeDispatchHelper(image rom.Image, bank byte, start, pc uint16, key Deco
 				tablePC += uint16(entrySize)
 				continue
 			}
-			if !image.IsROM(targetBank, address) || targetIsPadding(image, targetBank, address) {
+			if !options.Code.Contains(image, targetBank, address) || mappedPadding(options.Code, image, targetBank, address) {
 				break
 			}
 			if inDataRegion(options.DataRegions, targetBank, address) {
@@ -206,7 +212,7 @@ func decodeDispatchHelper(image rom.Image, bank byte, start, pc uint16, key Deco
 				tablePC += uint16(entrySize)
 				continue
 			}
-			if !image.IsROM(bank, address) || targetIsPadding(image, bank, address) {
+			if !options.Code.Contains(image, bank, address) || mappedPadding(options.Code, image, bank, address) {
 				break
 			}
 			if inDataRegion(options.DataRegions, bank, address) {
@@ -265,7 +271,7 @@ func decodeIndirectJump(image rom.Image, bank byte, start, pc uint16, key Decode
 	automaticBound := ""
 	var automaticCandidates []uint32
 	if !authorized && instruction.Mode == cpu65816.INDIRX {
-		if recovered := autorecoverXTable(image, bank, instruction, options.DataRegions, start); len(recovered.Entries) > 0 {
+		if recovered := autorecoverXTable(options.Code, image, bank, instruction, options.DataRegions, start); len(recovered.Entries) > 0 {
 			auth = DispatchAuth{Count: len(recovered.Entries), IndexReg: "X"}
 			authorized = true
 			automaticBound = recovered.Bound
@@ -273,9 +279,9 @@ func decodeIndirectJump(image rom.Image, bank byte, start, pc uint16, key Decode
 		}
 	}
 	if !authorized && instruction.Mode == cpu65816.INDIR && uint16(instruction.Operand) <= 0xff {
-		bases, index := autorecoverDP(image, bank, start, pc, uint16(instruction.Operand), options.DataRegions)
+		bases, index := autorecoverDP(options.Code, image, bank, start, pc, uint16(instruction.Operand), options.DataRegions)
 		if len(bases) > 0 {
-			if count := autorecoverDPCount(image, bank, bases, options.DataRegions); count > 0 {
+			if count := autorecoverDPCount(options.Code, image, bank, bases, options.DataRegions); count > 0 {
 				auth = DispatchAuth{Count: count, IndexReg: index, TableBases: bases}
 				authorized = true
 			}
@@ -283,14 +289,14 @@ func decodeIndirectJump(image rom.Image, bank byte, start, pc uint16, key Decode
 	}
 	if !authorized && instruction.Mode == cpu65816.INDIR && uint16(instruction.Operand) >= 0x8000 {
 		tablePC := uint16(instruction.Operand)
-		offset, err := image.Offset(bank, tablePC)
+		offset, err := options.Code.Offset(image, bank, tablePC)
 		size := 2
 		if instruction.Length == 4 {
 			size = 3
 		}
-		if err == nil && offset+size <= len(image) {
+		if err == nil && options.Code.Contiguous(image, bank, tablePC, offset, size) {
 			target := uint16(image[offset]) | uint16(image[offset+1])<<8
-			if image.IsROM(bank, target) && !inDataRegion(options.DataRegions, bank, target) && !targetIsPadding(image, bank, target) {
+			if options.Code.Contains(image, bank, target) && !inDataRegion(options.DataRegions, bank, target) && !mappedPadding(options.Code, image, bank, target) {
 				auth = DispatchAuth{Count: 1, IndexReg: "X", TableBases: []uint16{tablePC}}
 				authorized = true
 			}
@@ -300,7 +306,7 @@ func decodeIndirectJump(image rom.Image, bank byte, start, pc uint16, key Decode
 		if err := validateDispatchTransfer(instruction, auth); err != nil {
 			return true, err
 		}
-		entries, ok := resolveDispatch(image, bank, instruction, auth)
+		entries, ok := resolveDispatch(options.Code, image, bank, instruction, auth)
 		if ok {
 			instruction.DispatchEntries = entries
 			instruction.DispatchOpen = !authored
@@ -314,7 +320,7 @@ func decodeIndirectJump(image rom.Image, bank byte, start, pc uint16, key Decode
 			instruction.DispatchMXProven = auth.TargetMXProven
 			instruction.DispatchBound = automaticBound
 			instruction.DispatchTransferPC = instruction.Address & 0xffffff
-			successors := dispatchSuccessors(image, bank, entries, instruction.M, instruction.X)
+			successors := dispatchSuccessors(options.Code, image, bank, entries, instruction.M, instruction.X)
 			storeAndQueue(key, instruction, successors, graph, worklist)
 			return true, nil
 		}
@@ -337,13 +343,13 @@ func decodePHADispatch(image rom.Image, bank byte, pc uint16, key DecodeKey, ins
 	if err := validateDispatchTransfer(instruction, auth); err != nil {
 		return true, err
 	}
-	entries, ok := resolveDispatch(image, bank, instruction, auth)
+	entries, ok := resolveDispatch(options.Code, image, bank, instruction, auth)
 	if !ok {
 		return false, nil
 	}
 	for index, entry := range entries {
 		target := uint16(entry + 1)
-		if entry == 0 || !image.IsROM(bank, target) {
+		if entry == 0 || !options.Code.Contains(image, bank, target) {
 			entries[index] = 0
 		} else {
 			entries[index] = entry&0xff0000 | uint32(target)
@@ -358,7 +364,7 @@ func decodePHADispatch(image rom.Image, bank byte, pc uint16, key DecodeKey, ins
 	instruction.DispatchTableBase = append([]uint16(nil), auth.TableBases...)
 	instruction.DispatchSEP = auth.SEPMask
 	instruction.DispatchMXProven = auth.TargetMXProven
-	instruction.DispatchTransferPC = phaDispatchTransferPC(image, bank, pc, instruction.M, instruction.X)
+	instruction.DispatchTransferPC = phaDispatchTransferPC(options.Code, image, bank, pc, instruction.M, instruction.X)
 	instruction.DispatchReturn = auth.ReturnPC
 	instruction.DispatchTerminal = auth.ReturnPC == nil
 	m, x := instruction.M&1, instruction.X&1
@@ -368,8 +374,8 @@ func decodePHADispatch(image rom.Image, bank byte, pc uint16, key DecodeKey, ins
 	if instruction.DispatchTerminal || auth.SEPMask&0x10 != 0 {
 		x = 1
 	}
-	successors := dispatchSuccessors(image, bank, entries, m, x)
-	if auth.ReturnPC != nil && image.IsROM(bank, *auth.ReturnPC) {
+	successors := dispatchSuccessors(options.Code, image, bank, entries, m, x)
+	if auth.ReturnPC != nil && options.Code.Contains(image, bank, *auth.ReturnPC) {
 		successors = append(successors, labeledSuccessor{DecodeKey{PC: Address24(bank, *auth.ReturnPC), M: m, X: x}, "jump"})
 	}
 	storeAndQueue(key, instruction, successors, graph, worklist)
@@ -379,24 +385,16 @@ func decodePHADispatch(image rom.Image, bank byte, pc uint16, key DecodeKey, ins
 // phaDispatchTransferPC identifies the RTS that consumes an address-taken PHA.
 // Keeping this distinct from the configured PHA site lets validation builds
 // report the same semantic source edge as the generic RTS dispatcher.
-func phaDispatchTransferPC(image rom.Image, bank byte, pc uint16, m, x uint8) uint32 {
+func phaDispatchTransferPC(code *rom.CodeMap, image rom.Image, bank byte, pc uint16, m, x uint8) uint32 {
 	transfer := Address24(bank, pc)
-	offset, err := image.Offset(bank, pc)
-	if err != nil || offset >= len(image) {
-		return transfer
-	}
-	pha, err := cpu65816.Decode(image, offset, pc, bank, m, x)
-	if err != nil || pha == nil {
+	pha := decodeCandidate(code, image, bank, pc, m, x)
+	if pha == nil {
 		return transfer
 	}
 	pc += uint16(pha.Length)
 	for steps := 0; steps < 8; steps++ {
-		offset, err = image.Offset(bank, pc)
-		if err != nil || offset >= len(image) {
-			return transfer
-		}
-		instruction, decodeErr := cpu65816.Decode(image, offset, pc, bank, m, x)
-		if decodeErr != nil || instruction == nil {
+		instruction := decodeCandidate(code, image, bank, pc, m, x)
+		if instruction == nil {
 			return transfer
 		}
 		switch instruction.Mnemonic {
@@ -427,7 +425,7 @@ func decodeIndirectJSR(image rom.Image, bank byte, start, pc uint16, key DecodeK
 	automaticBound := ""
 	var automaticCandidates []uint32
 	if !authorized {
-		if recovered := autorecoverXTable(image, bank, instruction, options.DataRegions, start); len(recovered.Entries) > 0 {
+		if recovered := autorecoverXTable(options.Code, image, bank, instruction, options.DataRegions, start); len(recovered.Entries) > 0 {
 			auth = DispatchAuth{Count: len(recovered.Entries), IndexReg: "X"}
 			authorized = true
 			automaticBound = recovered.Bound
@@ -438,7 +436,7 @@ func decodeIndirectJSR(image rom.Image, bank byte, start, pc uint16, key DecodeK
 		if err := validateDispatchTransfer(instruction, auth); err != nil {
 			return true, err
 		}
-		if entries, ok := resolveDispatch(image, bank, instruction, auth); ok {
+		if entries, ok := resolveDispatch(options.Code, image, bank, instruction, auth); ok {
 			instruction.DispatchEntries = entries
 			instruction.DispatchCandidateEntries = automaticCandidates
 			instruction.DispatchKind = "short"
@@ -451,7 +449,7 @@ func decodeIndirectJSR(image rom.Image, bank byte, start, pc uint16, key DecodeK
 			instruction.DispatchBound = automaticBound
 			instruction.DispatchTransferPC = instruction.Address & 0xffffff
 			successors := labeledSuccessors(image, instruction, key, bank, options)
-			successors = append(successors, dispatchSuccessors(image, bank, entries, instruction.M, instruction.X)...)
+			successors = append(successors, dispatchSuccessors(options.Code, image, bank, entries, instruction.M, instruction.X)...)
 			storeAndQueue(key, instruction, successors, graph, worklist)
 			return true, nil
 		}
@@ -467,8 +465,8 @@ func decodeIndirectJSR(image rom.Image, bank byte, start, pc uint16, key DecodeK
 			if uint32(tablePC)+uint32(entrySize)-1 > 0xffff {
 				break
 			}
-			offset, err := image.Offset(bank, tablePC)
-			if err != nil || offset+entrySize > len(image) {
+			offset, err := options.Code.Offset(image, bank, tablePC)
+			if err != nil || !options.Code.Contiguous(image, bank, tablePC, offset, entrySize) {
 				break
 			}
 			address := uint32(image[offset]) | uint32(image[offset+1])<<8
@@ -482,7 +480,7 @@ func decodeIndirectJSR(image rom.Image, bank byte, start, pc uint16, key DecodeK
 		}
 		instruction.DispatchEntries, instruction.DispatchKind = entries, legacy.Kind
 		successors := labeledSuccessors(image, instruction, key, bank, options)
-		successors = append(successors, dispatchSuccessors(image, bank, entries, instruction.M, instruction.X)...)
+		successors = append(successors, dispatchSuccessors(options.Code, image, bank, entries, instruction.M, instruction.X)...)
 		storeAndQueue(key, instruction, successors, graph, worklist)
 		return true, nil
 	}
@@ -508,7 +506,7 @@ func decodeRTSTrick(image rom.Image, bank byte, pc uint16, key DecodeKey, instru
 	var successors []labeledSuccessor
 	for _, target := range auth.Targets {
 		instruction.DispatchEntries = append(instruction.DispatchEntries, Address24(bank, target))
-		if image.IsROM(bank, target) {
+		if options.Code.Contains(image, bank, target) {
 			successors = append(successors, labeledSuccessor{DecodeKey{PC: Address24(bank, target), M: key.M, X: key.X}, "jump"})
 		}
 	}
@@ -516,7 +514,7 @@ func decodeRTSTrick(image rom.Image, bank byte, pc uint16, key DecodeKey, instru
 	return true
 }
 
-func dispatchSuccessors(image rom.Image, bank byte, entries []uint32, m, x uint8) []labeledSuccessor {
+func dispatchSuccessors(code *rom.CodeMap, image rom.Image, bank byte, entries []uint32, m, x uint8) []labeledSuccessor {
 	var successors []labeledSuccessor
 	for _, entry := range entries {
 		if entry == 0 {
@@ -524,7 +522,7 @@ func dispatchSuccessors(image rom.Image, bank byte, entries []uint32, m, x uint8
 		}
 		targetBank := byte(entry >> 16)
 		target := uint16(entry)
-		if targetBank == bank && image.IsROM(bank, target) {
+		if targetBank == bank && code.Contains(image, bank, target) {
 			successors = append(successors, labeledSuccessor{DecodeKey{PC: Address24(bank, target), M: m & 1, X: x & 1}, "jump"})
 		}
 	}

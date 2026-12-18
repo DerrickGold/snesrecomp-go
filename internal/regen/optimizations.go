@@ -127,7 +127,7 @@ func resolveOptimizations(o *Options) (optimization.Plan, map[uint32]struct{}, e
 
 func (o Options) validateReportPaths() error {
 	autoScripts := o.ExperimentalScriptCalls == "auto"
-	if !autoScripts && o.Optimization.Manifest == "" && o.OptimizationReport == "" && o.ProgramReport == "" && o.PromotedReport == "" {
+	if !autoScripts && o.Optimization.Manifest == "" && o.OptimizationReport == "" && o.ProgramReport == "" && o.PromotedReport == "" && o.ClockReport == "" && o.ClockHeader == "" {
 		return nil
 	}
 	paths := []string{
@@ -141,7 +141,8 @@ func (o Options) validateReportPaths() error {
 	paths = append(paths, o.ObservedDispatchCensus...)
 	type reportPath struct{ flag, path string }
 	outputs := []reportPath{{"--optimization-manifest", o.Optimization.Manifest}, {"--optimization-report", o.OptimizationReport},
-		{"--program-report", o.ProgramReport}, {"--promoted-report", o.PromotedReport}}
+		{"--program-report", o.ProgramReport}, {"--promoted-report", o.PromotedReport}, {"--clock-report", o.ClockReport},
+		{"--clock-header", o.ClockHeader}}
 	if autoScripts {
 		report := filepath.Join(o.OutputDir, scriptCallsReport)
 		if _, err := os.Lstat(report); err == nil && !isGeneratedDiscovery(report) {
@@ -158,9 +159,15 @@ func (o Options) validateReportPaths() error {
 			return err
 		}
 		conflict := fmt.Errorf("%s needs its own output path", out.flag)
-		switch strings.ToLower(filepath.Ext(target)) {
-		case ".c", ".h", ".cfg":
-			return conflict
+		if out.flag == "--clock-header" {
+			if err := checkClockHeader(target); err != nil {
+				return err
+			}
+		} else {
+			switch strings.ToLower(filepath.Ext(target)) {
+			case ".c", ".h", ".cfg":
+				return conflict
+			}
 		}
 		file, _ := os.Stat(target)
 		for _, s := range paths {
@@ -221,8 +228,10 @@ func writeOptimizationManifest(path string, p optimization.Plan, r Report, c *co
 // can be distinguished. Keep local paths and observed game data out.
 func (o Options) additionalSettings() map[string]any {
 	values := map[string]any{
-		"no-hle-hooks": o.NoHLEHooks,
-		"ship-hooks":   o.ShipHooks, "rdnmi-read-sites": o.RdnmiReadSites,
+		"clock-hints":   o.ClockHints,
+		"clock-windows": o.ClockWindows,
+		"no-hle-hooks":  o.NoHLEHooks,
+		"ship-hooks":    o.ShipHooks, "rdnmi-read-sites": o.RdnmiReadSites,
 		"experimental-native-hotpaths":        o.ExperimentalNativeHotPaths,
 		"experimental-native-regions":         o.ExperimentalNativeRegions,
 		"experimental-native-short-runs":      o.ExperimentalNativeShortRuns,

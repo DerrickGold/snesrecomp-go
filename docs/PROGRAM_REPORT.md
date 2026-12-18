@@ -61,6 +61,24 @@ in most games is one frame. The main loop is a loop that nothing leaves.
 | `work_ram` | Accesses to work RAM, by 32 bytes |
 | `hardware` | Accesses to $2000 to $7FFF in the system banks, by 256 bytes: the registers, and what the cartridge has there |
 | `rom_reads` | Places in the ROM that indexed reads start from |
+| `packed_executor` | Optional static handler ranking and effective split, present only when an executor was emitted |
+
+**Packed executor**
+
+`handler_uses` lists the static instruction counts in descending order used
+by `--experimental-packed-fast-count`. Each distinct retained run contributes
+once, after family grouping and pairing, before whole-run selection and
+placement swaps. The list includes handlers that require an escaped ID.
+These counts measure instructions in the ranked runs, independent of how
+often the game executes them.
+
+`primary_handlers` gives the actual primary count, or the full length when
+unsplit. `secondary_calls` is true only for a split with a separate function
+for each secondary handler. A placement tool may choose a new cutoff only
+when `auto_split` is true. Use 1 through `min(253, len(handler_uses) - 1)`.
+A positive requested cutoff, a placement file, fewer than two handlers or
+packed address families disable automatic splitting. Family grouping itself
+depends on the requested cutoff.
 
 **A routine**
 

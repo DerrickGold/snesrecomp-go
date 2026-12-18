@@ -101,6 +101,13 @@ static bool capture_presentation_digest(
 unsigned long long g_sr_hdma_stats[256];
 #endif
 
+#if SNESRECOMP_HDMA_CLOCKS
+#include "snesrecomp/hdma_clocks.h"
+const uint16_t *sr_hdma_line_clocks(void) {
+    return hdma_clocks;
+}
+#endif
+
 static PpuScanoutHdma *scanout_start_hdma(
         Snes *snes, Dma *dma, uint8_t suppress_mask,
         PpuScanoutHdma scanout[SR_DMA_CHANNEL_COUNT]) {
@@ -275,6 +282,9 @@ static SrResult run_ppu_scanout(
     snes->diagnosticScanoutObserved = true;
     _Static_assert(SR_DMA_CHANNEL_COUNT == kDmaChannelCount,
                    "scanout HDMA channel count must match the runner");
+#if SNESRECOMP_HDMA_CLOCKS
+    scanout_clock_begin();
+#endif
     PpuScanoutHdma *active_hdma = scanout_start_hdma(
         snes, dma, (uint8_t)request->hdma_suppress_mask, hdma);
 
@@ -330,13 +340,22 @@ static SrResult run_ppu_scanout(
             plan.remaining = 0;
 #endif
             for (line = 1; line <= (int)SR_PPU_NATIVE_HEIGHT; ++line) {
-#if SR_HDMA_HAS_MATRIX_PLAN && SNESRECOMP_HDMA_MATRIX_SPANS
+#if SR_HDMA_HAS_STABLE_SPANS || (SR_HDMA_HAS_MATRIX_PLAN && SNESRECOMP_HDMA_MATRIX_SPANS)
                 // Leave the IRQ line and last line to the beam-aware path.
                 if (line != trigger) {
                     const int end = trigger > line && trigger < (int)SR_PPU_NATIVE_HEIGHT
                         ? trigger : (int)SR_PPU_NATIVE_HEIGHT;
-                    const unsigned n = scanout_matrix_span(snes, active_hdma, &plan, line,
-                                                            (unsigned)(end - line));
+                    unsigned n = 0;
+#if SR_HDMA_HAS_STABLE_SPANS
+#if SR_HDMA_HAS_MATRIX_PLAN && !SNESRECOMP_HDMA_MATRIX_SPANS
+                    if (!plan.remaining)
+#endif
+                        n = scanout_stable_span(snes, active_hdma, line, (unsigned)(end - line));
+#endif
+#if SR_HDMA_HAS_MATRIX_PLAN && SNESRECOMP_HDMA_MATRIX_SPANS
+                    if (!n) n = scanout_matrix_span(snes, active_hdma, &plan, line,
+                                                    (unsigned)(end - line));
+#endif
                     if (n) {
                         line += (int)n - 1;
                         continue;
@@ -365,6 +384,9 @@ static SrResult run_ppu_scanout(
         }
 #endif
     }
+#if SNESRECOMP_HDMA_CLOCKS
+    scanout_clock_finish(hdma);
+#endif
     for (line = 1; line <= ppu->extraBottomCur; ++line) {
         ppu_runMarginLine(ppu, (int)SR_PPU_NATIVE_HEIGHT + line);
         if (view_ready)
@@ -391,6 +413,20 @@ static SrResult run_ppu_scanout(
         ppu->backgroundPacket->owned_sources &= ~4u;
     }
     snes_beginVblank(snes);
+    if (request->flags & SR_PPU_SCANOUT_VBLANK_IRQ) {
+        /* A V timer can acknowledge work during blanking. Keep the same
+         * one-based callback line as visible scanout. Never advance the
+         * beam into the following frame or fire one timer twice. */
+        const int blank = snes->vPos;
+        while (trigger >= blank && trigger <= SNES_FRAME_SCANLINES) {
+            const int current = trigger;
+            const uint16_t beam = current == SNES_FRAME_SCANLINES
+                ? SNES_FRAME_SCANLINES - 1 : (uint16_t)current;
+            snes_setBeamPosition(snes, 0u, beam);
+            trigger = scanout_irq(snes, request, current);
+            if (trigger <= current) break;
+        }
+    }
 
     out_result->final_state.struct_size = sizeof(out_result->final_state);
     (void)api->query_ppu_state(

@@ -233,6 +233,7 @@ func defaultBankHeader(bank byte) string {
 func DecodeOptionsFromConfig(bank byte, bankConfig *config.Config) decoder.Options {
 	options := decoder.Options{
 		InlineArgs:       bankConfig.InlineArgs,
+		InlineArgsFor:    bankConfig.InlineArgsFor,
 		CopDispatch:      bankConfig.CopDispatch,
 		HLEDispatch:      make(map[uint16]string, len(bankConfig.HLEDispatch)),
 		HLEEntryPCs:      config.HLEEntryPoints(bankConfig),

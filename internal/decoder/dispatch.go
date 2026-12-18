@@ -15,29 +15,51 @@ func inDataRegion(regions []DataRegion, bank byte, pc uint16) bool {
 }
 
 func targetIsPadding(image rom.Image, bank byte, pc uint16) bool {
-	offset, err := image.Offset(bank, pc)
-	if err != nil || offset+16 > len(image) {
+	return mappedPadding(nil, image, bank, pc)
+}
+
+func mappedPadding(code *rom.CodeMap, image rom.Image, bank byte, pc uint16) bool {
+	offset, err := code.Offset(image, bank, pc)
+	if err != nil || offset >= len(image) || (code == nil && offset+16 > len(image)) {
 		return true
 	}
 	allZero, allFF := true, true
-	for _, value := range image[offset : offset+16] {
+	for i, value := range image[offset:min(offset+16, len(image))] {
+		if code != nil && i > 0 {
+			at, err := code.Offset(image, bank, pc+uint16(i))
+			if int(pc)+i > 0xffff || err != nil || at != offset+i {
+				break
+			}
+		}
 		allZero = allZero && value == 0
 		allFF = allFF && value == 0xff
 	}
 	return allZero || allFF
 }
 
-func brkContinuationLooksValid(image rom.Image, bank byte, pc uint16, m, x uint8) bool {
+// decodeCandidate is for speculative scans. The ordinary decoding path
+// reports an error if a required instruction straddles a copy boundary.
+func decodeCandidate(code *rom.CodeMap, image rom.Image, bank byte, pc uint16, m, x uint8) *cpu65816.Instruction {
+	offset, err := code.Offset(image, bank, pc)
+	if err != nil || offset >= len(image) {
+		return nil
+	}
+	ins, err := cpu65816.Decode(image, offset, pc, bank, m, x)
+	if err != nil || ins == nil || !code.Contiguous(image, bank, pc, offset, int(ins.Length)) {
+		return nil
+	}
+	return ins
+}
+
+func brkContinuationLooksValid(code *rom.CodeMap, image rom.Image, bank byte, pc uint16, m, x uint8) bool {
 	for count := 0; count < 8; count++ {
-		if !image.IsROM(bank, pc) {
-			return false
+		if code == nil {
+			if offset, err := image.Offset(bank, pc); err != nil || offset+3 >= len(image) {
+				return false
+			}
 		}
-		offset, err := image.Offset(bank, pc)
-		if err != nil || offset+3 >= len(image) {
-			return false
-		}
-		instruction, err := cpu65816.Decode(image, offset, pc, bank, m, x)
-		if err != nil || instruction == nil {
+		instruction := decodeCandidate(code, image, bank, pc, m, x)
+		if instruction == nil {
 			return false
 		}
 		if instruction.Mnemonic == "JSL" {
@@ -80,18 +102,16 @@ func brkContinuationLooksValid(image rom.Image, bank byte, pc uint16, m, x uint8
 
 // ClassifyDispatchHelper recognizes the ExecutePtr-style helper idiom.
 func ClassifyDispatchHelper(image rom.Image, bank byte, address uint16) string {
+	return ClassifyMappedHelper(nil, image, bank, address)
+}
+
+// ClassifyMappedHelper also follows explicitly declared code relocations.
+func ClassifyMappedHelper(code *rom.CodeMap, image rom.Image, bank byte, address uint16) string {
 	var instructions []*cpu65816.Instruction
 	pc, m, x := address, uint8(1), uint8(1)
 	for safety := 0; safety < 256; safety++ {
-		if !image.IsROM(bank, pc) {
-			return ""
-		}
-		offset, err := image.Offset(bank, pc)
-		if err != nil || offset >= len(image) {
-			return ""
-		}
-		instruction, err := cpu65816.Decode(image, offset, pc, bank, m, x)
-		if err != nil || instruction == nil {
+		instruction := decodeCandidate(code, image, bank, pc, m, x)
+		if instruction == nil {
 			return ""
 		}
 		instructions = append(instructions, instruction)
@@ -152,7 +172,7 @@ func ClassifyDispatchHelper(image rom.Image, bank byte, address uint16) string {
 	return ""
 }
 
-func resolveDispatch(image rom.Image, bank byte, instruction *cpu65816.Instruction, auth DispatchAuth) ([]uint32, bool) {
+func resolveDispatch(code *rom.CodeMap, image rom.Image, bank byte, instruction *cpu65816.Instruction, auth DispatchAuth) ([]uint32, bool) {
 	if auth.Count <= 0 {
 		return nil, false
 	}
@@ -160,14 +180,14 @@ func resolveDispatch(image rom.Image, bank byte, instruction *cpu65816.Instructi
 	if len(auth.TableBases) >= 2 {
 		lo, hi := auth.TableBases[0], auth.TableBases[1]
 		for index := 0; index < auth.Count; index++ {
-			loOff, loErr := image.Offset(bank, lo+uint16(index))
-			hiOff, hiErr := image.Offset(bank, hi+uint16(index))
+			loOff, loErr := code.Offset(image, bank, lo+uint16(index))
+			hiOff, hiErr := code.Offset(image, bank, hi+uint16(index))
 			if loErr != nil || hiErr != nil || loOff >= len(image) || hiOff >= len(image) {
 				return nil, false
 			}
 			address := uint32(image[loOff]) | uint32(image[hiOff])<<8
 			if len(auth.TableBases) == 3 {
-				bankOff, err := image.Offset(bank, auth.TableBases[2]+uint16(index))
+				bankOff, err := code.Offset(image, bank, auth.TableBases[2]+uint16(index))
 				if err != nil || bankOff >= len(image) {
 					return nil, false
 				}
@@ -192,8 +212,8 @@ func resolveDispatch(image rom.Image, bank byte, instruction *cpu65816.Instructi
 		if uint32(tablePC)+uint32(entrySize)-1 > 0xffff {
 			return nil, false
 		}
-		offset, err := image.Offset(bank, tablePC)
-		if err != nil || offset+entrySize > len(image) {
+		offset, err := code.Offset(image, bank, tablePC)
+		if err != nil || !code.Contiguous(image, bank, tablePC, offset, entrySize) {
 			return nil, false
 		}
 		address := uint32(image[offset]) | uint32(image[offset+1])<<8
@@ -212,7 +232,7 @@ func resolveDispatch(image rom.Image, bank byte, instruction *cpu65816.Instructi
 // code generation.  Read-only analysis uses it to normalize authored facts
 // after inference has run with those facts withheld.
 func ResolveDispatchTargets(image rom.Image, bank byte, instruction *cpu65816.Instruction, auth DispatchAuth) ([]uint32, bool) {
-	return resolveDispatch(image, bank, instruction, auth)
+	return resolveDispatch(nil, image, bank, instruction, auth)
 }
 
 type recoveredDispatchTable struct {
@@ -221,7 +241,7 @@ type recoveredDispatchTable struct {
 	Bound      string
 }
 
-func autorecoverXTable(image rom.Image, bank byte, instruction *cpu65816.Instruction, regions []DataRegion, functionStart uint16) recoveredDispatchTable {
+func autorecoverXTable(code *rom.CodeMap, image rom.Image, bank byte, instruction *cpu65816.Instruction, regions []DataRegion, functionStart uint16) recoveredDispatchTable {
 	base := uint16(instruction.Operand)
 	entrySize := 2
 	if instruction.Length == 4 {
@@ -264,8 +284,8 @@ func autorecoverXTable(image rom.Image, bank byte, instruction *cpu65816.Instruc
 		if uint32(tablePC)+uint32(entrySize)-1 > 0xffff {
 			break
 		}
-		offset, err := image.Offset(bank, tablePC)
-		if err != nil || offset+entrySize > len(image) {
+		offset, err := code.Offset(image, bank, tablePC)
+		if err != nil || !code.Contiguous(image, bank, tablePC, offset, entrySize) {
 			break
 		}
 		pc := uint16(image[offset]) | uint16(image[offset+1])<<8
@@ -281,7 +301,7 @@ func autorecoverXTable(image rom.Image, bank byte, instruction *cpu65816.Instruc
 			tablePC += uint16(entrySize)
 			continue
 		}
-		if !image.IsROM(targetBank, pc) || inDataRegion(regions, targetBank, pc) || targetIsPadding(image, targetBank, pc) {
+		if !code.Contains(image, targetBank, pc) || inDataRegion(regions, targetBank, pc) || mappedPadding(code, image, targetBank, pc) {
 			break
 		}
 		entries = append(entries, uint32(targetBank)<<16|uint32(pc))
@@ -314,7 +334,7 @@ func autorecoverXTable(image rom.Image, bank byte, instruction *cpu65816.Instruc
 	return recoveredDispatchTable{Entries: entries[:lastNonzero], Bound: "heuristic"}
 }
 
-func autorecoverDP(image rom.Image, bank byte, functionStart, sitePC, dpAddress uint16, regions []DataRegion) ([]uint16, string) {
+func autorecoverDP(code *rom.CodeMap, image rom.Image, bank byte, functionStart, sitePC, dpAddress uint16, regions []DataRegion) ([]uint16, string) {
 	type winner struct {
 		base  uint16
 		index string
@@ -324,12 +344,8 @@ func autorecoverDP(image rom.Image, bank byte, functionStart, sitePC, dpAddress 
 	m, x := uint8(1), uint8(1)
 	var candidate *winner
 	for scanned := 0; pc < sitePC && scanned < 256; scanned++ {
-		offset, err := image.Offset(bank, pc)
-		if err != nil || offset >= len(image) {
-			return nil, ""
-		}
-		instruction, err := cpu65816.Decode(image, offset, pc, bank, m, x)
-		if err != nil || instruction == nil {
+		instruction := decodeCandidate(code, image, bank, pc, m, x)
+		if instruction == nil {
 			return nil, ""
 		}
 		if instruction.Mnemonic == "REP" {
@@ -399,7 +415,7 @@ func autorecoverDP(image rom.Image, bank byte, functionStart, sitePC, dpAddress 
 	return bases, index
 }
 
-func autorecoverDPCount(image rom.Image, bank byte, bases []uint16, regions []DataRegion) int {
+func autorecoverDPCount(code *rom.CodeMap, image rom.Image, bank byte, bases []uint16, regions []DataRegion) int {
 	if len(bases) == 0 {
 		return 0
 	}
@@ -412,27 +428,27 @@ func autorecoverDPCount(image rom.Image, bank byte, bases []uint16, regions []Da
 			if tablePC+1 > 0xffff {
 				break
 			}
-			offset, err := image.Offset(bank, uint16(tablePC))
-			if err != nil || offset+1 >= len(image) {
+			offset, err := code.Offset(image, bank, uint16(tablePC))
+			if err != nil || !code.Contiguous(image, bank, uint16(tablePC), offset, 2) {
 				break
 			}
 			pc = uint16(image[offset]) | uint16(image[offset+1])<<8
 		} else {
-			loOff, e1 := image.Offset(bank, bases[0]+uint16(index))
-			hiOff, e2 := image.Offset(bank, bases[1]+uint16(index))
+			loOff, e1 := code.Offset(image, bank, bases[0]+uint16(index))
+			hiOff, e2 := code.Offset(image, bank, bases[1]+uint16(index))
 			if e1 != nil || e2 != nil || loOff >= len(image) || hiOff >= len(image) {
 				break
 			}
 			pc = uint16(image[loOff]) | uint16(image[hiOff])<<8
 			if len(bases) >= 3 {
-				bankOff, e := image.Offset(bank, bases[2]+uint16(index))
+				bankOff, e := code.Offset(image, bank, bases[2]+uint16(index))
 				if e != nil || bankOff >= len(image) {
 					break
 				}
 				targetBank = image[bankOff]
 			}
 		}
-		if !image.IsROM(targetBank, pc) || inDataRegion(regions, targetBank, pc) || targetIsPadding(image, targetBank, pc) {
+		if !code.Contains(image, targetBank, pc) || inDataRegion(regions, targetBank, pc) || mappedPadding(code, image, targetBank, pc) {
 			break
 		}
 		count++

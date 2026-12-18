@@ -1045,6 +1045,11 @@ typedef struct SrPpuAuthenticCameraRequest {
  * or write them during scanout. Completed pixels are identical to row clears.
  * Requires SR_RUNNER_CAP_PPU_BULK_OBJ_CLEAR; zero preserves per-line clearing. */
 #define SR_PPU_SCANOUT_BULK_OBJ_CLEAR UINT32_C(0x00000002)
+/* Also visit vertical IRQs in the blank interval. The host grants
+ * scanout ownership of these interrupts through the end of the frame.
+ * Does not add line callbacks, HDMA transfers or visible output rows.
+ * Requires SR_RUNNER_CAP_PPU_VBLANK_IRQ. */
+#define SR_PPU_SCANOUT_VBLANK_IRQ UINT32_C(0x00000004)
 #define SR_PPU_PRESENTATION_SHA256_SIZE 32u
 #define SR_PPU_PRESENTATION_SCHEMA_VERSION 1u
 

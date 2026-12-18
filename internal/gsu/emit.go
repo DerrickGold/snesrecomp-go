@@ -1,0 +1,453 @@
+package gsu
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"strconv"
+)
+
+func branchCondition(op byte) string {
+	return [...]string{"true", "!!(g->sfr & SR_GSU_S) == !!(g->sfr & SR_GSU_V)",
+		"!!(g->sfr & SR_GSU_S) != !!(g->sfr & SR_GSU_V)",
+		"!(g->sfr & SR_GSU_Z)", "g->sfr & SR_GSU_Z", "!(g->sfr & SR_GSU_S)", "g->sfr & SR_GSU_S",
+		"!fx_c(g)", "fx_c(g)", "!(g->sfr & SR_GSU_V)", "g->sfr & SR_GSU_V"}[op-5]
+}
+
+func (i instruction) operation() (string, bool) {
+	return i.operationWith(strconv.Itoa(int(i.op & 15)))
+}
+
+func (i instruction) operationWith(n string) (string, bool) {
+	op := i.op
+	call := func(f string) string { return fmt.Sprintf(f, n) }
+	switch {
+	case op == 0:
+		return "sr_gsu_stop(g);", true
+	case op == 1:
+		return "", true
+	case op == 2:
+		return "g->cbr = g->r[15] & 0xfff0;", true
+	case op == 3:
+		return "fx_shift_right(g, 0, false);", true
+	case op == 4:
+		return "fx_rol(g);", true
+	case op < 16:
+		cond := branchCondition(op)
+		return "if (" + cond + ") fx_put(g, 15, g->r[15] + fx_signed8(arg));", false
+	case op < 0x20:
+		return call("fx_to(g, %s);"), false
+	case op < 0x30:
+		return call("g->src = g->dst = %s; g->sfr |= SR_GSU_WITH;"), false
+	case op < 0x3c:
+		return call("fx_transfer(g, g->r[%s], g->src, true, fx_a(g));"), true
+	case op == 0x3c:
+		return "fx_loop(g);", true
+	case op < 0x40:
+		return fmt.Sprintf("g->sfr = (g->sfr & ~SR_GSU_WITH) | 0x%x;", int(op-0x3c)<<8), false
+	case op < 0x4c:
+		return call("fx_transfer(g, g->r[%s], g->dst, false, fx_a(g));"), true
+	case op == 0x4c:
+		return "if (fx_a(g)) fx_value(g, sr_gsu_rpix(g)); else { sr_gsu_plot(g); ++g->r[1]; }", true
+	case op == 0x4d:
+		return "fx_value(g, (fx_source(g) << 8) | (fx_source(g) >> 8));", true
+	case op == 0x4e:
+		return "if (fx_a(g)) g->por = fx_source(g) & 31; else sr_gsu_color(g, fx_source(g));", true
+	case op == 0x4f:
+		return "fx_value(g, ~fx_source(g));", true
+	case op < 0x60:
+		return call("fx_arithmetic(g, %s, false);"), true
+	case op < 0x70:
+		return call("fx_arithmetic(g, %s, true);"), true
+	case op == 0x70:
+		return "fx_merge(g);", true
+	case op < 0x80:
+		return call("uint16_t v = fx_operand(g, %s); fx_value(g, fx_source(g) & (fx_a(g) ? ~v : v));"), true
+	case op < 0x90:
+		return call("fx_mult(g, %s);"), true
+	case op == 0x90:
+		return "fx_transfer(g, g->ramaddr, g->src, true, false);", true
+	case op <= 0x94:
+		return call("g->r[11] = g->r[15] + %s;"), true
+	case op == 0x95:
+		return "fx_value(g, fx_signed8(fx_source(g)));", true
+	case op == 0x96:
+		return "fx_shift_right(g, fx_source(g) & 0x8000, fx_a(g));", true
+	case op == 0x97:
+		return "fx_shift_right(g, fx_c(g) << 15, false);", true
+	case op <= 0x9d:
+		return call("fx_jmp(g, %s);"), true
+	case op == 0x9e:
+		return "fx_byte(g, fx_source(g));", true
+	case op == 0x9f:
+		return "fx_fmult(g);", true
+	case op < 0xb0:
+		return call("fx_immediate(g, %s, arg, true);"), true
+	case op < 0xc0:
+		return call("fx_from(g, %s);"), false
+	case op == 0xc0:
+		return "fx_byte(g, fx_source(g) >> 8);", true
+	case op < 0xd0:
+		return call("uint16_t v = fx_operand(g, %s); fx_value(g, fx_a(g) ? fx_source(g) ^ v : fx_source(g) | v);"), true
+	case op < 0xdf:
+		return call("fx_inc(g, %s, 1);"), true
+	case op == 0xdf:
+		return "fx_getc(g);", true
+	case op < 0xef:
+		return call("fx_inc(g, %s, -1);"), true
+	case op == 0xef:
+		return "fx_getb(g);", true
+	default:
+		return call("fx_immediate(g, %s, arg, false);"), true
+	}
+}
+
+// Scalar operations in a register family differ only in the selected
+// register or short immediate. Keep the operation fixed at translation
+// time and pass that index as an ordinary constant argument. In particular
+// merge/hib, pixel operations, getc/getb and control transfers stand alone.
+func scalarFamily(op byte) (byte, bool) {
+	switch {
+	case op >= 0x10 && op <= 0x3b, op >= 0x40 && op <= 0x4b,
+		op >= 0x50 && op <= 0x6f, op >= 0x80 && op <= 0x8f, op >= 0xa0 && op <= 0xbf,
+		op >= 0xd0 && op <= 0xde, op >= 0xe0 && op <= 0xee, op >= 0xf0:
+		return op & 0xf0, true
+	case op >= 0x71 && op <= 0x7f, op >= 0xc1 && op <= 0xcf:
+		return op&0xf0 | 1, true
+	}
+	return op, false
+}
+
+func emitScalarCall(w io.Writer, op byte, arg string) {
+	family, indexed := scalarFamily(op)
+	fmt.Fprintf(w, "        left = fx_op_%02x(g, left", family)
+	if length(op) > 1 {
+		fmt.Fprintf(w, ", %s", arg)
+	}
+	if indexed {
+		fmt.Fprintf(w, ", %d", op&15)
+	}
+	fmt.Fprintln(w, ");")
+}
+
+// Keep direct edges local to one generated C function. Group four guest
+// pages so a short loop crossing a page need not return to the dispatcher.
+const dispatchShift = 10
+const dispatchMask = (1 << dispatchShift) - 1
+
+// Emit one function per dispatch group. Each label calls only the selected
+// operation. Regions retire sequential edges together. The stored PC and fetch
+// address diverge for exactly the instruction in a taken branch's slot.
+func (p *Program) Emit(output io.Writer) error {
+	w := bufio.NewWriter(output)
+	fmt.Fprint(w, `/* Generated by v2regen gsu. Immutable ROM, no runtime opcode fetch. */
+#include "snesrecomp/gsu_ops.h"
+
+static void missing(SrGsu *g) {
+    g->fault_pc = g->pc;
+    g->fault = SR_GSU_MISSING_CODE;
+}
+`)
+	if len(p.Report.DivisionLoops) != 0 {
+		fmt.Fprint(w, divisionHelper)
+	}
+	p.emitJumpTables(w)
+	// Factor operand setup and retirement out of the per-PC sites. Only
+	// emit bodies used in this graph. There is no opcode table or indirect
+	// call: each site calls its own statically selected operation.
+	var emitted [256]bool
+	for _, i := range p.code {
+		family, indexed := scalarFamily(i.op)
+		if emitted[family] {
+			continue
+		}
+		emitted[family] = true
+		fmt.Fprintf(w, "\nstatic unsigned fx_op_%02x(SrGsu *g, unsigned left", family)
+		if i.size > 1 {
+			fmt.Fprint(w, ", uint16_t arg")
+		}
+		if indexed {
+			fmt.Fprint(w, ", unsigned n")
+		}
+		fmt.Fprintln(w, ") {")
+		switch op := i.op; {
+		case op >= 0x30 && op <= 0x3b || op >= 0x40 && op <= 0x4c || op == 0x90:
+			fmt.Fprintln(w, "    if (!(g->scmr & SR_GSU_RAN)) return left;")
+		case op>>4 == 0xa || op>>4 == 0xf:
+			fmt.Fprintln(w, "    if (!(g->scmr & SR_GSU_RAN) && (fx_a(g) || fx_b(g))) return left;")
+		}
+
+		if i.size > 1 {
+			fmt.Fprintf(w, "    if (g->r[15] != (uint16_t)(g->pc + 1) || g->pbr != g->pc >> 16)\n        arg = fx_literal(g, %d);\n    g->r[15] += %d;\n", i.size-1, i.size-1)
+		}
+		fmt.Fprintln(w, "    SR_GSU_ACCOUNT(g, g->pc, SR_GSU_WORK_SCALAR, 1);")
+		fmt.Fprintln(w, "    uint32_t next = ((uint32_t)g->pbr << 16) | g->r[15];")
+		fmt.Fprintln(w, "    g->jump = false;")
+		op, reset := i.operation()
+		if indexed {
+			op, reset = i.operationWith("n")
+		}
+		if op != "" {
+			fmt.Fprintln(w, "    "+op)
+		}
+		if reset {
+			fmt.Fprintln(w, "    fx_clear(g);")
+		}
+		fmt.Fprintln(w, "    if (!g->jump) ++g->r[15];")
+		fmt.Fprintln(w, "    g->pc = next;\n    return left - 1;\n}")
+	}
+	// Resume at any remaining instruction of a proved fill. Carry the
+	// store register explicitly since the LOOP opcode has no register.
+	// Resolve by PC even across dispatch pages and bank wrap.
+	type fillEntry struct{ reg, offset int }
+	restarts := make(map[uint32]fillEntry)
+	for _, i := range p.code {
+		if i.fillLoop {
+			for offset := 1; offset < 4; offset++ {
+				restarts[advance(i.pc, offset)] = fillEntry{int(i.op & 15), offset}
+			}
+		}
+	}
+	fmt.Fprintf(w, "#define SR_GSU_DISPATCH_BIAS %du\n", p.bias)
+	const key = "(g->pc + SR_GSU_DISPATCH_BIAS)"
+	// Keep the physical slot catalogue separate from the generated
+	// functions. Each instruction belongs to exactly one switch. Gather
+	// labels in guest order, independent of the map's iteration order.
+	var pages []uint32
+	groups := make(map[uint32][]instruction)
+	partnership := make(map[uint32]uint32)
+	chunks := make(map[uint32][]uint32)
+	for _, op := range p.code {
+		page := p.dispatch(op.pc)
+		if len(pages) == 0 || pages[len(pages)-1] != page {
+			pages = append(pages, page)
+			if p.fine {
+				chunks[p.owner(page)] = append(chunks[p.owner(page)], page)
+			}
+		}
+		group := p.owner(page)
+		if group != page {
+			partnership[group] = page
+		}
+		groups[group] = append(groups[group], op)
+	}
+	for _, page := range pages {
+		code := groups[page]
+		if len(code) == 0 {
+			continue
+		}
+		components := p.emitComponents(w, code)
+		peer, paired := partnership[page]
+		paired = paired || p.fine
+		// Multiple scalar sites can share the same static call. Pass
+		// immediates as constants on each incoming edge. Keep JMP sites
+		// distinct because the prefetched slot is specific to the site.
+		var uses [256]int
+		needArg, window := false, false
+		for _, i := range code {
+			window = window || p.regions[i.pc].usesRAMWindow() || p.slices[i.pc].usesRAMWindow()
+			if i.op < 0x98 || i.op > 0x9d {
+				uses[i.op]++
+				needArg = needArg || (i.size > 1 && uses[i.op] > 1)
+			}
+		}
+		fmt.Fprintf(w, "static unsigned page_%04x(SrGsu *g, unsigned left) {\n", page)
+		if len(components) != 0 {
+			fmt.Fprintln(w, "    unsigned entry;")
+		}
+		var inputRegs uint16
+		for _, i := range code {
+			if _, ok := p.cycleEntries[i.pc]; ok {
+				continue
+			}
+			if r := p.regions[i.pc]; r != nil {
+				inputRegs |= r.inRegs
+			}
+		}
+		emitRegs(w, inputRegs, "    uint16_t edge_r%d;\n")
+		if needArg {
+			fmt.Fprintln(w, "    uint16_t arg;")
+		}
+		// Only cache the address calculation. No RAM byte is touched before
+		// the grant checks. The board allocation is immutable during a call.
+		// RAMB (native or scalar) and accepted hooks can change the bank.
+		if window {
+			emitWindow(w)
+		}
+		scalar := func(op byte, arg string) {
+			emitScalarCall(w, op, arg)
+			if window && op == 0xdf {
+				fmt.Fprintln(w, "        ram_bank = fx_ram_bank(g);")
+			}
+		}
+		fmt.Fprint(w, "    unsigned prior;\nrestart:\n    prior = left;\n")
+		if paired {
+			fmt.Fprintln(w, "    switch (g->pc) {")
+		} else {
+			fmt.Fprintf(w, "    switch (%s & %d) {\n", key, dispatchMask)
+		}
+		for j, i := range code {
+			seq := j+1 < len(code) && advance(i.pc, i.size) == code[j+1].pc
+			if paired {
+				fmt.Fprintf(w, "    case 0x%06x: { /* guest PC */\n", i.pc)
+			} else {
+				fmt.Fprintf(w, "    case 0x%02x: {\n", (i.pc+p.bias)&dispatchMask)
+			}
+			if i.hook {
+				fmt.Fprintln(w, "        unsigned used = sr_gsu_offer_region(g, left);")
+				if window {
+					fmt.Fprintln(w, "        if (used) ram_bank = fx_ram_bank(g);")
+				}
+				fmt.Fprintf(w, "        if (used) SR_GSU_ACCOUNT(g, 0x%06xu, SR_GSU_WORK_HOOK, used);\n", i.pc)
+				fmt.Fprintln(w, "        if (used || g->fault) { left -= used; break; }")
+			}
+			if i.fillLoop {
+				fmt.Fprintf(w, "        unsigned count = fx_fill_loop(g, left, %d);\n", i.op&15)
+				fmt.Fprintf(w, "        if (count) { SR_GSU_ACCOUNT(g, 0x%06xu, SR_GSU_WORK_FILL, count); left -= count; break; }\n", i.pc)
+			}
+			if entry, ok := restarts[i.pc]; ok {
+				fmt.Fprintf(w, "        unsigned count = fx_continue_fill(g, left, %d, %d);\n", entry.reg, entry.offset)
+				fmt.Fprintf(w, "        if (count) { SR_GSU_ACCOUNT(g, 0x%06xu, SR_GSU_WORK_FILL, count); left -= count; break; }\n", i.pc)
+			}
+			if i.plotLoop {
+				r := p.regions[i.pc]
+				bridge := r != nil && r.plotResumeCount != 0
+				if bridge {
+					fmt.Fprintf(w, "        span_%02x: ;\n", i.pc)
+				}
+				fmt.Fprintln(w, "        unsigned count = fx_plot_loop(g, left);")
+				fmt.Fprintf(w, "        if (count) {\n            SR_GSU_ACCOUNT(g, 0x%06xu, SR_GSU_WORK_PLOT, count); left -= count;\n", i.pc)
+				if bridge {
+					// A successful span checks grant, jump and prefetch, clears
+					// selectors and advances PC/R15 on completion. The only
+					// remaining linear-entry check is ROMBR. A partial span
+					// can have one instruction left, which must enter at LOOP.
+					fmt.Fprintf(w, "            if (!g->r[12] && left >= %d && g->rombr < 0x60) goto block_%02x;\n", r.plotResumeCount, r.end)
+				}
+				fmt.Fprintln(w, "            break;\n        }")
+			}
+			if r := p.regions[i.pc]; r != nil {
+				if e, ok := p.cycleEntries[i.pc]; ok {
+					fmt.Fprintf(w, "        if (left >= %d && fx_linear(g)) { entry = %d; goto invoke_%06x; }\n", r.count, e.index, e.owner)
+				} else {
+					r.emit(w)
+				}
+			}
+			if r := p.slices[i.pc]; r != nil {
+				r.emit(w)
+			}
+			if i.fused != 0 {
+				fmt.Fprintf(w, "        if (left >= %d && !g->dst && !fx_a(g) && g->r[15] == 0x%04x && g->pbr == %d) {\n            SR_GSU_ACCOUNT(g, g->pc, SR_GSU_WORK_Q15, %d);\n            fx_q15(g, %d, %d); left -= %d; break;\n        }\n", i.fused, uint16(i.pc+1), i.pc>>16, i.fused, i.dest, i.fused, i.fused)
+			}
+			if uses[i.op] > 1 {
+				if i.size > 1 {
+					fmt.Fprintf(w, "        arg = 0x%04x;\n", i.literal)
+				}
+				fmt.Fprintf(w, "        goto scalar_%02x;\n    }\n", i.op)
+				continue
+			}
+			// An invalid long jump still executes its already-prefetched
+			// same-page slot before the outer dispatch rejects its bank.
+			slot := seq && i.pc>>8 == code[j+1].pc>>8 && i.op >= 0x98 && i.op <= 0x9d
+			scalar(i.op, fmt.Sprintf("0x%04x", i.literal))
+			if slot {
+				fmt.Fprintf(w, "        if (!left || g->pc != 0x%06x || g->fault) break;\n    } /* fall through */\n", advance(i.pc, i.size))
+			} else {
+				fmt.Fprintln(w, "        break;\n    }")
+			}
+		}
+		for op, n := range uses {
+			if n < 2 {
+				continue
+			}
+			fmt.Fprintf(w, "    scalar_%02x:\n", op)
+			scalar(byte(op), "arg")
+			fmt.Fprintln(w, "        break;")
+		}
+		for _, c := range components {
+			fmt.Fprintf(w, "    invoke_%06x:\n        left = page_cycle_%06x(g, left, entry);\n", c.heads[0], c.heads[0])
+			// RAMB can also occur in the selected prefix of a joined path.
+			if c.window {
+				fmt.Fprintln(w, "        ram_bank = fx_ram_bank(g);")
+			}
+			fmt.Fprintln(w, "        break;")
+		}
+		// Stay in the same native function until credit expires, the
+		// board stops, a grant stalls or the PC leaves this page.
+		outside := fmt.Sprintf("(%s >> %d) != %du", key, dispatchShift, page)
+		if p.fine {
+			outside = outsideRegions(chunks[page])
+		} else if paired {
+			outside = fmt.Sprintf("(%s && (%s >> %d) != %du)", outside, key, dispatchShift, peer)
+		}
+		fmt.Fprintf(w, "    default: missing(g); return left;\n    }\n"+
+			"    if (!left || left == prior || !(g->sfr & SR_GSU_GO) || g->fault ||\n"+
+			"        g->pbr >= 0x60 || %s) return left;\n"+
+			"    SR_GSU_ACCOUNT(g, g->pc, SR_GSU_WORK_DISPATCH, 0);\n    goto restart;\n}\n",
+			outside)
+	}
+	// Referencing each translated C page as a function keeps cold cases out
+	// of the shared dispatch loop even with compilers that inline a single
+	// use. Bound empty slots for sparse ROMs and keep tiny switches direct.
+	name := "run"
+	index := false
+	var base, span uint32
+	if len(pages) >= 4 {
+		base = pages[0]
+		span = pages[len(pages)-1] - base + 1
+		index = p.fine || indexedDispatch(len(pages), span)
+	}
+	if index {
+		name = "sr_gsu_run_indexed"
+		fmt.Fprintln(w, "typedef unsigned (*SrGsuPageFn)(SrGsu *, unsigned);")
+		fmt.Fprintf(w, "static const SrGsuPageFn pages[%d] = {\n", span)
+		for _, page := range pages {
+			fmt.Fprintf(w, "    [%d] = page_%04x,\n", page-base, p.owner(page))
+		}
+		fmt.Fprintln(w, "};")
+	}
+	fmt.Fprintln(w, `
+static unsigned `+name+`(SrGsu *g, unsigned budget) {
+    unsigned left = budget;
+    while (left && (g->sfr & SR_GSU_GO) && !g->fault) {
+        unsigned prior = left;
+        if (g->pbr >= 0x60) {
+            g->fault_pc = g->pc;
+            g->fault = SR_GSU_BAD_BANK;
+            break;
+        }
+        SR_GSU_ACCOUNT(g, g->pc, SR_GSU_WORK_PAGE, 0);
+        SR_GSU_ACCOUNT(g, g->pc, SR_GSU_WORK_DISPATCH, 0);`)
+	fmt.Fprintf(w, "        uint32_t page = %s >> %d;\n", key, p.shift())
+	if index {
+		fmt.Fprintf(w, `        uint32_t slot = page - %du;
+        if (slot >= %du || !pages[slot]) { missing(g); break; }
+        left = pages[slot](g, left);
+`, base, span)
+	} else {
+		fmt.Fprintln(w, "        switch (page) {")
+		for _, page := range pages {
+			fmt.Fprintf(w, "        case 0x%04x: left = page_%04x(g, left); break;\n", page, page)
+		}
+		fmt.Fprintln(w, "        default: missing(g); break;\n        }")
+	}
+	if len(p.owners) > 0 {
+		// A stalled or declined operation may be in the other member.
+		// Re-entering its function here could offer the same hook twice.
+		fmt.Fprintf(w, `        if (left == prior) break;
+        uint32_t resume = (%s >> %d) - %du;
+        if (g->pbr < 0x60 && resume < %du && pages[resume] == pages[slot]) break;
+`, key, p.shift(), base, span)
+	} else {
+		fmt.Fprint(w, `        /* A same-page return with time to spare has already encountered
+         * a stall. Do not offer a declined hook twice. Let the bank guard
+         * above handle invalid long jumps after their prefetch slot. */
+        if (left == prior || (g->pbr < 0x60 && `+key+` >> `+fmt.Sprint(dispatchShift)+` == page)) break;
+`)
+	}
+	fmt.Fprintln(w, `    }
+    return budget - left;
+}`)
+	fmt.Fprintf(w, "\nconst SrGsuProgram g_sr_gsu_program = {1u | (SNESRECOMP_GSU_ALIGNED_RAM ? SR_GSU_REQ_ALIGNED_RAM : 0), %d, \"%s\", %s};\n", p.size, p.Report.SHA256, name)
+	return w.Flush()
+}

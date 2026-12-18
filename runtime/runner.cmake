@@ -19,6 +19,12 @@ set(SNESRECOMP_RUNNER_SAVELOAD_SOURCE ${SNESRECOMP_RUNNER_ROOT}/src/snes/saveloa
 
 include(${SNESRECOMP_RUNNER_ROOT}/sources.cmake)
 
+option(SNESRECOMP_SUPERFX "Include the Super FX cartridge and static GSU runtime" OFF)
+if(SNESRECOMP_SUPERFX)
+    list(APPEND SNESRECOMP_RUNNER_SOURCES
+        ${SNESRECOMP_RUNNER_ROOT}/src/snes/gsu.c)
+endif()
+
 option(SNESRECOMP_ENABLE_TRACE "Build local observability rings and tripwires" OFF)
 if(SNESRECOMP_ENABLE_TRACE)
     list(APPEND SNESRECOMP_RUNNER_SOURCES
@@ -73,6 +79,9 @@ function(snesrecomp_configure_runtime_target target)
         set(_snesrecomp_install_include include)
     endif()
     target_compile_features(${target} PUBLIC c_std_11)
+    if(SNESRECOMP_SUPERFX)
+        target_compile_definitions(${target} PUBLIC SNESRECOMP_SUPERFX=1)
+    endif()
     target_compile_features(${target} PRIVATE cxx_std_20)
     if(WIN32)
         # The public ROM picker uses the wide-character common dialog API.

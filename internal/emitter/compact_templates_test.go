@@ -107,3 +107,33 @@ func TestCompactFunctionsSelectDifferentWidthOperations(t *testing.T) {
 		t.Fatal("merged functions with different traced instruction addresses")
 	}
 }
+
+func TestShareCompactBlocksCarriesEnclosingMode(t *testing.T) {
+	// A later sharing pass can extract the first block of a previously
+	// combined M/X routine. A mode is dynamic and cannot live in _args.
+	for _, isReturn := range []bool{false, true} {
+		for _, strip := range []bool{false, true} {
+			site := func(pc int) string {
+				start := fmt.Sprintf("  unsigned _compact_mode = (owner_entry >> 24) & 3u;\n  L_shared_0:\n    cpu_trace_block(cpu, 0x%06X);\n    WatchdogCheck();\n", pc)
+				start += "    switch (_compact_mode) {\n    case 1: cpu_write8(cpu, 0x00, 0x2100, 0); break;\n    default: cpu_write8(cpu, 0x00, 0x2100, 1); break;\n    }\n"
+				start += strings.Repeat("    cpu_write8(cpu, 0x00, (uint16)(0x2101), cpu->A);\n", 12)
+				if isReturn {
+					return start + "    { return sr_return_native(cpu, _entry_s, _hrv, 0x8070u, \"R_M1X1\", 0, NULL, 0); } /* helper owns activation pop */\n}\n"
+				}
+				return start + "    goto L_shared_1;\n}\n"
+			}
+			units := map[string]string{"a.c": site(0x8010), "b.c": site(0x8100)}
+			header, body := make(CompactDefinitions).ShareBlocks(units, strip)
+			if !strings.Contains(header, "*args, unsigned _compact_mode)") ||
+				!strings.Contains(body, "*args, unsigned _compact_mode)") ||
+				!strings.Contains(body, "switch (_compact_mode)") {
+				t.Fatalf("return=%t strip=%t: lost mode parameter:\n%s\n%s", isReturn, strip, header, body)
+			}
+			for file, s := range units {
+				if !strings.Contains(s, ", &_args, _compact_mode);") || strings.Contains(s, "switch (_compact_mode)") {
+					t.Fatalf("%s did not pass the original entry mode:\n%s", file, s)
+				}
+			}
+		}
+	}
+}

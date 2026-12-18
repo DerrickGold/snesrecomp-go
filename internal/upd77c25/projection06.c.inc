@@ -20,7 +20,7 @@ typedef struct { uint16_t m, e; } SrDsp1Float;
 static inline uint16_t sr_dsp1_mul(uint16_t x, uint16_t y) {
     /* Only bits 15..30 survive the doubled product's high-word read.
      * Shift once, keeping the unsigned wrap at -32768 times -32768. */
-    return (uint16_t)((uint32_t)((int32_t)(int16_t)x * (int32_t)(int16_t)y) >> 15);
+    return sr_product_q15(sr_product16(x, y));
 }
 
 static inline unsigned sr_dsp1_shift(uint16_t v) {
@@ -199,9 +199,7 @@ static inline uint16_t sr_dsp1_align(SrDsp1Float f, unsigned common) {
 }
 
 static inline uint16_t sr_dsp1_dot(const uint16_t *p, int16_t x, int16_t y, int16_t z) {
-    return (uint16_t)(((uint32_t)(x * (int16_t)p[32]) >> 15) +
-                      ((uint32_t)(y * (int16_t)p[16]) >> 15) +
-                      ((uint32_t)(z * (int16_t)p[0]) >> 15));
+    return sr_dot3_q15((uint16_t)x, p[32], (uint16_t)y, p[16], (uint16_t)z, p[0]);
 }
 
 static inline uint32_t sr_dsp1_coord(const uint16_t *ram, unsigned at) {

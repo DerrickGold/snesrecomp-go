@@ -2,6 +2,7 @@
 #include "snesrecomp/game/apu_sync.h"
 #include "snesrecomp/game/cpu.h"
 #include "snesrecomp/game/runtime.h"
+#include "snesrecomp/game/generated_support.h"
 #include "snesrecomp/game/trace.h"
 #include "snesrecomp/platform_hooks.h"
 #include "runner_internal.h"
@@ -29,9 +30,12 @@ static Dsp dsp;
 static Cart cart;
 static Snes machine;
 static uint8 rom[0x40000], expected_ram[kSnesWramSize];
-static SrApuPacketReply reply;
+static SrApuPacketReply reply, prefix;
 static unsigned offers, callbacks, deliveries, expected_count;
 static bool accept;
+static const uint32 byte_trace[] = { PollPC + 5, PollPC + 6, PollPC - 16, PollPC - 1 };
+static unsigned checkpoint_blocks;
+static bool batch;
 
 #define CHECK(condition) do { if (!(condition)) { \
     fprintf(stderr, "IPL stream, line %d: %s\n", __LINE__, #condition); exit(1); \
@@ -76,14 +80,22 @@ static void deliver(uint8_t port, uint8_t value, uint64_t target) {
 
 static void transfer(const SrApuPacketRequest *request, SrApuPacketReply *out) {
     ++offers;
-    CHECK(request->format == SR_APU_PACKET_IPL_BYTE && request->count == expected_count);
+#if SNESRECOMP_ROM_PAGING
+    if (checkpoint_blocks) CHECK(peeks && !reads);
+#endif
+    const bool first = prefix.count && offers == 1;
+    CHECK(request->format == SR_APU_PACKET_IPL_BYTE);
+    CHECK(request->count == (first ? SR_APU_PACKET_WORDS : expected_count));
     CHECK(request->token == cpu_read_a8(&g_cpu) && request->words[0] == cpu_read_b(&g_cpu));
     for (unsigned i = 1; i < request->count; ++i) {
         unsigned dp = g_cpu.D + Ptr;
         unsigned addr = cpu_read16_dp(&g_cpu, dp) + g_cpu.Y + i - 1u;
         CHECK(request->words[i] == cpu_read8(&g_cpu, g_ram[dp + 2], (uint16)addr));
     }
-    *out = reply;
+#if SNESRECOMP_ROM_PAGING
+    reads = 0; /* Exclude this mock's payload validation from the next offer. */
+#endif
+    *out = first ? prefix : reply;
 }
 
 /* poll() preloads the remote reply at the scalar read boundary. */
@@ -160,18 +172,23 @@ static void step(uint16 limit) {
     uint8 token = cpu_read_a8(&g_cpu);
     poll((uint8)(token - 1u));
     poll(token);
+    if (checkpoint_blocks) cpu_trace_block(&g_cpu, byte_trace[0]);
     cpu_write_a8(&g_cpu, (uint8)(token + 1u));
     g_cpu._flag_N = cpu_read_a8(&g_cpu) >> 7;
     g_cpu._flag_Z = !cpu_read_a8(&g_cpu);
+    if (checkpoint_blocks) cpu_trace_block(&g_cpu, byte_trace[1]);
     g_cpu.m_flag = 0;
     cpu_mirrors_to_p(&g_cpu);
     cpu_write16(&g_cpu, g_cpu.DB, Port, g_cpu.A);
     g_cpu.m_flag = 1;
     cpu_mirrors_to_p(&g_cpu);
     --g_cpu.X;
+    if (checkpoint_blocks) cpu_trace_block(&g_cpu, byte_trace[2]);
     xba();
-    cpu_write8(&g_cpu, 0, g_cpu.S--, Ret >> 8);
-    cpu_write8(&g_cpu, 0, g_cpu.S--, Ret & 255u);
+    if (!checkpoint_blocks) {
+        cpu_write8(&g_cpu, 0, g_cpu.S--, Ret >> 8);
+        cpu_write8(&g_cpu, 0, g_cpu.S--, Ret & 255u);
+    }
     unsigned dp = g_cpu.D + Ptr;
     uint16 addr = cpu_read16_dp(&g_cpu, dp) + g_cpu.Y;
     uint8 payload = cpu_read8(&g_cpu, g_ram[dp + 2], addr);
@@ -185,32 +202,70 @@ static void step(uint16 limit) {
         g_cpu._flag_Z = g_cpu.Y == limit;
         g_cpu._flag_N = (uint16)(g_cpu.Y - limit) >> 15;
     }
-    CHECK(g_cpu.X && g_cpu.Y && cpu_read16_dp(&g_cpu, g_cpu.S + 1u) == Ret);
-    g_cpu.S += 2;
+    CHECK(g_cpu.X && g_cpu.Y);
+    if (!checkpoint_blocks) {
+        CHECK(cpu_read16_dp(&g_cpu, g_cpu.S + 1u) == Ret);
+        g_cpu.S += 2;
+    } else if (checkpoint_blocks == 4) {
+        cpu_trace_block(&g_cpu, byte_trace[3]);
+    }
     xba();
-    cpu_trace_block(&g_cpu, PollPC);
+    if (!checkpoint_blocks) cpu_trace_block(&g_cpu, PollPC);
+}
+
+static void setup_compare(uint8 token, uint16 base, uint16 index, uint16 remaining, uint8 mapper) {
+    if (!checkpoint_blocks) {
+        setup(token, base, index, remaining, mapper);
+        return;
+    }
+    setup_unpolled(token, base, index, remaining, mapper);
+    /* In-game transfer. IRQ is armed but masked and no reader JSR is needed. */
+    snes_frame_counter = 1400;
+    machine.hIrqEnabled = machine.vIrqEnabled = true;
+    g_cpu.host_return_valid = 0;
+    memset(g_sr_block_ring, 0, sizeof g_sr_block_ring);
+    memset(g_sr_block_aux, 0, sizeof g_sr_block_aux);
+    memset(g_sr_block_stack, 0, sizeof g_sr_block_stack);
+    g_sr_block_index = 0;
+#if SNESRECOMP_ROM_PAGING
+    g_rom = NULL;
+    cache_hit = true;
+    peeks = reads = 0;
+#endif
 }
 
 static void compare_stream(uint8 token, uint16 base, uint16 index, uint16 remaining,
                            unsigned offered, unsigned done, unsigned tail, uint8 mapper,
                            uint16 limit) {
     CHECK(done <= offered && (!limit || index + offered < limit));
-    setup(token, base, index, remaining, mapper);
+    setup_compare(token, base, index, remaining, mapper);
     memset(&reply, 0, sizeof reply);
-    const uint64_t start = apu.cycleClock;
+    memset(&prefix, 0, sizeof prefix);
+    uint64_t start = apu.cycleClock;
     for (unsigned i = 0; i < done; ++i) {
+        if (i == SR_APU_PACKET_WORDS) {
+            CHECK(checkpoint_blocks && deliveries == 2u * i);
+            prefix = reply;
+            prefix.count = i;
+            prefix.last_reply = apu.outPorts[0];
+            prefix.phase = (uint64_t)(machine.apuCatchupCycles * SR_APU_PACKET_PHASE_UNIT);
+            prefix.elapsed_cycles = (uint32)(apu.cycleClock - start);
+            start = apu.cycleClock;
+            deliveries = 0;
+            memset(&reply, 0, sizeof reply);
+        }
         step(limit);
-        SrApuPacketTiming *t = &reply.packets[i];
+        SrApuPacketTiming *t = &reply.packets[i - prefix.count];
         t->polls = 2;
         t->data_cycle = t->token_cycle = (uint32)(apu.cycleClock - start);
     }
     for (unsigned i = 0; i < tail; ++i) poll((uint8)(token + done + 1u + i));
     reply.tail_polls = tail;
-    reply.count = done;
+    reply.count = done - prefix.count;
     reply.last_reply = apu.outPorts[0];
     reply.phase = (uint64_t)(machine.apuCatchupCycles * SR_APU_PACKET_PHASE_UNIT);
     reply.elapsed_cycles = (uint32)(apu.cycleClock - start);
-    CHECK(deliveries == 2u * done);
+    CHECK(deliveries == 2u * reply.count);
     const uint64_t cycles = g_main_cpu_cycles_estimate, pace = g_apu_pace_cycles_estimate;
     const double fraction = machine.apuCatchupCycles;
     CpuState scalar;
@@ -218,13 +273,34 @@ static void compare_stream(uint8 token, uint16 base, uint16 index, uint16 remain
     memcpy(&expected_apu, &apu, sizeof apu);
     memcpy(expected_ram, g_ram, sizeof g_ram);
 
-    setup(token, base, index, remaining, mapper);
-    expected_count = offered;
-    if (limit)
+    /* The scalar checkpoint records the next CMP on return. Check the
+     * entire ring including index, M/X flags, X and stack for each block. */
+#if SNESRECOMP_BLOCK_TRACE_MODE == SNESRECOMP_BLOCK_TRACE_FULL
+    cpu_trace_block(&g_cpu, PollPC);
+    const unsigned trace_size = g_sr_block_index;
+    uint32 pcs[kRuntimeBlockTraceRingCapacity], aux[kRuntimeBlockTraceRingCapacity];
+    uint16 stacks[kRuntimeBlockTraceRingCapacity];
+    memcpy(pcs, g_sr_block_ring, sizeof pcs);
+    memcpy(aux, g_sr_block_aux, sizeof aux);
+    memcpy(stacks, g_sr_block_stack, sizeof stacks);
+#endif
+    setup_compare(token, base, index, remaining, mapper);
+    expected_count = offered - prefix.count;
+    if (checkpoint_blocks) {
+        batch = true;
+        cpu_trace_block(&g_cpu, PollPC);
+        batch = false;
+#if SNESRECOMP_BLOCK_TRACE_MODE == SNESRECOMP_BLOCK_TRACE_FULL
+        CHECK(callbacks == 1 && g_sr_block_index == trace_size);
+        CHECK(!memcmp(pcs, g_sr_block_ring, sizeof pcs));
+        CHECK(!memcmp(aux, g_sr_block_aux, sizeof aux));
+        CHECK(!memcmp(stacks, g_sr_block_stack, sizeof stacks));
+#endif
+    } else if (limit)
         cpu_offer_ipl_stream_limit(&g_cpu, PollPC, Port, Ptr, Ret, limit);
     else
         cpu_offer_ipl_stream(&g_cpu, PollPC, Port, Ptr, Ret);
-    CHECK(offers == 1 && !deliveries);
+    CHECK(offers == 1u + (prefix.count != 0) && !deliveries);
     if (limit && done && !tail)
         CHECK(!g_cpu._flag_C && (g_cpu.P & CPU_P_C)); /* CPY vs earlier CMP */
     CHECK(!memcmp(&scalar, &g_cpu, sizeof scalar));
@@ -679,10 +755,13 @@ static void guards(void) {
 }
 
 static void run_frame(void) {}
-static void unexpected_checkpoint(CpuState *cpu, uint32 pc) {
-    (void)cpu;
-    (void)pc;
-    CHECK(0); /* LATEST with tracing disabled only publishes the PC. */
+static void test_checkpoint(CpuState *cpu, uint32 pc) {
+    CHECK(checkpoint_blocks != 0); /* LATEST must never enter the checkpoint. */
+    if (batch) {
+        CHECK(pc == PollPC);
+        ++callbacks;
+        cpu_checkpoint_ipl_stream(cpu, pc, Ptr, checkpoint_blocks, byte_trace);
+    }
 }
 
 static void offer_while_yielded(void *context) {
@@ -696,6 +775,63 @@ static void offer_while_yielded(void *context) {
     *(bool *)context = true;
 }
 
+#if SNESRECOMP_BLOCK_TRACE_MODE == SNESRECOMP_BLOCK_TRACE_FULL
+static void offer_from_host(void *context) {
+    (void)context;
+    cpu_checkpoint_ipl_stream(&g_cpu, PollPC, Ptr, checkpoint_blocks, byte_trace);
+}
+
+static void compare_checkpoints(void) {
+    for (checkpoint_blocks = 3; checkpoint_blocks <= 4; ++checkpoint_blocks) {
+        compare(0xfe, 0, 0x8000, 33, 32, 32, 0, SR_CART_MAPPING_LOROM);
+        compare(0xf3, 0, 0x8000, 43, 42, 42, 0, SR_CART_MAPPING_LOROM);
+        compare(0xe0, 0x8000, 4, 43, 42, 36, 2, SR_CART_MAPPING_HIROM);
+        compare(0x7f, 0, 0xfffd, 10, 2, 2, 0, SR_CART_MAPPING_LOROM);
+        compare(0x41, 0x8000, 0x7ffe, 10, 2, 2, 0, SR_CART_MAPPING_HIROM);
+        for (unsigned n = 0; n < 7; ++n) {
+            compare(0xff, 0x8000, 1, 8, 7, n, 0, SR_CART_MAPPING_LOROM);
+            compare(0x7f, 0x8000, 1, 8, 7, n, 3, SR_CART_MAPPING_HIROM);
+        }
+    }
+    checkpoint_blocks = 3;
+    setup_compare(0x7f, 0x8000, 1, 4, SR_CART_MAPPING_LOROM);
+    offer_from_host(NULL);
+    cpu_yield_execution(offer_from_host, NULL);
+    CHECK(!offers && !peeks && !reads);
+    batch = true;
+#define REFUSE(field, value) do { \
+        setup_compare(0x7f, 0x8000, 1, 4, SR_CART_MAPPING_LOROM); \
+        field = (value); \
+        CpuState initial = g_cpu; \
+        memcpy(&expected_apu, &apu, sizeof apu); \
+        cpu_trace_block(&g_cpu, PollPC); \
+        CHECK(callbacks == 1 && !offers && !deliveries && !reads); \
+        CHECK(!memcmp(&initial, &g_cpu, sizeof initial) && g_sr_block_index == 1); \
+        CHECK(!memcmp(&expected_apu, &apu, sizeof apu)); \
+        CHECK(!g_main_cpu_cycles_estimate); \
+    } while (0)
+    REFUSE(g_cpu._flag_I, 0);
+    REFUSE(machine.nmiEnabled, true);
+    REFUSE(machine.forceNmi, true);
+    REFUSE(g_cpu.x_flag, 1);
+    REFUSE(g_cpu.m_flag, 0);
+    REFUSE(g_cpu.X, 2);
+    REFUSE(g_cpu.DB, 0x7e);
+    REFUSE(g_cpu.Y, 0x7fff);
+    REFUSE(g_cpu.D, 0x1fff - Ptr);
+    REFUSE(g_ram[g_cpu.D + Ptr + 2], 0x7e);
+    REFUSE(g_sr_runner_event_mask, SR_EVENT_MASK_REGISTER_ACCESS);
+    REFUSE(g_sr_runner_event_mask, SR_EVENT_MASK_EXECUTION_BLOCK);
+    REFUSE(g_sr_runner_event_mask, SR_EVENT_MASK_AUDIO);
+    REFUSE(g_sr_apu_packet_wait, custom);
+    REFUSE(g_apu_pace_cycles_estimate, 1);
+    REFUSE(cache_hit, false);
+    CHECK(peeks);
+#undef REFUSE
+    batch = false;
+}
+#endif
+
 static void checkpoint_guards(void) {
     static const RtlGameIdentity identity = {
         .struct_size = RTL_GAME_IDENTITY_V1_SIZE,
@@ -703,7 +839,7 @@ static void checkpoint_guards(void) {
     };
     static const RtlGameExecutionApi execution = {
         .struct_size = RTL_GAME_EXECUTION_API_V3_SIZE, .run_frame = run_frame,
-        .execution_checkpoint = unexpected_checkpoint,
+        .execution_checkpoint = test_checkpoint,
     };
     static const RtlGameModule module = {
         .abi_version = RTL_GAME_MODULE_ABI_VERSION, .struct_size = RTL_GAME_MODULE_V2_SIZE,
@@ -712,6 +848,10 @@ static void checkpoint_guards(void) {
     };
     g_snes = NULL; /* Register before attaching the new test machine. */
     CHECK(RtlRegisterGame(&module) == SR_RESULT_OK);
+#if SNESRECOMP_BLOCK_TRACE_MODE == SNESRECOMP_BLOCK_TRACE_FULL
+    compare_checkpoints();
+    return;
+#endif
     setup(0x7f, 0x8000, 1, 4, SR_CART_MAPPING_LOROM);
     bool called = false;
     cpu_yield_execution(offer_while_yielded, &called);
@@ -725,6 +865,10 @@ static void checkpoint_guards(void) {
 
 int main(void) {
     for (unsigned i = 0; i < sizeof rom; ++i) rom[i] = (uint8)(i * 7u + (i >> 15) * 113u);
+    if (SNESRECOMP_BLOCK_TRACE_MODE == SNESRECOMP_BLOCK_TRACE_FULL) {
+        checkpoint_guards();
+        return 0;
+    }
     if (SNESRECOMP_BLOCK_TRACE_MODE == SNESRECOMP_BLOCK_TRACE_RING) {
         compare_words();
         checkpoint_guards();

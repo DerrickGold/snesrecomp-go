@@ -17,8 +17,8 @@ func containsHook(b *cfg.Block, opt FunctionOptions) bool {
 	return false
 }
 
-func statePoll(b *cfg.Block, taken decoder.DecodeKey) bool {
-	return memoryPollWait(b, taken) != "" || apuUploadPoll(b, taken) != "" || apuPortZeroPoll(b, taken) != "" || apuPortComparePoll(b, taken) != ""
+func statePoll(g *cfg.Graph, b *cfg.Block, taken decoder.DecodeKey) bool {
+	return memoryPollWait(g, b, taken) != "" || apuUploadPoll(b, taken) != "" || apuPortZeroPoll(b, taken) != "" || apuPortComparePoll(b, taken) != ""
 }
 
 // Inspect the original guest records, including PCs hidden by composition.
@@ -35,7 +35,7 @@ func stateBarriers(f ir.RoutineFlow, order []decoder.DecodeKey, g *cfg.Graph, sh
 			blocked[i] = true
 			continue
 		}
-		if taken := successor(b.Successors, 1); taken != nil && statePoll(b, *taken) {
+		if taken := successor(b.Successors, 1); taken != nil && statePoll(g, b, *taken) {
 			blocked[i] = true
 		}
 	}
@@ -55,7 +55,7 @@ func localHookState(blocked []bool, f ir.RoutineFlow, order []decoder.DecodeKey,
 		if len(b.Instructions) == 0 || !containsHook(b, opt) {
 			continue
 		}
-		if taken := successor(b.Successors, 1); taken != nil && statePoll(b, *taken) {
+		if taken := successor(b.Successors, 1); taken != nil && statePoll(g, b, *taken) {
 			continue
 		}
 		allow := false

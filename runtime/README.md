@@ -104,6 +104,7 @@ same options for the runtime and its generated callers.
 | `SNESRECOMP_MINIMAL_ACTIVATION_STACK` | Skip boundary auditing. Compact shipping can keep only depth. |
 | `SNESRECOMP_COUNT_WATCHDOG_HEADERS` | Set to 0 to omit the loop-header counter when the watchdog is off. |
 | `SNESRECOMP_BLOCK_TRACE_MODE`, `SNESRECOMP_BLOCK_TRACE_CAPACITY` | Select full block records, a PC-only ring, or just the latest PC. Capacity sets the ring size. Full tracing takes precedence over the reduced modes. |
+| `SNESRECOMP_BLOCK_CLOCK_HINTS`, `SNESRECOMP_BLOCK_CLOCK_INLINE` | Carry generated timing tokens into block callbacks and optionally [inline a scheduler's no-work path](docs/API_REFERENCE.md#optional-inline-clock-checkpoints). Both default off. |
 | `SNESRECOMP_DISPATCH_CACHE` | Two entries per set, 256 entries by default. Set to 0 to disable it. |
 | `SNESRECOMP_BATCH_APU_POLLS` | Set to 0 when the audio backend needs ordinary individually timed reads. |
 | `SNESRECOMP_LOCAL_DSP` | Set to 0 when the host supplies audio and can skip local DSP clocking. |

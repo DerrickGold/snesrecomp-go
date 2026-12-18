@@ -11,6 +11,7 @@ import (
 type counterPlan struct {
 	p                *ir.CountedLoop
 	root, last, exit decoder.DecodeKey
+	heads            []uint32
 }
 
 // Check the real transfer lines in addition to the typed path. A polling
@@ -26,20 +27,26 @@ next:
 		if p == nil {
 			continue
 		}
-		for _, id := range p.Nodes {
-			if blocked[id] || !ordinaryTransfers(f, id, order, lines[order[id]]) {
+		// Preserve the original lap before packing changes the order. The
+		// clock owner needs the incoming PC of every real block, including
+		// local jumps, even when the body becomes a single bulk operation.
+		heads := make([]uint32, len(p.Nodes))
+		for j, id := range p.Nodes {
+			k := order[id]
+			if k.PC != f.Blocks[id].PC || k.M != p.M || k.X != p.X || blocked[id] || !ordinaryTransfers(f, id, order, lines[k]) {
 				continue next
 			}
+			heads[j] = k.PC
 		}
 		last := p.Nodes[len(p.Nodes)-1]
-		out = append(out, counterPlan{p, order[root], order[last], order[p.Exit]})
+		out = append(out, counterPlan{p, order[root], order[last], order[p.Exit], heads})
 	}
 	return out
 }
 
 // Local graph packing may already have folded a label. Only attach a
 // guarded shortcut where the root and its native exit still exist.
-func emitCounters(c *codegen.CompactCatalog, plans []counterPlan, order []decoder.DecodeKey, lines map[decoder.DecodeKey][]string) {
+func emitCounters(c *codegen.CompactCatalog, clocked bool, plans []counterPlan, order []decoder.DecodeKey, lines map[decoder.DecodeKey][]string) {
 	live := map[decoder.DecodeKey]bool{}
 	for _, key := range order {
 		live[key] = true
@@ -48,7 +55,11 @@ func emitCounters(c *codegen.CompactCatalog, plans []counterPlan, order []decode
 		if !live[plan.root] || !live[plan.exit] {
 			continue
 		}
-		name := c.CountedLoopHelper(plan.p, plan.last.PC)
+		var heads []uint32
+		if clocked {
+			heads = plan.heads
+		}
+		name := c.CountedLoopHelper(plan.p, plan.last.PC, heads...)
 		if name == "" {
 			continue
 		}

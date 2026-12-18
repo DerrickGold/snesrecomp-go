@@ -581,6 +581,9 @@ void ppu_hdmaWriteCgram(Ppu *, uint8_t address, uint8_t low, uint8_t high);
  * nothing, for any other register. */
 #if defined(SNESRECOMP_PLATFORM_HOOKS)
 extern uint32_t g_sr_ppu_window_gen;
+#if SNESRECOMP_HDMA_REPEAT_FAST
+extern uint32_t g_sr_ppu_repeated_window_writes;
+#endif
 #endif
 /* Two consecutive writes to $211B-$2120 with no observation between them.
  * The second write overwrites the transient word and leaves the high byte
@@ -599,13 +602,16 @@ static inline bool ppu_writeLineRegister(Ppu *ppu, uint8_t address, uint8_t valu
         return true;
     }
     if (window < 4u) {
+        uint8_t *const bound = window == 0u ? &ppu->window1left :
+            window == 1u ? &ppu->window1right :
+            window == 2u ? &ppu->window2left : &ppu->window2right;
 #if defined(SNESRECOMP_PLATFORM_HOOKS)
         ++g_sr_ppu_window_gen;
+#if SNESRECOMP_HDMA_REPEAT_FAST
+        g_sr_ppu_repeated_window_writes += *bound == value;
 #endif
-        if (window == 0u) ppu->window1left = value;
-        else if (window == 1u) ppu->window1right = value;
-        else if (window == 2u) ppu->window2left = value;
-        else ppu->window2right = value;
+#endif
+        *bound = value;
         return true;
     }
     return false;

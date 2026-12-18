@@ -21,7 +21,10 @@ import (
 func promotedBlocks(graph *decoder.Graph, natural *cfg.Graph, shuttles map[decoder.DecodeKey]*returnWordShuttle, software Software) *cfg.Graph {
 	whole := map[decoder.DecodeKey]cfg.Split{}
 	for key, b := range natural.Blocks {
-		if taken := successor(b.Successors, 1); taken != nil && statePoll(b, *taken) {
+		if taken := successor(b.Successors, 1); taken != nil && statePoll(natural, b, *taken) {
+			for _, i := range natural.Blocks[*taken].Instructions {
+				whole[i.Key] = cfg.Split{}
+			}
 			for _, i := range b.Instructions {
 				whole[i.Key] = cfg.Split{}
 			}
@@ -182,11 +185,11 @@ func promotedUnit(name string, graph *decoder.Graph, natural *cfg.Graph, shuttle
 			p.Barrier = "return_word"
 		} else if promotedHook(b, g.Entry, options) {
 			p.Barrier = "hook"
-		} else if taken := successor(b.Successors, 1); taken != nil && statePoll(b, *taken) {
-			if p.Poll = strings.TrimSpace(memoryPollWait(b, *taken)); p.Poll == "" {
+		} else if taken := successor(b.Successors, 1); taken != nil && statePoll(g, b, *taken) {
+			if p.Poll = strings.TrimSpace(memoryPollWait(g, b, *taken)); p.Poll == "" {
 				p.Barrier = "poll" // the sound ports have services of their own
 			}
-			switch read := b.Instructions[0].Instruction; read.Mode {
+			switch read := g.Blocks[*taken].Instructions[0].Instruction; read.Mode {
 			case cpu65816.ABS:
 				p.PollsDevice = read.Operand&0xffff >= 0x2000
 			case cpu65816.LONG:

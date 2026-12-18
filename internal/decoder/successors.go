@@ -12,6 +12,19 @@ type labeledSuccessor struct {
 	Kind string
 }
 
+// A target contract covers only absolute JSR in the execution bank.
+// JSL uses a different stack frame and JSR (abs,X) names a table.
+func (o Options) inlineArgBytes(instruction *cpu65816.Instruction) (uint16, bool) {
+	if n, ok := o.InlineArgs[uint16(instruction.Address)]; ok {
+		return n, true
+	}
+	if instruction.Opcode == 0x20 {
+		n, ok := o.InlineArgsFor[uint16(instruction.Operand)]
+		return n, ok
+	}
+	return 0, false
+}
+
 func labeledSuccessors(image rom.Image, instruction *cpu65816.Instruction, key DecodeKey, bank byte, options Options) []labeledSuccessor {
 	post := PostState(instruction, key)
 	pc := uint16(instruction.Address)
@@ -46,7 +59,8 @@ func labeledSuccessors(image rom.Image, instruction *cpu65816.Instruction, key D
 		}
 		return nil
 	case "JSR", "JSL":
-		return callSuccessors(image, instruction, post, bank, nextPC+options.InlineArgs[pc], options)
+		n, _ := options.inlineArgBytes(instruction)
+		return callSuccessors(image, instruction, post, bank, nextPC+n, options)
 	default:
 		return []labeledSuccessor{{makeKey(nextPC, post.M, post.X, true), "fall"}}
 	}
@@ -102,15 +116,8 @@ func callSuccessors(image rom.Image, instruction *cpu65816.Instruction, post Dec
 			}
 		}
 		if found && len(modes) <= 2 {
-			offset, err := image.Offset(bank, nextPC)
-			if err != nil || offset >= len(image) {
-				found = false
-			} else {
-				next, decodeErr := cpu65816.Decode(image, offset, nextPC, bank, post.M, post.X)
-				if decodeErr != nil || next == nil || !isConditional(next.Mnemonic) {
-					found = false
-				}
-			}
+			next := decodeCandidate(options.Code, image, bank, nextPC, post.M, post.X)
+			found = next != nil && isConditional(next.Mnemonic)
 		}
 		if found {
 			sort.Slice(modes, func(i, j int) bool {

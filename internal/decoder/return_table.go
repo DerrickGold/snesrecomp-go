@@ -32,15 +32,11 @@ func decodeNativeReturnTable(image rom.Image, call *cpu65816.Instruction, option
 		{"PLP", cpu65816.IMP, 0}, {"RTL", cpu65816.IMP, 0},
 	}
 	for _, step := range steps {
-		if byte(pc>>16) != byte(start>>16) || !image.IsROM(byte(pc>>16), uint16(pc)) {
+		if byte(pc>>16) != byte(start>>16) {
 			return false
 		}
-		offset, err := image.Offset(byte(pc>>16), uint16(pc))
-		if err != nil || offset >= len(image) {
-			return false
-		}
-		ins, err := cpu65816.Decode(image, offset, uint16(pc), byte(pc>>16), 0, 0)
-		if err != nil || ins == nil || ins.Mnemonic != step.name || ins.Mode != step.mode || ins.Operand != step.arg {
+		ins := decodeCandidate(options.Code, image, byte(pc>>16), uint16(pc), 0, 0)
+		if ins == nil || ins.Mnemonic != step.name || ins.Mode != step.mode || ins.Operand != step.arg {
 			return false
 		}
 		pc += uint32(ins.Length)
@@ -48,10 +44,10 @@ func decodeNativeReturnTable(image rom.Image, call *cpu65816.Instruction, option
 	if nativeReturnBlocked(start, pc-1, options) {
 		return false
 	}
-	// Stay within the current LoROM mapper's readable interval; never infer a
+	// Stay within the active code map; never infer a
 	// wrapping inline table or use a below-$8000 policy as a universal mapper.
 	table := call.Address + 4
-	if table>>16 != call.Address>>16 || !image.IsROM(byte(table>>16), uint16(table)) {
+	if table>>16 != call.Address>>16 || !options.Code.Contains(image, byte(table>>16), uint16(table)) {
 		return false
 	}
 	evidence := &cpu65816.NativeReturnTable{TablePC: table, ReturnPC: pc - 1}
@@ -65,12 +61,12 @@ func decodeNativeReturnTable(image rom.Image, call *cpu65816.Instruction, option
 		if address+2 > end {
 			break
 		}
-		offset, err := image.Offset(byte(table>>16), uint16(address))
-		if err != nil || offset+2 > len(image) {
+		offset, err := options.Code.Offset(image, byte(table>>16), uint16(address))
+		if err != nil || !options.Code.Contiguous(image, byte(table>>16), uint16(address), offset, 2) {
 			break
 		}
 		target := uint32(image[offset]) | uint32(image[offset+1])<<8
-		targetOffset, err := image.Offset(byte(table>>16), uint16(target))
+		targetOffset, err := options.Code.Offset(image, byte(table>>16), uint16(target))
 		if err != nil || targetOffset >= len(image) ||
 			inDataRegion(options.DataRegions, byte(table>>16), uint16(target)) ||
 			(target >= uint32(uint16(table)) && target < address+2) {

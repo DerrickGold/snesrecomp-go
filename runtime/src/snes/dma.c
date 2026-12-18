@@ -242,10 +242,10 @@ static SrCartAddress dma_rom_span(const Cart *cart, uint8_t bank, uint16_t offse
     if (!cart || !len || (uint32_t)offset + len > 0x10000u ||
         cart_chip_window(cart, bank, offset)) return invalid;
     const SrCartAddress first = sr_cart_map_read_inline(
-        (SrCartMapping)cart->type, bank, offset, cart->romSize, 0u);
+        cart_bank_mapping(cart, bank), bank, offset, cart->romSize, cart->ramSize);
     const SrCartAddress last = sr_cart_map_read_inline(
-        (SrCartMapping)cart->type, bank, (uint16_t)(offset + len - 1u),
-        cart->romSize, 0u);
+        cart_bank_mapping(cart, bank), bank, (uint16_t)(offset + len - 1u),
+        cart->romSize, cart->ramSize);
     if (first.region != SR_CART_REGION_ROM || last.region != SR_CART_REGION_ROM ||
         last.offset - first.offset != len - 1u) return invalid;
     return first;
@@ -264,6 +264,13 @@ static uint8_t *dma_wram_span(Snes *snes, uint8_t bank, uint16_t offset, uint32_
 /* Host pointer for `len` contiguous A-bus bytes from bank:offset, or NULL. */
 static const uint8_t *dma_fast_source(Snes *snes, uint8_t bank, uint16_t offset, uint32_t len) {
     if (len == 0u || (uint32_t)offset + len > 0x10000u) return NULL;
+#if SNESRECOMP_SUPERFX
+    /* This pointer is valid only during one unobserved synchronous DMA.
+     * A failed grant must use the byte bus, never a LoROM mirror. */
+    if (snes->cart && snes->cart->chip == SR_CART_CHIP_SUPERFX &&
+        sr_gsu_maps(bank, offset))
+        return snes->cart->gsu ? sr_gsu_ram_span(snes->cart->gsu, bank, offset, len) : NULL;
+#endif
     const bool system = (bank & 0x7fu) < 0x40u;
     if (bank == 0x7eu || bank == 0x7fu || (system && offset < 0x8000u))
         return dma_wram_span(snes, bank, offset, len);
@@ -322,38 +329,54 @@ static bool dma_fast_readback(Dma *dma, const DmaChannel *channel, uint32_t byte
     return true;
 }
 
-/* Fixed ROM to the WRAM data port is a fill. Decode the source once and
- * preserve the WRAM address register's 17-bit wrap. */
-static bool dma_fast_wram_fill(Snes *snes, const DmaChannel *channel, uint32_t bytes) {
-    if (!channel->fixed || channel->mode != 0u || !snes->ram ||
-        g_snes_wram_write_hook != NULL)
-        return false;
-
+/* The WRAM data port increments modulo 128 KiB even for fixed reads.
+ * Keep A-bus WRAM and its mirrors on the ordered byte path. */
+static bool dma_fast_wram_write(Snes *snes, const DmaChannel *channel, uint32_t bytes) {
     const Cart *cart = snes->cart;
     const uint8_t bank = channel->aBank;
     const uint16_t offset = channel->aAdr;
-    if (!cart || bank == 0x7eu || bank == 0x7fu ||
-        ((bank & 0x7fu) < 0x40u && offset < 0x8000u) ||
-        cart_chip_window(cart, bank, offset))
+    if (channel->mode != 0u || !snes->ram || !cart || g_snes_wram_write_hook ||
+        bank == 0x7eu || bank == 0x7fu || ((bank & 0x7fu) < 0x40u && offset < 0x2000u))
         return false;
-#if !SNESRECOMP_ROM_PAGING
-    if (!cart->rom) return false;
-#endif
-    const SrCartAddress source = sr_cart_map_read_inline(
-        (SrCartMapping)cart->type, bank, offset, cart->romSize, cart->ramSize);
-    if (source.region != SR_CART_REGION_ROM) return false;
 
-    const uint8_t value = cart_read(snes->cart, bank, offset);
     const uint32_t start = snes->ramAdr & kSnesWramMask;
     const uint32_t first = bytes < kSnesWramSize - start ? bytes : kSnesWramSize - start;
-    memset(snes->ram + start, value, first);
-    if (first < bytes) memset(snes->ram, value, bytes - first);
+    if (channel->fixed) {
+        /* Only a side-effect-free ROM source is a fill. */
+#if !SNESRECOMP_ROM_PAGING
+        if (!cart->rom) return false;
+#endif
+        if (dma_rom_span(cart, bank, offset, 1u).region != SR_CART_REGION_ROM) return false;
+        const uint8_t value = cart_read(snes->cart, bank, offset);
+        memset(snes->ram + start, value, first);
+        if (first < bytes) memset(snes->ram, value, bytes - first);
+    } else {
+        /* A granted span is valid for this synchronous channel only. A
+         * borrowed cartridge buffer could alias the caller's WRAM. */
+        const uint8_t *src = dma_fast_source(snes, bank, offset, bytes);
+        if (src) {
+            const uintptr_t from = (uintptr_t)src, to = (uintptr_t)snes->ram;
+            if (from < to ? to - from < bytes : from - to < kSnesWramSize) return false;
+            memcpy(snes->ram + start, src, first);
+            if (first < bytes) memcpy(snes->ram, src + first, bytes - first);
+        } else {
+#if SNESRECOMP_ROM_PAGING
+            if (cart->rom) return false;
+            const SrCartAddress rom = dma_rom_span(cart, bank, offset, bytes);
+            if (rom.region != SR_CART_REGION_ROM) return false;
+            sr_platform_rom_copy(rom.offset, snes->ram + start, first);
+            if (first < bytes) sr_platform_rom_copy(rom.offset + first, snes->ram, bytes - first);
+#else
+            return false;
+#endif
+        }
+    }
     snes->ramAdr = (start + bytes) & kSnesWramMask;
     return true;
 }
 
 static bool dma_fast_write(Dma *dma, const DmaChannel *channel, uint32_t bytes) {
-    if (channel->bAdr == 0x80u) return dma_fast_wram_fill(dma->snes, channel, bytes);
+    if (channel->bAdr == 0x80u) return dma_fast_wram_write(dma->snes, channel, bytes);
     const bool vram = channel->bAdr == 0x18u && channel->mode == 1u;
     /* Mode 0 into one PPU register (OAM $2104, CGRAM $2122, ...): the byte path is
      * snes_read (side-effect free for WRAM/ROM) then snes_writeBBus, whose only effect

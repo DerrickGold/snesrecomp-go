@@ -167,6 +167,7 @@ shows how to consume the library without a ROM.
 | Copier headers | The loader removes a 512-byte copier header when the file size matches that layout. `rom-info` reports the raw size, normalized identity, header and vectors. |
 | ExHiROM | Header recognition is available. Recompilation rejects this mapper. |
 | DSP-1 | Supports [HiROM boards and LoROM boards up to 1 MiB](docs/PROJECT_INTEGRATION.md#dsp-1-cartridges). Interpret or translate a separately supplied 8,192-byte firmware image. Large LoROM DSP-1 and DSP-2/3/4 boards remain unsupported. |
+| Super FX | Experimental [static GSU translation](docs/PROJECT_INTEGRATION.md#super-fx-cartridges) from cartridge ROM with `v2regen gsu`. Opt in to the board runtime with `SNESRECOMP_SUPERFX`. Use `v2regen regen --superfx` for the type `$13` CPU program and `--relocate` for immutable code copied to WRAM. |
 
 `rts-webs` and [saved analysis databases](docs/ANALYSIS_USAGE.md) support
 both LoROM and HiROM. Whole-image scans visit each physical bank once.
@@ -352,6 +353,10 @@ The project driver resolves these paths relative to `--root`.
 | --- | --- |
 | `--banks LIST` | Limit regular generation to comma-separated hexadecimal banks. Incompatible with compact generation. |
 | `--bank-chunk-threshold-kib N`, `--bank-chunk-pc-span N` | Set the size threshold and stable PC span for bank splitting. Defaults are 4096 KiB and 2048 address units. |
+| `--clock-header FILE.h` | Generate a standalone [C11 clock lookup](docs/ANALYSIS_USAGE.md#c11-clock-lookup) from the same rows as `--clock-report`. Use `sr_clock_estimate` directly or `sr_clock_estimate_cached` with a caller-owned cache. Requires full regeneration. |
+| `--clock-windows` | Experimentally lower branching WRAM loops into [resumable clock windows](docs/ANALYSIS_USAGE.md#resumable-clock-windows). Requires compact shipping, `-floops`, `--clock-hints`, a matching clock header and an adapter that can grant a bounded interval. |
+| `--clock-hints` | Add [checkpoint clock hints](docs/ANALYSIS_USAGE.md#checkpoint-clock-hints) to literal native and packed block entries. Requires `--clock-header`. Enable `SNESRECOMP_BLOCK_CLOCK_HINTS=1` in the runtime and port to consume them. |
+| `--clock-report FILE` | Export [estimated 65C816 block costs](docs/ANALYSIS_USAGE.md#guest-clock-estimates) to JSON for a full regeneration. Diagnostic only. |
 | `--loop-region-report FILE` | Write the [cross-function loop graph](docs/ANALYSIS_USAGE.md#cross-function-loops) as JSON for a full regeneration. Works with native and packed bodies. |
 | `--optimization-report FILE` | Record compact sites, guard decisions, effective hook contexts and advisory [locality hints](docs/BUILD_FLAGS.md#guest-pass-overrides-and-evidence) in JSON. Requires full compact regeneration with either profile. |
 | `--program-report FILE` | Describe the game for platform tooling: what runs when and how often, calls, helpers, memory. See [the program report](docs/PROGRAM_REPORT.md). |
@@ -388,6 +393,7 @@ and [operation coverage](docs/IR_OPERATION_AUDIT.md).
 
 | Packed dispatch and locality | Use |
 | --- | --- |
+| `-fnative-relocated-loops` | Keep cycles in [declared WRAM code copies](docs/BUILD_FLAGS.md#cpu-code-copied-to-wram) native when other runs are packed. |
 | `--experimental-packed-layout MODE` | Order `handlers`, `records` or `both` for locality. |
 | `--experimental-packed-pairs` | Combine repeated adjacent instruction pairs. |
 | `--experimental-inline-packed-dispatch` | Inline GCC threaded dispatch at each site. |
@@ -547,7 +553,7 @@ SDK staging, installation and benchmarking. Use `v2regen regen -h` and
 | Inspect ROM, code, data and call sites | `rom-info`, `disasm`, `xref`, `inspect`, `emit-function`, `chr-render` |
 | Investigate dispatch and waits | `analyze`, `poll-census`, `rts-webs`, `dispatch-census`, `link-audit`, `stub-census` |
 | Export verified configuration or generated declarations | `materialize`, `sync-funcs`, `metadata` |
-| Investigate audio and coprocessors | `spc-disasm`, `apu-audit`, `dsp1` |
+| Investigate audio and coprocessors | `spc-disasm`, `apu-audit`, `dsp1`, `gsu` |
 | Check execution and state | `trace-inspect`, `trace-diff`, `wram`, `mx-diff`, `opcode-diff` |
 | Compare generation and performance | `baseline capture`, `baseline verify`, `cache-plan`, `replay-bench` |
 

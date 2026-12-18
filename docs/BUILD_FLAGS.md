@@ -18,7 +18,8 @@ names or block history.
 | --- | --- |
 | `prune-proven-call-mx`, `outline-function-entry`, `share-return-blocks`, `dead-nz` | Available in ordinary or compact output. `dead-nz` controls the standalone block pass. |
 | `outline-tail-transfers`, `share-intersections`, `share-ir-routines`, `share-resolved-dispatch`, `tuned-ir`, `composed-ir` | Compact output. `share-ir-routines` requires `outline-function-entry`. Composed tuning needs `tuned-ir` and `dead-nz`. |
-| `packed-runs` | Compact output. Preserve native exceptions in `compact-hot-pcs.txt` if supplied. With no list this opts all eligible blocks into packing. Use `-fno-packed-runs` to force native emission. |
+| `native-relocated-loops` | Compact output, packed runs and at least one [declared copy](#cpu-code-copied-to-wram). Keep cyclic blocks from those copies in native C. |
+| `packed-runs` | Compact output. Preserve native exceptions in `compact-hot-pcs.txt` if supplied. With no list this packs eligible blocks except for any static native selections. Use `-fno-packed-runs` to force native emission. |
 | `packed-flow`, `packed-narrow`, `packed-families`, `packed-literals` | Packed runs and the shipping profile. `packed-flow` also requires `outline-function-entry`. |
 | `region-profit` | Requires `graph-state` and `region-state`. Check whether the extra work saved across blocks justifies an additional guarded copy of a local path. |
 | `share-region-bodies` | Requires `region-state`. Normalize instruction-local names before sharing otherwise identical implementations. |
@@ -200,7 +201,8 @@ Check three differences before migrating a script.
    build. Explicit `-fpacked-flow`, `-fpacked-narrow`, `-fpacked-families`
    and `-fpacked-literals` require an active packed backend. Preserve an
    existing native exception list, or omit those options for native output.
-   Use `-fpacked-runs` without a list only to pack every eligible run.
+   Use `-fpacked-runs` without a list to pack eligible runs.
+   Add `-fnative-relocated-loops` to exclude cycles inside declared code copies.
 
 The remaining `--experimental-*` controls have distinct behavior. For example,
 `--experimental-exact-direct-call-mx` uses global inference, whereas
@@ -240,7 +242,12 @@ those settings change. Defaults live in
 | `SNESRECOMP_MINIMAL_ENTRY_DIAGNOSTICS` | `0`. Disable optional entry checks when the recorder is off. |
 | `SNESRECOMP_MINIMAL_ACTIVATION_STACK` | `0`. Skip boundary auditing. Shipping builds can retain depth only. |
 | `SNESRECOMP_WATCHDOG`, `SNESRECOMP_COUNT_WATCHDOG_HEADERS` | Watchdog defaults off, header counting on. Set both to `0` when no counters or watchdog service are needed. |
+| `SNESRECOMP_BLOCK_CLOCK_WINDOWS` | Default `0`. Opt in to the [branching clock window API](../runtime/docs/API_REFERENCE.md#clock-windows-across-branches) with `--clock-windows`, full history, inline checkpoint hints and an adapter implementing `SR_DEFINE_CLOCK_WINDOW`. |
+| `SNESRECOMP_BLOCK_CLOCK_HINTS` | Default `0`. With `1` and the full block hook, exposes [timing tokens](ANALYSIS_USAGE.md#checkpoint-clock-hints) via `g_sr_clock_token` during a checkpoint or nested observer. Pair `--clock-hints` with the matching `--clock-header` output. |
+| `SNESRECOMP_BLOCK_CLOCK_LOOPS` | Default `0`. Opt in to [clocked loop prefixes](ANALYSIS_USAGE.md#clocked-loop-prefixes) with `-floops`, clock hints, the inline checkpoint and PC-only full history. The adapter supplies `SR_DEFINE_CLOCK_LOOP`. Set the flag consistently in generated units, the runtime and the adapter. |
+| `SNESRECOMP_BLOCK_CLOCK_INLINE` | Default `0`. With clock hints, full block callbacks and tracing off, a port can [provide a guarded fast checkpoint](../runtime/docs/API_REFERENCE.md) in the translation unit owning the ordinary callback. Use the same setting in the runtime and adapter. |
 | `SNESRECOMP_BLOCK_TRACE_MODE` | `0` full records, `1` PC ring, `2` latest PC only. Check host dependencies on block history before reducing it. |
+| `SNESRECOMP_BLOCK_TRACE_AUX` | `1`. When full block callbacks are enabled and deep tracing is off, set to `0` to keep PC history, checkpoints and live observer events but omit historical X, M/X and stack data. Deep tracing forces the extra fields on. |
 | `SNESRECOMP_BLOCK_TRACE_CAPACITY`, `SNESRECOMP_COLD_BLOCK_HISTORY` | Capacity defaults to 1024 and must be a positive power of two. Cold history defaults off and allows relocating unused ring storage in latest-PC mode. |
 | `SNESRECOMP_EDGE_DIGEST_BUFFER_BYTES` | 65536 bytes for execution-edge digest buffering. |
 | `SNESRECOMP_SEMANTIC_DISPATCH_TRACE` | Off. Opt in to semantic dispatch tracing for comparisons between lowering strategies. |
@@ -259,7 +266,8 @@ those settings change. Defaults live in
 | `SNESRECOMP_ROM_PEEK` | Off by default. A paged platform may supply `sr_platform_rom_peek` to copy resident bytes without I/O, eviction, recency or observer changes. A miss leaves the destination untouched. Speculative word uploads retain scalar polling if a span is unavailable. |
 | `SNESRECOMP_ROM_PAGING`, `SNESRECOMP_ROM_WORD_ACCESS`, `SNESRECOMP_ROM_SHADOW` | Platform-specific ROM access. Word reads default off and need the platform read16 hook. Shadow checks retain observed access. |
 | `SNESRECOMP_HDMA_WORD_WRITES` | `1`. Combine unobserved paired register writes. Zero retains byte writes. |
-| `SNESRECOMP_HDMA_REPEAT_FAST` | `0`. Reuse an active descriptor for eligible repeated WRAM transfers. |
+| `SNESRECOMP_HDMA_REPEAT_FAST` | `0`. Reuse an active descriptor for eligible repeated WRAM transfers. With platform hooks, `sr_ppu_line_generation()` discounts identical HDMA window bounds and unchanged, unobserved BG2 horizontal scroll pairs. `sr_ppu_line_register_generation()` tracks the non-window portion independently. The raw write counters and latch updates are preserved. |
+| `SNESRECOMP_HDMA_STABLE_SPANS` | Off. Let a [read-only scanline sink](PROJECT_INTEGRATION.md#scanline-and-hdma-cost) consume unchanged rows, including repeated direct WRAM window and BG2 scroll pairs. Requires platform hooks, fast repeats and paired writes. Independent of the matrix options. |
 | `SNESRECOMP_HDMA_MATRIX_SPANS`, `SNESRECOMP_HDMA_MATRIX_PLAN` | Both off. Allow a synchronous scanline sink to consume matrix runs. Modes 3/7 support paired, interleaved WRAM streams in spans of up to 32 rows. |
 | `SNESRECOMP_BATCH_APU_POLLS` | `1`. Set to zero for individually timed polling. Check the audio backend before changing this. |
 | `SNESRECOMP_COALESCE_EXTERNAL_APU` | `0`. With platform hooks, an external backend that queues advances may accept up to 32,768 cycles per frame-end call. A port-write callback or active port-apply tracing keeps the 256-cycle limit. This does not batch port accesses. |
@@ -290,6 +298,72 @@ The port supplies section attributes and a matching linker layout.
 - [Packed layout](IR_BEFORE_PACKING.md#packed-code-and-data-layout) and
   [cache experiments](ANALYSIS_USAGE.md#experimental-cache-working-set)
   describe the generated executor, handler and ticket placement hooks.
+
+## CPU code copied to WRAM
+
+These switches belong to `v2regen regen`. Supply bank configurations at
+the addresses where the CPU executes the code. For example, if a startup
+routine copies 512 bytes from `$03:9000` to `$7E:3400`, use
+
+```sh
+v2regen regen --rom game.sfc --cfg-dir recomp --out-dir build/gen \
+  --relocate 03:9000,7E:3400,0x200
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--relocate SRC,DST,SIZE` | Repeatable. Source and destination are hexadecimal CPU addresses in `BB:AAAA` form. Size is a byte count in decimal or with a `0x` prefix. Each range must fit one bank. The destination must be WRAM or a low WRAM mirror. |
+| `--superfx` | Accept a type `$13` Super FX image for 65816 regeneration and use its half-bank and linear CPU ROM windows. Build the GSU separately and enable `SNESRECOMP_SUPERFX` throughout the runtime and port. |
+
+With packed CPU runs, `-fnative-relocated-loops` keeps loops wholly inside
+declared copy destinations in generated C. It requires compact mode, packing
+and at least one `--relocate` declaration. The decoder finds strongly
+connected components, including self loops, using the full instruction
+address and decoding state. Only decoded local edges count. A selected
+PC stays unpacked for every width. This selection combines with any
+`compact-hot-pcs.txt` exceptions. Neither the original ROM source nor
+straight-line initialization outside the loop is selected by the copy.
+Measure the final linked size and startup heap on small systems.
+
+Each relocation is a promise made by the port. The original startup copy
+must run before entry. Instructions and embedded jump tables in the mapped
+range must match the supplied ROM bytes whenever executed. Data accesses
+still use live memory. Declare each execution alias explicitly. Runtime code
+patches and overlays that replace the same address require a separate port
+strategy. The switch works independently of the cartridge type.
+
+## Static Super FX translation
+
+```sh
+v2regen gsu --rom game.sfc --out build/program.c --report build/gsu.json
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--rom FILE` | Read a 32 KiB to 2 MiB power-of-two image, removing an optional 512-byte copier header. The GSU code comes from this image. No separate firmware file is needed. |
+| `--out FILE` | Write C11 defining `g_sr_gsu_program`. Use `-` for stdout. |
+| `--report FILE` | Write a JSON inventory with CPU launch evidence, deduplicated entries, normalized SHA-256, translated instructions, 256-byte code pages, [native regions, RAM groups and direct edges](PROJECT_INTEGRATION.md#compiled-gsu-regions), counted loop tails, fill, pixel and restoring division loops, Q15 fusion sites and selected indirect transfers. At least one output is required. |
+| `--entry BB:AAAA` | Select a hexadecimal entry in ROM banks 00–5F. Repeat for multiple roots. An explicit list replaces automatic discovery. |
+| `--hook BB:AAAA` | Offer an existing decoded label to a [host region hook](PROJECT_INTEGRATION.md#optional-gsu-region-hooks). Repeat for multiple labels. Preserves launch discovery and records the chosen addresses under `program.hooks`. |
+| `--max-instructions N` | Limit graph growth to N unique instruction addresses, default 65536. Overflow fails the translation. |
+| `--experimental-guarded-loops` | Off. Combine [counted Super FX memory loops](PROJECT_INTEGRATION.md#compiled-gsu-regions) across blocks, including arithmetic, paired transfers and conditional exits. Sequential ROM inputs need a resident image or a side-effect-free pager peek. |
+| `--experimental-mask-loops` | Off. Fold complete bit selection, conditional PLOT and counter loops under the original credit limit. |
+| `--experimental-paired-branches` | Off. Select the required credit from the captured branch direction when both successors have compatible flag proofs. |
+| `--experimental-loop-components` | Off. Move closed Super FX loop graphs into separate native functions. The page retains short grants, hooks and scalar restarts. |
+| `--experimental-edge-locals` | Off. Forward register values between [native Super FX regions](PROJECT_INTEGRATION.md#compiled-gsu-regions) under the original execution credit check. Report eligible definitions and links separately. |
+| `--experimental-page-clusters` | Off. Let two [GSU dispatch slots](PROJECT_INTEGRATION.md#compiled-gsu-regions) share one C function when static control flow connects them. Retains the original slot index. Compare code size, instruction misses and total elapsed time. |
+| `--experimental-math` | Off. [Combine fixed-point math](PROJECT_INTEGRATION.md#composing-fixed-point-math) across ordinary Super FX region boundaries and report selected reductions in `program.math`. |
+| `--experimental-region-layout` | Off. Try [256-byte dispatch slots and guarded LINK returns](PROJECT_INTEGRATION.md#super-fx-graph-experiments). The compiler keeps the previous layout when the new grouping fails its size or graph checks. Guarded returns can still apply. |
+| `--experimental-rom-streams` | Off. Generate bounded [ROM stream loops](PROJECT_INTEGRATION.md#compiled-gsu-regions) for fixed sequences of R14 increments. This can increase code size and instruction misses. Compare linked size and timing on your target. |
+| `SNESRECOMP_GSU_ALIGNED_RAM` | Off. Set to `1` when compiling the generated Super FX program if its work RAM is at least two-byte aligned. `sr_gsu_init` checks the requirement. See [compiled GSU regions](PROJECT_INTEGRATION.md#compiled-gsu-regions). |
+| `SNESRECOMP_GSU_PROFILE` | Off. Set to `1` when compiling both the generated GSU C and `gsu.c`. Supply [a diagnostic sink](PROJECT_INTEGRATION.md#profiling-gsu-work) to count guest work by launch and PC. Leave off when timing the target. |
+| `SNESRECOMP_SUPERFX` | Runtime CMake option, default OFF. Set ON to build the board and propagate the compile definition to consumers. For custom builds include `runtime/src/snes/gsu.c` and define `SNESRECOMP_SUPERFX=1` consistently across all units that use the runtime. |
+
+The [integration guide](PROJECT_INTEGRATION.md#super-fx-cartridges) describes
+scheduling, address mapping and the limits of the experimental backend.
+GSU region formation, local linking and loop fusion run automatically.
+They use the decoded GSU program and hook boundaries, independently of
+the 65C816 optimization level.
 
 ## DSP-1 translation
 

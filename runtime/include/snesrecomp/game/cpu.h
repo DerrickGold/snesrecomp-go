@@ -434,7 +434,7 @@ uint16 sr_bus0_read16(CpuState *cpu, uint16 address);
 uint16 sr_bus0_read16_dp(CpuState *cpu, uint16 address);
 void sr_bus0_write8(CpuState *cpu, uint16 address, uint8 value);
 void sr_bus0_write16(CpuState *cpu, uint16 address, uint16 value);
-#ifdef SNESRECOMP_FAST_BUS_HIROM_SIZE
+#if defined(SNESRECOMP_FAST_BUS_HIROM_SIZE) && !SNESRECOMP_SUPERFX
 extern const uint8 *g_rom;
 #if SNESRECOMP_ROM_PAGING && !SNESRECOMP_ROM_SHADOW
 uint8 sr_bus_read8_paged_hirom(CpuState *cpu, uint8 bank, uint16 address);
@@ -445,7 +445,7 @@ SNESRECOMP_HOT_PACKED_HELPER(sr_bus_read8)
 static inline uint8 sr_bus_read8(CpuState *cpu, uint8 bank, uint16 address) {
 #if SNESRECOMP_FAST_BUS > 1
     if (address < 0x2000u && !(bank & 0x40u)) return cpu->ram[address];
-#if defined(SNESRECOMP_FAST_BUS_HIROM_SIZE) && !SNESRECOMP_ROM_SHADOW
+#if defined(SNESRECOMP_FAST_BUS_HIROM_SIZE) && !SNESRECOMP_ROM_SHADOW && !SNESRECOMP_SUPERFX
 #if SNESRECOMP_ROM_PAGING
     /* Share the mapper/pager gate rather than expanding it at every opcode. */
     return sr_bus_read8_paged_hirom(cpu, bank, address);
@@ -554,8 +554,7 @@ static inline uint16 cpu_read16_dp(CpuState *cpu, uint16 address) {
 #if SNESRECOMP_FAST_BUS
     return sr_bus0_read16_dp(cpu, address);
 #else
-    return (uint16)cpu_read8(cpu, 0u, address) |
-           ((uint16)cpu_read8(cpu, 0u, (uint16)(address + 1u)) << 8);
+    return cpu_read16_bank_wrap(cpu, 0u, address);
 #endif
 }
 
@@ -851,6 +850,12 @@ RecompReturn cpu_finish_hle_threaded_return(CpuState *cpu, RecompReturn result,
  * games without stack-preserving schedulers need not call this helper. */
 void cpu_yield_execution(void (*yield_to_host)(void *), void *context);
 
+#if SNESRECOMP_NESTED_BLOCK_OBSERVER
+/* Read-only timing observer for blocks entered while the regular checkpoint
+ * is suspended. It must never yield, re-enter guest code or change state. */
+extern void (*g_sr_nested_block_observer)(const CpuState *, uint32);
+#endif
+
 /* Taken self-edge of an idempotent byte poll of HVBJOY. */
 void cpu_poll_beam(CpuState *cpu);
 /* Whether the game module asked for a callback in front of every block. */
@@ -899,6 +904,14 @@ bool cpu_offer_apu_word_stream(CpuState *cpu, uint32 pc, uint16 address,
 #endif
 #if defined(SNESRECOMP_PLATFORM_HOOKS) && SNESRECOMP_APU_IPL_BYTES
 void cpu_offer_apu_upload(CpuState *cpu, uint32 resume_pc24, uint16 address);
+/* Explicit opt-in from the full execution checkpoint BEFORE CMP $2140.
+ * The adapter must prove an uninterrupted CMP/BNE, INC A, REP #$20,
+ * STA $2140, SEP #$20, DEX/BNE, XBA, LDA [dp],Y, INY, XBA loop with
+ * no other effects before rollover. No nested checkpoint may do work.
+ * Supply the INC, REP and refill block PCs and optionally the final XBA.
+ * Always resume the scalar CMP, even after a partial transfer. */
+void cpu_checkpoint_ipl_stream(CpuState *cpu, uint32 pc, uint8 pointer_dp,
+                               unsigned trace_count, const uint32 *trace_pcs);
 /* Taken CMP/BNE edge only. The compiler proves the A8 token increment,
  * paired port write, X16 countdown and XBA/JSR/XBA refill. pointer_dp is
  * the operand of the leaf's LDA [dp],Y and return_word is the JSR's
@@ -912,6 +925,7 @@ void cpu_offer_ipl_stream_limit(CpuState *cpu, uint32 pc, uint16 address,
                                 uint8 pointer_dp, uint16 return_word, uint16 limit);
 #else
 #define cpu_offer_apu_upload(cpu, resume_pc24, address) ((void)0)
+#define cpu_checkpoint_ipl_stream(...) ((void)0)
 #define cpu_offer_ipl_stream(cpu, pc, address, pointer_dp, return_word) ((void)0)
 #define cpu_offer_ipl_stream_limit(cpu, pc, address, pointer_dp, return_word, limit) ((void)0)
 #endif

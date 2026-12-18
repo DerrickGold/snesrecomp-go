@@ -10,24 +10,46 @@ import (
 // CountedLoopHelper is shared by native blocks and guarded packed streams.
 // Compute the exact trip count modulo the guest index width. A power-of-two
 // step can reach only one residue class. Reject all others before writing.
-func (c *CompactCatalog) CountedLoopHelper(p *ir.CountedLoop, lastPC uint32) string {
+func (c *CompactCatalog) CountedLoopHelper(p *ir.CountedLoop, lastPC uint32, heads ...uint32) string {
+	clocked := len(heads) != 0
+	if clocked && (len(heads) != len(p.Nodes) || len(heads) > 8 || heads[len(heads)-1] != lastPC) {
+		return ""
+	}
+	mode := "SNESRECOMP_BLOCK_TRACE_MODE == SNESRECOMP_BLOCK_TRACE_LATEST"
+	if clocked {
+		mode = "(" + mode + " || (SNESRECOMP_BLOCK_CLOCK_LOOPS && SNESRECOMP_BLOCK_CLOCK_INLINE && SNESRECOMP_BLOCK_CLOCK_HINTS && SNESRECOMP_BLOCK_TRACE_MODE == SNESRECOMP_BLOCK_TRACE_FULL && !SNESRECOMP_BLOCK_TRACE_AUX && !SNESRECOMP_REVERSE_DEBUG))"
+	}
 	var b strings.Builder
 	b.WriteString(`
-#if SNESRECOMP_COMPACT_SHIPPING && SNESRECOMP_FAST_BUS > 1 && !SNESRECOMP_TRACE && !SNESRECOMP_TRACE_RECORDER && !SNESRECOMP_WATCHDOG && !SNESRECOMP_COUNT_WATCHDOG_HEADERS && !defined(SNESRECOMP_FAST_BUS_IMPLEMENTATION) && SNESRECOMP_BLOCK_TRACE_MODE == SNESRECOMP_BLOCK_TRACE_LATEST
+#if SNESRECOMP_COMPACT_SHIPPING && SNESRECOMP_FAST_BUS > 1 && !SNESRECOMP_TRACE && !SNESRECOMP_TRACE_RECORDER && !SNESRECOMP_WATCHDOG && !SNESRECOMP_COUNT_WATCHDOG_HEADERS && !defined(SNESRECOMP_FAST_BUS_IMPLEMENTATION) && ` + mode + `
     CpuState *real = cpu;
 `)
 	fmt.Fprintf(&b, "    if (cpu->emulation || !cpu->ram || cpu->m_flag != %d || cpu->x_flag != %d) return 0;\n", p.M, p.X)
 	if p.Memory.Binary {
 		b.WriteString("    if (cpu->_flag_D) return 0;\n")
 	}
-	if p.Memory.CheckDB {
-		b.WriteString("    if (cpu->DB & 0x40u) return 0;\n")
+	if p.Memory.FullBank {
+		b.WriteString("    if (cpu->DB != 0x7eu) return 0;\n")
+	} else if p.Memory.CheckDB {
+		b.WriteString("    if ((cpu->DB & 0x40u) && cpu->DB != 0x7eu) return 0;\n")
 	}
 	if p.X == 1 {
 		b.WriteString("    if ((cpu->X | cpu->Y) > 255u) return 0;\n")
 	}
 	mask := (1 << (8 * (2 - int(p.X)))) - 1
+	// The address index always uses X width, even when A is the
+	// counter. Its high byte is not part of an 8-bit countdown.
+	counterMask := mask
 	value := regName(p.Counter)
+	if p.Counter == ir.A {
+		if p.Fill == nil || p.Fill.FromA || !p.Negative {
+			return ""
+		}
+		counterMask = 0xffff >> (8 * p.M)
+		if p.M == 1 {
+			value = lowByte(value)
+		}
+	}
 	stride := p.Delta
 	diff := fmt.Sprintf("(%du - %s)", p.Limit, value)
 	if stride < 0 {
@@ -35,7 +57,7 @@ func (c *CompactCatalog) CountedLoopHelper(p *ir.CountedLoop, lastPC uint32) str
 		diff = fmt.Sprintf("(%s - %du)", value, p.Limit)
 	}
 	if p.Negative {
-		fmt.Fprintf(&b, "    if (%s > %du) return 0;\n    unsigned count = %s / %du + 1u;\n", value, mask/2, value, stride)
+		fmt.Fprintf(&b, "    if (%s > %du) return 0;\n    unsigned count = %s / %du + 1u;\n", value, counterMask/2, value, stride)
 	} else {
 		if stride > 1 {
 			fmt.Fprintf(&b, "    if (%s & %du) return 0;\n", diff, stride-1)
@@ -61,6 +83,25 @@ func (c *CompactCatalog) CountedLoopHelper(p *ir.CountedLoop, lastPC uint32) str
 			fmt.Fprintf(&b, "    if ((unsigned)last%d > %du || (unsigned)last%d > %s) return 0;\n", i, mask, i, limit)
 		}
 	}
+	if clocked {
+		// No failing speculation or observer is allowed after reservation.
+		// On partial success, execute the authorized prefix and let the
+		// normal root marker retire the last pending conditional backedge.
+		b.WriteString("#if SNESRECOMP_BLOCK_TRACE_MODE == SNESRECOMP_BLOCK_TRACE_FULL\n    static const uint32 heads[] = {")
+		for _, pc := range heads {
+			if pc > 0xffffff {
+				return ""
+			}
+			fmt.Fprintf(&b, "0x%06Xu,", pc)
+		}
+		fmt.Fprintf(&b, `};
+    unsigned requested = count;
+    count = sr_clock_try_loop(real, heads, %du, count);
+    if (!count) return 0;
+    const int complete = count == requested;
+#endif
+`, len(heads))
+	}
 	b.WriteString(BeginState(p.State.Inputs, fmt.Sprint(p.M), fmt.Sprint(p.X)))
 	if fill := p.Fill; fill != nil {
 		index := *fill.Address.Index
@@ -77,6 +118,13 @@ func (c *CompactCatalog) CountedLoopHelper(p *ir.CountedLoop, lastPC uint32) str
 			if d := p.Stride[reg]; d != 0 {
 				fmt.Fprintf(&b, "        %s = (%s)(%s + ((int)count * (%d)));\n", regName(reg), ctype(2-int(p.X)), regName(reg), d)
 			}
+		}
+		if p.Counter == ir.A {
+			result := fmt.Sprintf("(uint16)(cpu->A - count * %du)", stride)
+			if p.M == 1 {
+				result = preserveHigh("cpu->A", result)
+			}
+			fmt.Fprintf(&b, "        cpu->A = %s;\n", result)
 		}
 	} else {
 		b.WriteString("        do {\n")
@@ -96,9 +144,17 @@ func (c *CompactCatalog) CountedLoopHelper(p *ir.CountedLoop, lastPC uint32) str
 		b.WriteString("        } while (--count);\n")
 	}
 	if p.Step == len(p.Body)-1 {
-		fmt.Fprintf(&b, "        cpu->_flag_N = (%s > %du); cpu->_flag_Z = (%s == 0);\n", value, mask/2, value)
+		fmt.Fprintf(&b, "        cpu->_flag_N = (%s > %du); cpu->_flag_Z = (%s == 0);\n", value, counterMask/2, value)
 	}
 	b.WriteString(CommitState(p.State.Commit[0].After))
-	fmt.Fprintf(&b, "      }\n    cpu_trace_block(real, 0x%06Xu);\n    return 1;\n#else\n    (void)cpu; return 0;\n#endif", lastPC)
+	b.WriteString("      }\n")
+	if clocked {
+		b.WriteString("#if SNESRECOMP_BLOCK_TRACE_MODE == SNESRECOMP_BLOCK_TRACE_FULL\n    return complete;\n#else\n")
+	}
+	fmt.Fprintf(&b, "    cpu_trace_block(real, 0x%06Xu);\n    return 1;\n", lastPC)
+	if clocked {
+		b.WriteString("#endif\n")
+	}
+	b.WriteString("#else\n    (void)cpu; return 0;\n#endif")
 	return c.helper("counted_loop", "int", "CpuState *cpu", b.String())
 }

@@ -16,12 +16,15 @@ import (
 // CompactCatalog is shared by the emit workers in one regeneration pass.
 // Names depend on their definitions, independently of worker ordering.
 type CompactCatalog struct {
+	ClockWindows        bool // Compile resumable loops on clock-aware runtimes.
+	ClockHints          bool // Enable the optional literal checkpoint macro during final emission.
 	IndexedReturns      map[uint32][]*ir.ThreadedReturn
 	AutoScriptCalls     bool            // Preserve the automatic public-hook return ABI during every pass.
 	ScriptPublicEntries map[uint32]bool // selected opaque roots with a possible entered guest arm
 	ScriptCallSites     map[uint32]bool // exact 24-bit sites, either explicit or selected after pruning
 	ThreadedCalls       bool
 	emissionCounts      map[string]int
+	packedExecutor      *PackedExecutor
 	LookupPlans         map[ir.HandlerKey]*regions.LookupPlan
 	RegionState         map[ir.HandlerKey][]*regions.StatePlan
 	Effectiveness       *Effectiveness

@@ -11,6 +11,7 @@
  * interpreter loads under the translation and back. */
 
 #include <stdint.h>
+#include "snesrecomp/fixed_math.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -114,7 +115,7 @@ static inline uint16_t sr_upd77c25_subtract(uint16_t lhs, uint16_t rhs, unsigned
 }
 
 static inline uint32_t sr_upd77c25_product(uint16_t k, uint16_t l) {
-    return (uint32_t)((int32_t)(int16_t)k * (int32_t)(int16_t)l) << 1;
+    return sr_product16(k, l) << 1;
 }
 
 /* The cartridge's two ports, with the handshake the chip gives them. */

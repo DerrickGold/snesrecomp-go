@@ -8,6 +8,9 @@ SNESRECOMP_HOT_DISPATCH_BSS uint32_t g_sr_ppu_vram_dirty[128];
 bool g_sr_ppu_headless;
 SNESRECOMP_HOT_DISPATCH_BSS void (*g_sr_ppu_scanout_line)(const Ppu *ppu, int line);
 SrPpuScanoutSpan g_sr_ppu_scanout_span;
+#if SNESRECOMP_HDMA_REPEAT_FAST
+SNESRECOMP_HOT_DISPATCH_BSS uint32_t g_sr_ppu_repeated_scroll_writes, g_sr_ppu_repeated_window_writes;
+#endif
 SNESRECOMP_HOT_DISPATCH_BSS uint32_t g_sr_ppu_reg_gen, g_sr_ppu_cgram_gen, g_sr_ppu_oam_gen, g_sr_ppu_window_gen;
 #else
 #define SR_PPU_VRAM_DIRTY(i) ((void)0)
@@ -7755,12 +7758,39 @@ void ppu_dmaSingleFast(Ppu *ppu, uint8_t reg, const uint8_t *src, uint32_t bytes
  * fixed-source DMA, 1 otherwise; byte i goes to $2118 when i is even. */
 SNESRECOMP_HOT_VIDEO_DISPATCH(ppu_dmaVramFast)
 void ppu_dmaVramFast(Ppu *ppu, const uint8_t *src, uint32_t bytes, uint32_t step) {
+    /* Mode 7 packet tracking observes writes even when the data is unchanged. */
+    if (bytes && ppu->m7Packet && ppu->m7Packet->rows) ppu->m7PacketVramChanged = true;
     /* Games often re-send VRAM that hasn't changed, so a chunk is marked dirty
      * (and reconverted by the DS video) only when its contents really change. */
     if (ppu->vramRemapMode == 0u && ppu->vramIncrementOnHigh && ppu->vramIncrement == 1u &&
         step == 1u && (bytes & 1u) == 0u) {
         /* The usual word upload: low byte, then high byte, pointer +1 per word. */
         uint16_t pointer = ppu->vramPointer;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && \
+    (defined(__GNUC__) || defined(__clang__))
+        /* A dirty bit spans eight consecutive words. An aligned group can
+         * never cross the $7fff VRAM wrap, even when the transfer does.
+         * A borrowed source may alias VRAM and require word-by-word order. */
+        const uintptr_t from = (uintptr_t)src, to = (uintptr_t)ppu->vram;
+        if (bytes >= 16 && !(pointer & 7u) && !((from | to) & 3u) &&
+            (from < to ? to - from >= bytes : from - to >= sizeof ppu->vram)) {
+            do {
+                const unsigned index = pointer & 0x7fffu;
+                uint8_t *dst = __builtin_assume_aligned(&ppu->vram[index], 4);
+                const uint8_t *in = __builtin_assume_aligned(src, 4);
+                uint32_t a[4], b[4];
+                memcpy(a, in, sizeof a);
+                memcpy(b, dst, sizeof b);
+                if (a[0] != b[0] || a[1] != b[1] || a[2] != b[2] || a[3] != b[3]) {
+                    memcpy(dst, in, 16);
+                    SR_PPU_VRAM_DIRTY(index);
+                }
+                pointer += 8;
+                src += 16;
+                bytes -= 16;
+            } while (bytes >= 16);
+        }
+#endif
         for (uint32_t i = 0; i < bytes; i += 2u, src += 2, ++pointer) {
             const uint16_t index = pointer & 0x7fffu;
             const uint16_t word = (uint16_t)(src[0] | (src[1] << 8));

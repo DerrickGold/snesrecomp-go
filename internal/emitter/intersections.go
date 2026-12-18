@@ -70,6 +70,14 @@ func ShareIntersections(units map[string]string, results []*FunctionResult) (dec
 
 func ShareIntersectionsWithOptions(units map[string]string, results []*FunctionResult, stripEntryNames bool) (declarations, definitions string, stats IntersectionStats) {
 	owners := intersectionGraphs(results)
+	// Only compiler-proven resume edges are additional local transfers.
+	// Keep them separate from the guest CFG used for liveness and clocks.
+	resumes := make(map[*cfg.Graph]map[decoder.DecodeKey][]decoder.DecodeKey)
+	for _, r := range results {
+		if r != nil && r.CFG != nil && len(r.clockRestarts) > 0 {
+			resumes[r.CFG] = r.clockRestarts
+		}
+	}
 	entries := entryPlans(results)
 	decisions := make(map[*cfg.Graph]map[decoder.DecodeKey]decisionPlan)
 	budget := 0
@@ -99,7 +107,7 @@ func ShareIntersectionsWithOptions(units map[string]string, results []*FunctionR
 		block *intersectionBlock
 	}
 	for _, found := range perFile(files, func(file string) (found []candidate) {
-		for _, owner := range intersectionOwners(file, units[file], owners) {
+		for _, owner := range intersectionOwnersWithResumes(file, units[file], owners, resumes) {
 			owner.entryHeads = entries[owner.name]
 			owner.decisions = decisions[owners[owner.name]]
 			owner.selections = plans[owners[owner.name]]
@@ -299,6 +307,9 @@ func sortedIntersectionLabels(blocks map[string]*intersectionBlock) []string {
 // successors against the decoded graph. Compact passes may have changed a
 // block's representation. The matched native body must still be exact.
 func intersectionOwners(file, source string, graphs map[string]*cfg.Graph) []*intersectionOwner {
+	return intersectionOwnersWithResumes(file, source, graphs, nil)
+}
+func intersectionOwnersWithResumes(file, source string, graphs map[string]*cfg.Graph, resumes map[*cfg.Graph]map[decoder.DecodeKey][]decoder.DecodeKey) []*intersectionOwner {
 	var owners []*intersectionOwner
 	for id, match := range compactFunction.FindAllStringSubmatchIndex(source, -1) {
 		name := source[match[2]:match[3]]
@@ -352,6 +363,9 @@ func intersectionOwners(file, source string, graphs map[string]*cfg.Graph) []*in
 				key: key, guests: graph.Blocks[key].Successors,
 				label: tag, body: body[loc[1]:limit], owner: owner,
 				span: compactRegionBlock{begin: start + loc[0], statements: start + loc[1], end: start + limit},
+			}
+			if extra := resumes[graph][key]; len(extra) > 0 {
+				block.guests = append(block.guests[:len(block.guests):len(block.guests)], extra...)
 			}
 			owner.blocks[tag] = block
 			ordered = append(ordered, block)
