@@ -6,6 +6,10 @@ separates ordinary generation, compact defaults, shipping settings and
 experiments. Start from the same ROM, bank files, compiler and runtime
 revision. Keep derived artifacts inside the consuming project's build tree.
 
+For a worked example, see the [F-Zero comparison](COMPARISON.md). It
+separates generated object sizes, linked sections, captured routine costs
+and whole-program measurements, and records which hooks each test used.
+
 ## Measure recovery of hand-written replacements
 
 Inventory every registration by bank, guest address, widths, implementation

@@ -6,7 +6,8 @@ with a C11 API. Your project supplies the ROM, bank configuration, frame
 loop and frontend.
 
 [Project goals](#project-goals) · [Choosing a toolchain](#choosing-a-toolchain) ·
-[Quick start](#quick-start) · [Cartridge support](#cartridge-support) ·
+[F-Zero benchmarks](docs/COMPARISON.md) · [Quick start](#quick-start) ·
+[Cartridge support](#cartridge-support) ·
 [Build and optimization flags](#build-and-optimization-flags) ·
 [Runtime and toolchain settings](docs/BUILD_FLAGS.md) ·
 [Command examples](docs/WORKFLOWS.md) · [Runner SDK](runtime/docs/README.md)
@@ -43,6 +44,14 @@ target hardware to check frame times.
 | A custom port with control over generated code, memory use and the frontend | **snesrecomp-go** gives you the C generator, runner and tools to [measure your changes](docs/OPTIMIZATION_HANDOVER.md). |
 | A port with more of the application set up for you | [RetroPortingToolKit/SNESRecomp](https://github.com/RetroPortingToolKit/snesrecomp) offers [project scaffolding](https://github.com/RetroPortingToolKit/snesrecomp/blob/main/docs/GETTING_STARTED.md), [shared launcher support](https://github.com/RetroPortingToolKit/snesrecomp/blob/main/docs/LAUNCHER_DESIGN.md) and an [interpreter fallback](https://github.com/RetroPortingToolKit/snesrecomp/blob/main/docs/MULTI_TIER.md) while you expand coverage. Features such as rollback multiplayer still need game-specific integration. |
 | A hardware backend for game code you already write or generate | [sp00nznet/snesrecomp](https://github.com/sp00nznet/snesrecomp) provides a linkable C library with SNES hardware emulation and 65816 helpers. |
+
+The [F-Zero benchmarks](docs/COMPARISON.md) compare `snesrecomp-go` and
+RetroPortingToolKit (RPTK) on the same attract race. In a 4 MiB DS
+emulator, 11 compiled routines cost an estimated **18,413 ARM9 cycles
+per frame** with our generic settings and **96,621** with RPTK's lean
+settings. Two map routines dominated the sample. The DS test used a
+substitute runtime for RPTK. The report also compares complete desktop
+programs on an Apple M2.
 
 ## What's included
 
