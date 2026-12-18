@@ -134,6 +134,12 @@ typedef struct PpuDecoded4bppRow {
     uint32_t pixels;
 } PpuDecoded4bppRow;
 
+/* SNESRECOMP_PPU_HARDWARE_ONLY: the platform draws every scanline from the
+ * PPU registers and memory. There is no CPU line renderer (render_line and
+ * ppu_renderPlatformLine), so struct Ppu leaves out the workspace that only
+ * that renderer reads. The CPU sampler behind explicit background views,
+ * guards, OBJ parts and capture aprons stays available with its caches. */
+
 /* The same planar source bytes always expand to the same pixels, so the
  * bounded cache can reuse a slot without retaining the source VRAM address. */
 #if SNESRECOMP_PPU_HARDWARE_ONLY
@@ -356,9 +362,13 @@ struct Ppu {
     /* Both palette representations are refreshed on the same CGRAM writes
      * and rebuilt together before the native scanline color pass. */
     uint32_t cgramRgb[kPpuCgramEntries];
+#if !SNESRECOMP_PPU_HARDWARE_ONLY
     uint32_t cgramColorMath[kPpuCgramEntries];
+#endif
     bool cgramRgbValid;
+#if !SNESRECOMP_PPU_HARDWARE_ONLY
     PpuPixelPrioBufs bgBuffers[2], objBuffer;
+#endif
     /* Dense hardware-shaped 128-bit eligibility for every signed scanline the
      * renderer can expose. Rebuilt lazily after OAM geometry changes, then
      * consumed in hardware rotation order. */
@@ -367,19 +377,26 @@ struct Ppu {
     PpuObjSampleCache objSampleCache[kPpuObjSampleCacheCount];
     PpuVirtualSampleCache virtualSampleCache[2];
     PpuMode7SampleCache mode7SampleCache;
+#if !SNESRECOMP_PPU_HARDWARE_ONLY
     PpuNativeLineScratch nativeLineScratch;
+#endif
     PpuDecoded4bppRow decoded4bppRows[kPpuDecodedRowCacheEntries];
     /* Low 16 bits are the source word; high 16 bits hold eight 2-bit pixels. */
     uint32_t decoded2bppRows[kPpuDecodedRowCacheEntries];
+#if !SNESRECOMP_PPU_HARDWARE_ONLY
+    /* Unused by any build; kept so that other layouts do not change. */
     PpuPixelPrioBufs overlayBuffers[kPpuOverlaySource_Count];
     uint8_t overlayVirtualBands[2][kPpuBufWidth];
     PpuPixelPrioBufs overlayObjFullAddBuffer;
+#endif
     PpuOverlayCapture overlayCaptures[kPpuOverlaySource_Count];
     uint8_t overlayObjRelocatedFirst, overlayObjRelocatedCount;
     PpuObjRangeCapture objRangeCapture;
     PpuObjRangeCapture objWinnerCapture;
     bool objColorTransformsActive;
+#if !SNESRECOMP_PPU_HARDWARE_ONLY
     SrPpuObjColorTransform objColorTransforms[128];
+#endif
     SrPpuObjAttributeCapture objAttributes;
     uint32_t renderPitch;
     uint32_t renderHeight;
@@ -387,7 +404,9 @@ struct Ppu {
     uint32_t authenticRenderPitch;
     uint32_t authenticRenderHeight;
     uint8_t *authenticRenderBuffer;
+#if !SNESRECOMP_PPU_HARDWARE_ONLY
     uint16_t authenticHScroll[2][kPpuYPixels];
+#endif
     int16_t authenticObjOffsetX;
     uint8_t authenticHScrollMask;
     uint32_t overlayRenderPitch[kPpuOverlaySource_Count];
@@ -399,7 +418,9 @@ struct Ppu {
     uint8_t overlayRenderMaybeDirty[kPpuOverlaySource_Count];
     /* Derived, frame-local clear ownership; never serialized. A row is
      * consumed on its first render, so repeated lines still clear normally. */
+#if !SNESRECOMP_PPU_HARDWARE_ONLY
     uint8_t objOverlayPrecleared[kPpuBufHeight];
+#endif
     uint64_t objOverlayClearBindingGeneration;
     uint8_t overlayRenderContentMask[kPpuOverlaySource_Count];
     SrPpuBgPacket *backgroundPacket; /* Borrowed only inside scanout. */
@@ -408,9 +429,13 @@ struct Ppu {
     uint16_t backgroundPaletteCgram[3][256];
     uint32_t backgroundPaletteKey[3];
     bool hdMode7, scale2xBg1, scaledBg1Content;
+#if !SNESRECOMP_PPU_HARDWARE_ONLY
     uint32_t scale2xRows[3][kPpuBufWidth];
+#endif
     uint8_t m7OverlayMaybeDirty;
+#if !SNESRECOMP_PPU_HARDWARE_ONLY
     uint8_t m7OverlayDirtyRows[kPpuBufHeight];
+#endif
     uint8_t *m7OverlayBuffer;
     uint32_t m7OverlayPitch;
     uint32_t m7OverlayHeight;
@@ -421,7 +446,9 @@ struct Ppu {
     /* Host-output binding epoch. Derived state: not serialized. */
     uint64_t surfaceBindingGeneration;
     uint8_t brightnessMult[63], brightnessMultHalf[64];
-    uint8_t mosaicModulo[kPpuXPixels];
+#if !SNESRECOMP_PPU_HARDWARE_ONLY
+    uint8_t mosaicModulo[kPpuXPixels]; /* unused by any build */
+#endif
     void *pad2;
 
     uint16_t cgram[kPpuCgramEntries];
@@ -560,9 +587,11 @@ void ppu_handleVblank(Ppu *);
 void ppu_runLine(Ppu *, int);
 
 #if defined(SNESRECOMP_PLATFORM_HOOKS)
+#if !SNESRECOMP_PPU_HARDWARE_ONLY
 /* Render the current scanout line's 256 native pixels as 0x00RRGGBB.
  * Uses the live register and memory state without advancing the beam or HDMA. */
 void ppu_renderPlatformLine(Ppu *, int line, uint32_t row[256]);
+#endif
 void ppu_dmaVramLowReadFast(Ppu *ppu, uint8_t *dst, uint32_t bytes);
 void ppu_dmaVramFast(Ppu *ppu, const uint8_t *src, uint32_t bytes, uint32_t step);
 void ppu_dmaSingleFast(Ppu *ppu, uint8_t reg, const uint8_t *src, uint32_t bytes, uint32_t step);

@@ -152,7 +152,9 @@ static uint32_t pack_color_math(uint16_t color) {
 static void update_cgram_color(Ppu *ppu, unsigned index) {
     const uint16_t color = ppu->cgram[index];
     ppu->cgramRgb[index] = color_rgb(ppu, color);
+#if !SNESRECOMP_PPU_HARDWARE_ONLY
     ppu->cgramColorMath[index] = pack_color_math(color);
+#endif
 }
 
 static void rebuild_cgram_rgb(Ppu *ppu) {
@@ -276,7 +278,9 @@ void ppu_reset(Ppu *ppu) {
     for (int source = 0; source < kPpuOverlaySource_Count; ++source)
         ppu->overlayRenderMaybeDirty[source] = overlays[source] != NULL;
     ppu->m7OverlayMaybeDirty = m7 != NULL;
+#if !SNESRECOMP_PPU_HARDWARE_ONLY
     if (m7) memset(ppu->m7OverlayDirtyRows, 1, sizeof(ppu->m7OverlayDirtyRows));
+#endif
     ppu->lastBrightnessMult = 0xffu;
     ppu->vramIncrement = 1u;
     reset_layer_policy(ppu);
@@ -470,10 +474,13 @@ bool PpuSetAuthenticCameraFrame(Ppu *ppu, uint8_t mask,
         ((mask & kPpuAuthenticCameraLayer_Bg1) != 0u && bg1 == NULL) ||
         ((mask & kPpuAuthenticCameraLayer_Bg2) != 0u && bg2 == NULL) ||
         obj_offset_x < INT16_MIN || obj_offset_x > INT16_MAX) return false;
+#if !SNESRECOMP_PPU_HARDWARE_ONLY
+    /* Only the CPU line renderer reads the scroll rows. */
     if ((mask & kPpuAuthenticCameraLayer_Bg1) != 0u)
         memcpy(ppu->authenticHScroll[0], bg1, sizeof(ppu->authenticHScroll[0]));
     if ((mask & kPpuAuthenticCameraLayer_Bg2) != 0u)
         memcpy(ppu->authenticHScroll[1], bg2, sizeof(ppu->authenticHScroll[1]));
+#endif
     ppu->authenticHScrollMask = mask;
     ppu->authenticObjOffsetX = (int16_t)obj_offset_x;
     return true;
@@ -584,8 +591,11 @@ void PpuPreclearObjOverlay(Ppu *ppu) {
             memset(ppu->objAttributes.pixels[band] + (size_t)first * pitch, 0,
                    (size_t)(attribute_end - first) * pitch);
     }
+#if !SNESRECOMP_PPU_HARDWARE_ONLY
+    /* Only the CPU line renderer consumes the precleared rows. */
     memset(ppu->objOverlayPrecleared, 0, sizeof(ppu->objOverlayPrecleared));
     memset(ppu->objOverlayPrecleared + first, 1, (size_t)(end - first));
+#endif
     ppu->objOverlayClearBindingGeneration = ppu->surfaceBindingGeneration;
 }
 
@@ -711,7 +721,10 @@ bool PpuSetObjColorTransforms(Ppu *ppu,const SrPpuObjColorTransform *transforms,
         if(transforms[i].multiply[c]>SR_PPU_OBJ_COLOR_MULTIPLY_MAX || transforms[i].add[c]>255)return false;
         active|=transforms[i].multiply[c]!=256 || transforms[i].add[c]!=0;
     }
+#if !SNESRECOMP_PPU_HARDWARE_ONLY
+    /* Only the CPU line renderer applies the transforms. */
     if(count)memcpy(ppu->objColorTransforms,transforms,sizeof(ppu->objColorTransforms));
+#endif
     ppu->objColorTransformsActive=active;return true;
 }
 
@@ -738,7 +751,9 @@ bool PpuBindMode7OverlaySurface(Ppu *ppu, uint8_t *pixels, size_t pitch,
     ppu->m7OverlayHeight = pixels != NULL ? height : 0u;
     ppu->m7OverlayScale = pixels != NULL ? scale : 0u;
     ppu->m7OverlayMaybeDirty = pixels != NULL;
+#if !SNESRECOMP_PPU_HARDWARE_ONLY
     if (pixels) memset(ppu->m7OverlayDirtyRows, 1, sizeof(ppu->m7OverlayDirtyRows));
+#endif
     ppu->scaledBg1Content = false;
     if (pixels == NULL) memset(&ppu->m7Override, 0, sizeof(ppu->m7Override));
     note_surface_binding(ppu);
@@ -2172,6 +2187,7 @@ static void background_packet_begin_row(Ppu *ppu, unsigned source, int screen_y,
         !SrPpuBgPacket_AllocatePixels(packet, source, (unsigned)y)) meta[0] = 0;
 }
 
+#if !SNESRECOMP_PPU_HARDWARE_ONLY
 static void clear_overlay_row(Ppu *ppu, int source, int screen_y, bool defer) {
     PpuOverlayCapture *capture = &ppu->overlayCaptures[source];
     bool active = capture->x1 > capture->x0 && capture->y1 > capture->y0;
@@ -2283,6 +2299,7 @@ static void write_overlay(Ppu *ppu, int source, int x, int y,
         write_obj_attribute(ppu, x, y, (unsigned)band, row, origin);
     ppu->overlayRenderContentMask[source] |= (uint8_t)(1u << band);
 }
+#endif
 
 static bool source_visible_on_screen(const Ppu *ppu, int source, bool sub,
                                      int x) {
@@ -2603,6 +2620,7 @@ static bool capture_is_deferred(const PpuOverlayCapture *capture) {
                               kPpuOverlayFlag_MarkVisibleMainWinner)) != 0u;
 }
 
+#if !SNESRECOMP_PPU_HARDWARE_ONLY
 static void capture_obj_sources(Ppu *ppu, int x, int y, int obj_offset) {
     PpuOverlayCapture *capture =
         &ppu->overlayCaptures[kPpuOverlaySource_Obj];
@@ -2804,6 +2822,7 @@ static void resolve_screen_pair(Ppu *ppu, int x, int y, bool capture,
         *unremoved_sub_out = unremoved_sub;
     }
 }
+#endif
 
 static uint16_t final_color(Ppu *ppu, int x, const SrPpuPixel *main,
                             const SrPpuPixel *sub) {
@@ -2899,6 +2918,7 @@ static uint32_t mode7_override_rgb(Ppu *ppu, int x, uint32_t art,
     return rgb;
 }
 
+#if !SNESRECOMP_PPU_HARDWARE_ONLY
 /* Filter only winning BG1 pixels. Zero marks a sprite, menu, window or
  * missing neighbor. The one-row delay lets Scale2x see the actual next
  * scanline, including its scroll and palette changes. Unchanged quadrants
@@ -2938,9 +2958,11 @@ static void scale2x_bg1_line(Ppu *ppu, int y, int row, int origin, int width) {
         }
     }
 }
+#endif
 
 typedef struct Mode7SubpixelOffset { uint32_t x, y; } Mode7SubpixelOffset;
 
+#if !SNESRECOMP_PPU_HARDWARE_ONLY
 /* Sample the native affine plane on a 4x4 grid and box-filter each group
  * of four samples into one of the four output quadrants. Resolve other
  * sources once per original pixel so objects and windows stay pixel aligned. */
@@ -2991,6 +3013,7 @@ static void hd_mode7_cell(Ppu *ppu, int x, int y, uint32_t px, uint32_t py,
         }
     }
 }
+#endif
 
 static bool capture_mode7_packet_line(Ppu *ppu, int screen_y, unsigned row,
         int origin, int width, bool native) {
@@ -3153,6 +3176,7 @@ static bool capture_mode7_packet_line(Ppu *ppu, int screen_y, unsigned row,
     return true;
 }
 
+#if !SNESRECOMP_PPU_HARDWARE_ONLY
 static void render_mode7_override_line(Ppu *ppu, int screen_y) {
     unsigned scale = ppu->m7OverlayScale;
     int row = output_row(ppu, screen_y);
@@ -3290,6 +3314,7 @@ static void render_mode7_override_line(Ppu *ppu, int screen_y) {
         }
     }
 }
+#endif
 
 /* Native scanlines have no reason to build a separate pixel record for every
  * BG layer.  A packed resolved pixel keeps the CGRAM index, priority rank, and
@@ -4944,6 +4969,7 @@ static void native_resolve_obj(Ppu *SR_RESTRICT ppu, int screen_y,
     }
 }
 
+#if !SNESRECOMP_PPU_HARDWARE_ONLY
 static uint32_t native_final_rgb(const Ppu *ppu, uint16_t main, uint16_t sub,
                                  bool clipped, unsigned math_enabled,
                                  bool add_subscreen, bool subtract, bool half) {
@@ -4977,6 +5003,7 @@ static uint32_t native_final_rgb(const Ppu *ppu, uint16_t main, uint16_t sub,
            ((uint32_t)map[(channels >> 6) & 63u] << 8) |
            map[channels >> 12];
 }
+#endif
 
 static uint16_t native_obj_cache_pixel(const PpuObjSampleCache *cache, int x) {
     PpuZbufType encoded;
@@ -4990,6 +5017,7 @@ static uint16_t native_obj_cache_pixel(const PpuObjSampleCache *cache, int x) {
     return native_pack_pixel(palette, rank, kPpuOverlaySource_Obj);
 }
 
+#if !SNESRECOMP_PPU_HARDWARE_ONLY
 static uint32_t transform_obj_color(Ppu *ppu,int x,int y,uint32_t argb) {
     if(!ppu->objColorTransformsActive)return argb;
     PpuObjSampleCache *cache=get_scene_obj_sample_cache(ppu,y,0,0,0,0,0);
@@ -5006,6 +5034,7 @@ static uint32_t transform_obj_color(Ppu *ppu,int x,int y,uint32_t argb) {
     }
     return result;
 }
+#endif
 
 static void write_obj_attribute(Ppu *ppu, int x, int y, unsigned band,
                                 int row, int origin) {
@@ -5168,6 +5197,7 @@ static uint32_t native_overlay_color(const NativeOverlayLinePlan *plan,
     return plan->colors[palette] | plan->color_or;
 }
 
+#if !SNESRECOMP_PPU_HARDWARE_ONLY
 static void native_write_overlay_packed(
         Ppu *ppu, int source, int x, uint16_t packed,
         uint8_t semantic_band, NativeOverlayLinePlan *plan) {
@@ -5196,6 +5226,7 @@ static void native_write_overlay_packed(
     }
     ppu->overlayRenderContentMask[source] |= bit;
 }
+#endif
 
 /* Resolve authored tiles once per tile run directly into the BG capture.
  * Ordinary export skips the owned bands, so no completed frame is repainted.
@@ -5521,6 +5552,7 @@ static void native_resolve_wide_tiled_layers(Ppu *ppu, int screen_y,
     }
 }
 
+#if !SNESRECOMP_PPU_HARDWARE_ONLY
 static bool render_native_wide_line(Ppu *ppu, int screen_y,
         uint32_t *row, int origin, bool dual_authentic,
         uint32_t *authentic_row, int authentic_origin, bool extract_bg3) {
@@ -6822,6 +6854,7 @@ static bool authentic_sampling_matches(const Ppu *ppu, int screen_y) {
     }
     return true;
 }
+#endif
 
 /* Scanout overwrites the active span. Clear only its guard columns, avoiding
  * a full-width zero pass immediately followed by full-width RGB stores. */
@@ -6833,6 +6866,7 @@ static void clear_rgb_guards(uint32_t *row, size_t pitch, int left, int right) {
     if (right < width) memset(row + right, 0, pitch - (size_t)right * sizeof(*row));
 }
 
+#if !SNESRECOMP_PPU_HARDWARE_ONLY
 static bool render_line_to(Ppu *ppu, int screen_y, uint8_t *buffer,
                            size_t pitch, uint32_t height,
                            bool capture, bool authentic) {
@@ -7102,6 +7136,7 @@ static void render_line(Ppu *ppu, int line) {
     if (!authentic_done) render_authentic(ppu, screen_y);
     render_mode7_override_line(ppu, screen_y);
 }
+#endif
 
 static uint32_t *background_packet_view_row(Ppu *ppu,
         const SrPpuBackgroundViewRequest *view, unsigned y, uint32_t fill) {
@@ -7515,6 +7550,7 @@ bool PpuRenderNativeBackgroundView(Ppu *ppu,
 }
 
 #if defined(SNESRECOMP_PLATFORM_HOOKS)
+#if !SNESRECOMP_PPU_HARDWARE_ONLY
 void ppu_renderPlatformLine(Ppu *ppu, int line, uint32_t row[256])
 {
     if (PPU_forcedBlank(ppu)) {
@@ -7539,6 +7575,7 @@ void ppu_renderPlatformLine(Ppu *ppu, int line, uint32_t row[256])
         row[x] = color_rgb(ppu, final_color(ppu, x, &main, &sub));
     }
 }
+#endif
 #endif
 
 SNESRECOMP_HOT_VIDEO(ppu_runLine)

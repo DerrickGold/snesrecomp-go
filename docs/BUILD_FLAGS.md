@@ -274,6 +274,7 @@ those settings change. Defaults live in
 | `SNESRECOMP_LOCAL_DSP` | `1`. Disable local audio DSP clocking only if a host implements it. |
 | `SNESRECOMP_EXTERNAL_SPC_PC_HISTOGRAM` | `0`. Omit built-in SPC counter storage when the host provides it. |
 | `SNESRECOMP_DSP1_DIRECT_PROJECTION` | Enable the cartridge projection API for the guarded projection IR path with a compatible native program. |
+| `SNESRECOMP_PPU_HARDWARE_ONLY` | `0`. With platform hooks, the platform draws every scanline from PPU state: `ppu_runLine` forwards to the scanout hook and there is no CPU line renderer (`ppu_renderPlatformLine` is absent). `struct Ppu` then omits the renderer's workspace (about 40 KB on a 32-bit target) and keeps one decoded-row entry. Explicit background views, guards, OBJ parts and capture aprons still use the CPU sampler. Every translation unit that includes `ppu.h` must use the same setting. |
 
 Placement macros default to ordinary placement or inherit their category.
 The port supplies section attributes and a matching linker layout.
