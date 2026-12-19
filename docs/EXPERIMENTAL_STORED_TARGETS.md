@@ -24,6 +24,14 @@ address references, not proof that a gameplay path reaches them. A matching
 field offset does not establish its data bank, record identity, writer order
 or lifetime. A word on the stack can also be data rather than a return address.
 
+With `--experimental-stored-targets`, the decoder looks for a return word
+pushed by `PEA` or `PER` up to 16 instructions before `JMP (addr)` or
+`JMP (addr,X)`. This straight-line scan stops at other control transfers,
+stack pointer changes and direct stack stores that overlap the word. An
+indexed store with an unknown address can still overwrite it. Check the
+candidate before removing a manual entry. The separate
+`--experimental-pushed-tables` switch does not enable this scan.
+
 Generated calls retain native memory and stack operations and select M/X from
 live CPU state. Do not copy speculative candidates into a closed dispatch table
 or treat them as proven analysis-database facts. The

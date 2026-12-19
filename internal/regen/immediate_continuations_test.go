@@ -8,6 +8,20 @@ import (
 	"testing"
 )
 
+func TestOverwrittenContinuationDoesNotDemandInvalidCode(t *testing.T) {
+	// STA 1,S replaces the whole pushed word. Trying to emit the old
+	// continuation at the last byte of the bank would truncate the LDA.
+	opts := promotedOptions(t, map[uint32][]byte{
+		0x8000: {0xf4, 0xfe, 0xff, 0x83, 0x01, 0x6c, 0x98, 0},
+		0xffff: {0xa9},
+	}, "func Root 8000 entry_mx:0,0\n")
+	opts.PromotedReport = ""
+	opts.ExperimentalStoredTargets = true
+	if _, err := Run(opts); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestImmediateContinuationReentersDiscoveryAfterBudgetStop(t *testing.T) {
 	for _, tt := range []struct {
 		name, extra   string
@@ -29,7 +43,8 @@ func TestImmediateContinuationReentersDiscoveryAfterBudgetStop(t *testing.T) {
 			copy(image, []byte{0xa9, 0, 0x85, 0x85, 0x98, 0x38, 0x20, 0, 0x81, 0x60})
 			copy(image[0x100:], []byte{0xb0, 0x0b, 0xf4, 0xff, 0x83, 0xa2, 0, 0x40, 0xca, 0xd0, 0xfd, 0x60, 0xea,
 				0xf4, 0xff, 0x81, 0x6c, 0x98, 0})
-			copy(image[0x200:], []byte{0x20, 0, 0x83, 0xf4, 8, 0x82, 0x6c, 0x98, 0, 0x60})
+			// The next continuation has a store and index setup between PEA and JMP.
+			copy(image[0x200:], []byte{0x20, 0, 0x83, 0xf4, 0x0c, 0x82, 0x99, 0x26, 0, 0xaa, 0x6c, 0x98, 0, 0x60})
 			image[0x300], image[0x400], image[0x500] = 0x60, 0x60, 0x60
 			romPath := filepath.Join(dir, "fixture.sfc")
 			if err := os.WriteFile(romPath, image, 0600); err != nil {
@@ -55,7 +70,7 @@ func TestImmediateContinuationReentersDiscoveryAfterBudgetStop(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				for _, pc := range []uint16{0x8200, 0x8209, 0x8300} {
+				for _, pc := range []uint16{0x8200, 0x820d, 0x8300} {
 					for m := 0; m < 2; m++ {
 						for x := 0; x < 2; x++ {
 							name := fmt.Sprintf("RecompReturn bank_00_%04X_M%dX%d(CpuState *cpu) {", pc, m, x)

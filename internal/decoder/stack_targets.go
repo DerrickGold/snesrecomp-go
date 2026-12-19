@@ -40,39 +40,75 @@ func (g *Graph) LongCallContinuation(push *DecodedInstruction) (uint32, bool) {
 	return push.Instruction.Address&0xff0000 | uint32(uint16(per.Instruction.Operand+1)), true
 }
 
+// Instructions allowed between a pushed continuation and its jump: enough to
+// fetch a command, select a handler and scale the index.
+const continuationWindow = 16
+
+// reachesIndirectJump follows the straight line after an address push to a
+// short indirect jump. The instructions between them usually compute the
+// index of the handler. An unknown indexed store may alias the stack, so
+// this is evidence for a possible entry only. Stop on a known overwrite,
+// a change of the stack pointer or any other control transfer.
+func (g *Graph) reachesIndirectJump(push *DecodedInstruction) bool {
+	d := push
+	for n := 0; n <= continuationWindow; n++ {
+		i := d.Instruction
+		if len(d.Successors) != 1 {
+			return false
+		}
+		key := d.Successors[0]
+		if key.PC != i.Address&0xff0000|uint32(uint16(i.Address+uint32(i.Length))) {
+			return false
+		}
+		d = g.Instructions[key]
+		if d == nil || d.Instruction == nil {
+			return false
+		}
+		i = d.Instruction
+		if i.Opcode == 0x6c || i.Opcode == 0x7c {
+			return true
+		}
+		if transfersControl(i) {
+			return false
+		}
+		// The pushed word occupies S+1 and S+2. A 16-bit STA 0,S
+		// also overwrites its low byte.
+		if i.Mnemonic == "STA" && i.Mode == cpu65816.STK &&
+			i.Operand <= 2 && (i.Operand != 0 || d.Key.M == 0) {
+			return false
+		}
+		switch i.Mnemonic {
+		case "PEA", "PER", "PEI", "PHA", "PHX", "PHY", "PHB", "PHK", "PHD", "PHP",
+			"PLA", "PLX", "PLY", "PLB", "PLD", "PLP", "TXS", "TCS", "XCE", "MVN", "MVP":
+			return false
+		}
+	}
+	return false
+}
+
 // PushedReturnTargets inventories constant address words still on the stack
 // at an RTS. These are open address-taken roots, NOT a closed edge proof: an
 // older word may be a later continuation, or ordinary data. Runtime RTS keeps
 // consuming the real stack and dispatching on live M/X. No call, return, or
 // memory write is replaced by this inventory.
 //
-// Calls, arbitrary stack movement and possible stack aliases kill evidence.
+// In the stack walk, calls, stack movement and possible aliases kill evidence.
 // Bounded states converge through small initialization loops without guessing
 // a canonical register width. Overflow abandons the loop-dependent query, not
-// its checks or the independent immediate PEA/PER + indirect-JMP inventory.
+// its checks or the independent PEA/PER + indirect-JMP inventory.
 func PushedReturnTargets(g *Graph) []uint32 {
-	// A large unrelated loop must not erase a trivially address-taken software
-	// call continuation elsewhere in the region. Enumerate every immediate
-	// envelope first, without using a traversal budget or retaining a sampled
-	// prefix. Short indirect jumps preserve PB; a long jump needs a separate
-	// return-bank/RTL model and is deliberately not part of this fast query.
-	immediate := make(map[uint32]bool)
+	// Scan each push independently so an unrelated loop cannot exhaust the
+	// traversal budget before we reach it. Short indirect jumps preserve PB.
+	// A long jump needs a separate return-bank/RTL model.
+	continuations := make(map[uint32]bool)
 	for _, key := range g.Order {
 		d := g.Instructions[key]
 		if d == nil || d.Instruction == nil {
 			continue
 		}
 		i := d.Instruction
-		if i.Mnemonic != "PEA" && i.Mnemonic != "PER" {
-			continue
-		}
-		fallthroughPC := i.Address&0xff0000 | uint32(uint16(i.Address+uint32(i.Length)))
-		for _, key := range d.Successors {
-			next := g.Instructions[key]
-			if next != nil && next.Instruction != nil && key.PC == fallthroughPC &&
-				(next.Instruction.Opcode == 0x6c || next.Instruction.Opcode == 0x7c) {
-				immediate[i.Address&0xff0000|uint32(uint16(i.Operand)+1)] = true
-			}
+		if (i.Mnemonic == "PEA" || i.Mnemonic == "PER") && g.reachesIndirectJump(d) {
+			continuations[i.Address&0xff0000|uint32(uint16(i.Operand)+1)] = true
 		}
 	}
 	type lane struct {
@@ -98,7 +134,7 @@ func PushedReturnTargets(g *Graph) []uint32 {
 	}
 	seen := make(map[state]bool)
 	targets := make(map[uint32]bool)
-	for pc := range immediate {
+	for pc := range continuations {
 		targets[pc] = true
 	}
 	for len(queue) > 0 {
@@ -109,7 +145,7 @@ func PushedReturnTargets(g *Graph) []uint32 {
 		}
 		seen[s] = true
 		if len(seen) > 8192 {
-			return sortedPushedTargets(immediate)
+			return sortedPushedTargets(continuations)
 		}
 		d := g.Instructions[s.key]
 		if d == nil || d.Instruction == nil {
