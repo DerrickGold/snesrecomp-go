@@ -21,6 +21,7 @@ type CompactDispatchSite struct {
 	SourcePC, TracePC uint32
 	Divisor           uint8
 	UseY              bool
+	Long              bool // a bank byte is present even in parallel tables
 	Frame             CompactDispatchFrame
 }
 
@@ -120,7 +121,8 @@ enum {
     SR_DISPATCH_JSR,
     SR_DISPATCH_PUSHED_8,
     SR_DISPATCH_PUSHED_16,
-    SR_DISPATCH_Y = 4
+    SR_DISPATCH_Y = 4,
+    SR_DISPATCH_LONG = 8
 };
 
 static uint16 sr_dispatch_index(const CpuState *cpu, const SrCompactDispatchSite *site) {
@@ -133,7 +135,7 @@ static void sr_dispatch_bank(CpuState *cpu, const SrCompactDispatchSite *site, u
 #if SNESRECOMP_SEMANTIC_DISPATCH_TRACE
     cpu_trace_resolved_dispatch(cpu, address, site->trace_pc);
 #endif
-    const uint8 target_bank = site->divisor == 3 ? (uint8)(address >> 16) : cpu_near_bank(cpu, (uint8)(address >> 16));
+    const uint8 target_bank = (site->mode & SR_DISPATCH_LONG) ? (uint8)(address >> 16) : cpu_near_bank(cpu, (uint8)(address >> 16));
     cpu_trace_pb_change(cpu, 0, cpu->PB, target_bank, CPU_TR_JSL);
     cpu->PB = target_bank;
 }
@@ -212,6 +214,9 @@ NOINLINE RecompReturn sr_compact_dispatch_tail(CpuState *cpu, const SrCompactDis
 			fmt.Fprintf(c, "    %s,\n", reference)
 		}
 		mode := [...]string{"SR_DISPATCH_TAIL", "SR_DISPATCH_JSR", "SR_DISPATCH_PUSHED_8", "SR_DISPATCH_PUSHED_16"}[table.site.Frame]
+		if table.site.Long {
+			mode += " | SR_DISPATCH_LONG"
+		}
 		if table.site.UseY {
 			mode += " | SR_DISPATCH_Y"
 		}

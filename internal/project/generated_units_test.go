@@ -47,9 +47,10 @@ func syntheticGeneratedROM() []byte {
 	put(0x0070, 0xe6, 0x12, 0x60) // shared continuation: INC $12; RTS
 	put(0x0080, 0x80, 0x0e)       // Parent: BRA $8090
 	put(0x0090, 0xe6, 0x13, 0x60) // region continuation: INC $13; RTS
-	put(0x00a0, 0x40)             // native NMI: RTI
+	put(0x00a0, 0x5c, 0, 0x81, 1) // native NMI: JML $01:8100, with no paired host return
 	put(0x00b0, 0x40)             // native IRQ: RTI
 	put(0x8000, 0xe6, 0x14, 0x6b) // $01:8000 Far: INC $14; RTL
+	put(0x8100, 0xe6, 0x16, 0x40) // NMI handler: INC $16; RTI
 	// A plainly LoROM header, so mapping cannot drift to the HiROM candidate.
 	image[0x7fc0] = 'S'
 	image[0x7fd5] = 0x20
@@ -124,7 +125,7 @@ static int enter(void (*alias)(CpuState *), int m, int x, int interrupt) {
 
 int main(void) {
   g_rom = g_synthetic_rom;
-  for (unsigned address = 0x10; address <= 0x14; ++address) g_ram[address] = 0;
+  for (unsigned address = 0x10; address <= 0x17; ++address) g_ram[address] = 0;
   /* Leaf, Gated, the shared tail (via RootA and RootB), the region, Far. */
   g_host_predicate = true;
   if (enter(I_RESET, 1, 1, 0)) return 1;
@@ -139,6 +140,7 @@ int main(void) {
   if (g_host_routine_calls != 2 || g_host_gated_calls != 1 || g_ram[0x11] != 1)
     return failed("HLE with its predicate false");
   if (enter(I_NMI, 0, 0, 1) || enter(I_IRQ, 0, 0, 1)) return 1;
+  if (g_ram[0x16] != 1 || g_ram[0x17]) return failed("NMI handler must run exactly once");
   /* Named aliases compiled in other units, used through funcs.h. */
   void (*aliases[])(CpuState *) = { Far, Leaf, HostRoutineSite, Gated, RootA, RootB, Parent };
   (void)aliases;

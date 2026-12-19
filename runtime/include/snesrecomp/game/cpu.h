@@ -758,9 +758,10 @@ RecompReturn cpu_dispatch_pc_from(CpuState *cpu, uint32 pc24,
 /* Outlined generated tail: low 16 entry bits carry S and bits 16-23
  * carry inherited host-return validity. Target bit 24 selects the live PB. */
 RecompReturn sr_tail_transfer(CpuState *cpu, uint32 entry, uint32 target, uint32 source_pc24);
-/* The same for a jump whose body is known. A jump has no return frame, so its
- * C activation must not wait for the target: a guest loop made of jumps would
- * nest one activation per iteration. */
+/* For a known body, the caller installs the actual destination PB first.
+ * The target's low word supplies the offset even for mirrored bodies.
+ * Retire the jumping activation before running the target so a guest loop
+ * cannot accumulate one C frame per iteration. */
 RecompReturn sr_tail_transfer_to(CpuState *cpu, uint32 entry, uint32 target,
                                  RecompReturn (*body)(CpuState *cpu));
 /* A runtime indirect jump with no local fast path. Retires the activation,

@@ -412,8 +412,9 @@ func dispatchSite(context *codegen.Context, instruction *cpu65816.Instruction) (
 		TracePC:  dispatchTransferPC(instruction),
 		UseY:     instruction.DispatchIndexReg == "Y",
 		Divisor:  2,
+		Long:     instruction.DispatchKind == "long",
 	}
-	if instruction.DispatchKind == "long" {
+	if site.Long {
 		site.Divisor = 3
 	}
 	if len(instruction.DispatchTableBase) >= 2 {
@@ -482,7 +483,7 @@ func dispatchJump(context *codegen.Context, instruction *cpu65816.Instruction, a
 		fmt.Sprintf("%scpu->PB = %s;", indent, dispatchBank(instruction, address)),
 	}
 	transfer := func(body string) string {
-		return bodyTailStatement(context, address, body)
+		return bodyTailStatement(address, body)
 	}
 	if widths != nil {
 		return append(lines, indent+transfer(fmt.Sprintf("%s_M%dX%d", base, widths[0], widths[1])))

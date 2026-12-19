@@ -513,23 +513,17 @@ carries no success information. Ignore it.
 
 ## Servicing tail calls
 
-A recompiled function that ends in a jump to another entry (`JMP` to a declared
-`func`, `JML` into another bank, a jump table, or a decode that runs past an
-`end:` boundary) hands its activation over. When the caller supplied a host
-return context it dispatches inline. When it did not -- which is exactly the
-top-level call a frontend makes -- it records a pending tail call and returns
-`RECOMP_RETURN_TAILCALL` for the host to service.
+A jump to another function transfers the existing guest return frame. This
+includes `JMP`, `JML`, resolved jump tables and transfers across a configured
+`end:` boundary. A paired caller drives the chain. An unpaired entry can
+return `RECOMP_RETURN_TAILCALL` to the host with the next PC pending.
 
-`JML` and resolved jump tables follow this rule since 2026-12-18. Before that
-they called their target directly. A frontend that calls a reset or interrupt
-handler by name and ignored the result got away with it if the handler's only
-jumps were of those kinds. Calling `cpu_dispatch_pc_from` with the vector, or
-the loop below, covers every kind.
-
-A frontend that calls `ResetHandler` and treats any return as "the game
-finished" will therefore appear to boot, run frames, and dispatch NMI forever
-against a game that never entered its main loop. The screen stays on whatever
-the boot left behind. Service the request instead:
+Generated `void` aliases service that pending transfer on an unpaired
+entry, including an interrupt vector. Hosts calling a variant such as
+`ResetHandler_M1X1` directly must handle its return value. Ignoring it can
+leave the frontend dispatching interrupts before the main loop has started.
+Use `cpu_dispatch_pc_from` with the vector, or drive a direct call as shown
+below.
 
 ```c
 RecompReturn result = ResetHandler_M1X1(&g_cpu);
@@ -768,39 +762,39 @@ runtime it links.
   entries to a set: two jump tables whose handlers alternate no longer evict
   each other on every dispatch.
 
-### Jumps never nest
+### Constant-stack jump cycles
 
-A jump pushes no return address, so a guest loop made of jumps runs forever in
-the same stack space. Interpreters are built that way: each command handler
-ends by jumping back to the routine that fetches the next command. A C call in
-place of such a jump keeps the jumping function waiting, and the loop then
-nests one activation per step.
+A jump leaves no new return address on the guest stack. When a script
+handler jumps back to its dispatcher, retaining a C call frame for each
+step can eventually exhaust the host stack or trip the dispatch recursion
+guard. An actual `JSR` or `JSL` still needs its own return frame.
 
-Generated code therefore retires its activation before every jump that leaves
-the function. `JMP` to another function and computed jumps use
-`sr_tail_transfer` and `sr_indirect_tail_transfer`, which look the target up.
-Where the generator already knows the body, for `JML` and for the rows of a
-resolved jump table, `sr_tail_transfer_to` takes it along and needs no lookup.
-It takes four arguments on purpose: with the jump's own address as a fifth,
-one 4 MiB DS game grew by 67 KiB. Dispatch events and errors name the guest
-block that jumped instead.
-Promoted code and the shared table helper (`sr_compact_dispatch_tail`) do the
-same. No option or analysis is involved, and the target does not have to be
-recognized as a dispatcher.
+For `JML` and resolved jump tables, `sr_tail_transfer_to` retires the current
+activation and passes the selected body to the existing dispatch machinery.
+This also works when a different M/X variant was proven equivalent and the
+live variant has no registry entry. The emitter installs the destination
+program bank before the handoff. A short table can retain a live bank
+mirror. A long table supplies its own bank, even when the bytes of each
+address are stored in separate arrays.
 
-This matters in two ways when it goes wrong. A loop whose handlers are entered
-through a pushed return is stopped by the runtime's recursion guard after 24
-rounds. The guard reports `SR_RUNNER_ERROR_DISPATCH_RECURSION_LIMIT` to error
-subscribers and returns to the caller, and the game continues from a wrong
-state. A loop that never passes through the dispatcher has no guard and uses
-up the host stack, which on a console is a few kilobytes.
-`TestJumpCyclesUseConstantHostStackNative` runs four shapes of such a loop for
-4,000 rounds each.
+The shared table helper `sr_compact_dispatch_tail` and promoted code use
+this path without any discovery flag. A promoted cycle finishes any
+pending transfer and releases its driver even if it returns to the entry
+where it began. Each transfer uses four arguments so a 32-bit ARM caller
+can pass them in registers. The runtime takes the source PC from the
+last recorded guest block.
 
-A reported recursion limit now means one of two things: real recursion in the
-guest program, or a hand-written routine that calls a generated one where the
-original jumped. Such a routine should request the transfer and return
-`RECOMP_RETURN_TAILCALL`.
+**Regenerate the C sources and rebuild the runtime together.** The generated
+table helpers have changed signatures and `sr_promoted_far` now takes a
+24-bit address where older code passed just the bank.
+
+`TestJumpCyclesUseConstantHostStackNative` runs four loop shapes for 4,000
+steps each with tail outlining both enabled and disabled. Subscribe to
+runtime errors when validating a port. If the recursion guard fires, it
+reports `SR_RUNNER_ERROR_DISPATCH_RECURSION_LIMIT` and returns to the caller.
+Without an error subscriber the program can continue from an invalid
+state. Inspect genuine recursion and any hand-written replacement that
+calls a generated routine where the original jumped.
 
 A compact shipping build with `SNESRECOMP_MINIMAL_ACTIVATION_STACK` keeps only
 the activation depth: its generated entries are unnamed, so there is no name

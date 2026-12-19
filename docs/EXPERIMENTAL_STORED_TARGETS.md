@@ -56,9 +56,9 @@ v2regen regen --rom game.sfc --cfg-dir recomp --out-dir build/discovery \
   The reader pushes a word for RTS, or a bank followed by a word for RTL.
   Discovery follows the selected record stride and accounts for the return
   increment. A guard stops the scan at an invalid record, a mapping boundary,
-  known code or the selector limit. These switches only find targets. The
-  jumps of a command loop run in constant host stack space with or without
-  them, see "Jumps never nest" in [PROJECT_INTEGRATION.md](PROJECT_INTEGRATION.md).
+  known code or the selector limit. These switches only find targets.
+  [Constant-stack jump cycles](PROJECT_INTEGRATION.md#constant-stack-jump-cycles)
+  work independently of discovery.
 - `--experimental-callback-records` connects decoded RTL readers to
   address/bank writes, including absolute indexed stores, staging copies
   and fixed-stride ROM records. It uses the widths at the consuming RTL.

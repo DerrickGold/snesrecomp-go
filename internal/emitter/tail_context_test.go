@@ -92,6 +92,9 @@ func TestJumpsRetireTheirActivation(t *testing.T) {
 				if !strings.Contains(f.Source, tc.pb) || !strings.Contains(f.Source, want) || strings.Contains(f.Source, tc.body+"(cpu)") {
 					t.Fatalf("the jump still waits for its target, want %s:\n%s", want, f.Source)
 				}
+				if ctx.TailTransferSites != 0 {
+					t.Fatalf("counted an unconditional jump as optional tail outlining")
+				}
 				if _, ok := ctx.Demands[codegen.Variant{Address: tc.target, M: 1, X: 0}]; !ok {
 					t.Fatalf("missing target demand: %v", ctx.Demands)
 				}

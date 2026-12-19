@@ -152,7 +152,10 @@ NOINLINE RecompReturn sr_tail_transfer(CpuState *cpu, uint32 entry, uint32 targe
 SNESRECOMP_HOT_CODE(sr_tail_transfer_to)
 NOINLINE RecompReturn sr_tail_transfer_to(CpuState *cpu, uint32 entry, uint32 target,
                                           RecompReturn (*body)(CpuState *cpu)) {
-    return tail_transfer(cpu, entry, target, sr_last_guest_block(), body, false);
+    /* The emitter installed PB before the handoff. A word table may
+     * select the live mirror of the bank that names the compiled body.
+     * Use that bank for both the deferred PC and the known body's key. */
+    return tail_transfer(cpu, entry, target | 0x1000000u, sr_last_guest_block(), body, false);
 }
 
 SNESRECOMP_HOT_DISPATCH(sr_indirect_tail_transfer)

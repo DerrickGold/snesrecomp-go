@@ -516,7 +516,9 @@ int sr_promoted_run(CpuState *cpu, uint32 context, const SrPromoted *entry) {
         return -1 - (int)(run.driving ? settle(cpu, &run, left) : left);
     }
     if (result > 0) sr_promoted_cause(run.last->pc_flags & 0xffffffu, result);
-    if (run.last != entry) return jumped_ended(cpu, context, &run, result);
+    /* A cycle can end back at entry with a driver installed by an earlier
+     * jump. Finish its pending transfer before the driver goes out of scope. */
+    if (run.driving || run.last != entry) return jumped_ended(cpu, context, &run, result);
     if (result < 0) return result;
     if (result != 1) {
         SR_PROMOTED_STAT(stopped);

@@ -32,6 +32,9 @@ func TestSharedIndexedDispatchPreservesOwnerContract(t *testing.T) {
 	long.DispatchKind = "long"
 	tail := call
 	tail.Opcode, tail.Mnemonic = 0x7c, "JMP"
+	parallel := tail
+	parallel.DispatchKind = "long"
+	parallel.DispatchTableBase = []uint16{0x9000, 0x9008, 0x9010}
 	resume := uint16(0x8110)
 	pushed := tail
 	pushed.DispatchReturn = &resume
@@ -47,6 +50,7 @@ func TestSharedIndexedDispatchPreservesOwnerContract(t *testing.T) {
 		{"Call", call, "", nil},
 		{"Long", long, "", nil},
 		{"Tail", tail, "", nil},
+		{"Parallel", parallel, "", nil},
 		{"Pushed", pushed, "L_8110_M0X1: ;", map[decoder.DecodeKey]struct{}{{PC: 0x018110, X: 1}: {}}},
 	}
 	var functions strings.Builder
@@ -63,7 +67,7 @@ func TestSharedIndexedDispatchPreservesOwnerContract(t *testing.T) {
 			lines := emitBlockStatements(decoder.DecodeKey{PC: kind.site.Address}, emitIndirectDispatch(ctx, &kind.site, kind.local))
 			code := strings.Join(lines, "\n")
 			helper := "sr_compact_dispatch_indexed("
-			if kind.name == "Tail" {
+			if kind.name == "Tail" || kind.name == "Parallel" {
 				helper = "sr_compact_dispatch_tail("
 			}
 			if shared && (strings.Contains(code, "switch (_idx)") || !strings.Contains(code, helper)) {
@@ -178,8 +182,41 @@ static void sample(SrCompactCallee owner, unsigned width, unsigned index, int us
     out[12] = g_ram[0x1ff8];
     out[13] = cpu_take_tailcall_return_context(NULL, NULL);
 }
+// The same body at $02:8000 can run with PB=$82 through a word
+// table. An explicit bank byte always wins, even for parallel tables.
+static int check_bank(SrCompactCallee jump, unsigned bank, unsigned paired) {
+    CpuState cpu;
+    cpu_state_init(&cpu, g_ram);
+    cpu.emulation = 0;
+    cpu.P = 0x10; // the M0X1 row uses the equivalent M1X1 body
+    cpu_p_to_mirrors(&cpu);
+    cpu.S = 0x1ff9;
+    cpu.PB = 0x82;
+    cpu.X = 0;
+    cpu.host_return_valid = paired;
+    callback_seen = inherited_s = 0;
+    callback_result = RECOMP_RETURN_NORMAL;
+    WatchdogFrameStart();
+    RecompReturn result = jump(&cpu);
+    if (!paired) {
+        if (result != RECOMP_RETURN_TAILCALL || callback_seen || g_recomp_stack_top ||
+            g_tailcall_pc24 != ((bank << 16) | 0x8000u)) return 0;
+        result = cpu_dispatch_pc_from(&cpu,g_tailcall_pc24,g_tailcall_miss_s,g_tailcall_src24);
+    }
+    return result == RECOMP_RETURN_NORMAL && callback_seen == 1 && callback_pb == bank &&
+        callback_mode == 3 && inherited_hrv == paired && inherited_s == 0x1ff9 &&
+        cpu.S == 0x1ff9 && !g_recomp_stack_top && !cpu_take_tailcall_return_context(NULL,NULL);
+}
 int main(void) {
     g_rom = rom;
+    const SrCompactCallee jumps[] = {InlineTail, SharedTail, InlineParallel, SharedParallel};
+    for (unsigned k = 0; k < 4; k++)
+        for (unsigned paired = 0; paired < 2; paired++)
+            if (!check_bank(jumps[k], k < 2 ? 0x82 : 0x02, paired)) {
+                fprintf(stderr,"wrong tail bank or frame k=%u paired=%u target=%06x PB=%02x\n",
+                        k,paired,g_tailcall_pc24,callback_pb);
+                return 1;
+            }
     SrCompactCallee old[] = {InlineCall, InlineLong, InlineTail, InlinePushed};
     SrCompactCallee shared[] = {SharedCall, SharedLong, SharedTail, SharedPushed};
     RecompReturn results[] = {RECOMP_RETURN_NORMAL, RECOMP_RETURN_SKIP_1, RECOMP_RETURN_SKIP_2,

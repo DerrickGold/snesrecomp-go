@@ -1,6 +1,7 @@
 #include "snesrecomp/game/apu_sync.h"
 #include "snesrecomp/game/cpu.h"
 #include "snesrecomp/game/generated_support.h"
+#include "snesrecomp/game/promoted.h"
 #include "snesrecomp/game/runtime.h"
 #include "snesrecomp/game/script.h"
 #include "snesrecomp/game/trace.h"
@@ -226,6 +227,44 @@ static void handoff(enum Handoff test) {
     g_sr_paired_tail_driver = NULL;
 }
 
+/* The first jump installs a driver. A computed jump back to the original
+ * body must keep it alive until it runs the final cross-bank transfer. */
+static const SrPromoted cycle_entry;
+
+static RecompReturn cycle_end(CpuState *cpu) {
+    const uint32 entry = sr_function_enter_unnamed(cpu, 0);
+    check(entry == 0x101fcu && cpu->PB == 1 && g_recomp_stack_top == 1,
+          "promoted cycle transfers the original frame to the far target");
+    ++cpu->Y;
+    return sr_return_plain_long(cpu, entry, 0x018800, NULL);
+}
+
+static int cycle_back(CpuState *cpu, uint8 *sp) {
+    (void)sp;
+    static const SrPromotedTarget targets[] = {{0x8600, &cycle_entry}};
+    static const SrPromotedTable table = {1, targets};
+    return sr_promoted_jump(cpu, 0x8600, 0x8700, &table);
+}
+
+static int cycle_start(CpuState *cpu, uint8 *sp) {
+    (void)sp;
+    static const SrPromoted next = {.body = cycle_back, .pc_flags = 0x8700};
+    if (++cpu->X == 1) return sr_promoted_goto(&next);
+    return sr_promoted_far(cpu, cycle_end, 0x018800);
+}
+
+static const SrPromoted cycle_entry = {.body = cycle_start, .pc_flags = 0x8600};
+
+static void promoted_cycle(void) {
+    CpuState cpu = {.ram = ram, .S = 0x1fc, .host_return_valid = 1};
+    const uint32 entry = sr_function_enter_unnamed(&cpu, 0);
+    const int result = sr_promoted_run(&cpu, entry, &cycle_entry);
+    check(result == -1 - (int)RECOMP_RETURN_NORMAL && cpu.X == 2 && cpu.Y == 1 && cpu.S == 0x1ff,
+          "promoted cycle completes its far transfer before returning");
+    check(!g_sr_paired_tail_driver && !g_sr_paired_tail_owner && !g_tailcall_context_valid &&
+          !g_recomp_stack_top, "promoted cycle releases its driver and activation");
+}
+
 int main(void) {
     static const uint8 rom[0x8000] = {[0x100] = 0xfc, [0x300] = 2, [0x301] = 0x81};
     g_rom = rom;
@@ -238,5 +277,6 @@ int main(void) {
     run(STACK_TABLE, SR_EVENT_MASK_EXECUTION_BLOCK);
     run(STACK_TABLE, SR_EVENT_MASK_REGISTER_ACCESS);
     run(STACK_TABLE, SR_EVENT_MASK_RECOMP_FUNCTION);
+    promoted_cycle();
     return failures != 0;
 }

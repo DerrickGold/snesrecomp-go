@@ -1775,7 +1775,7 @@ func longJumpTail(context *codegen.Context, instruction *cpu65816.Instruction, a
 			"/* JML after width pruning: live M/X, existing hardware frame */", false)
 	}
 	context.Demands[codegen.Variant{Address: address, M: pair[0], X: pair[1]}] = struct{}{}
-	return bodyTailStatement(context, address, fmt.Sprintf("%s_M%dX%d", name, pair[0], pair[1])) +
+	return bodyTailStatement(address, fmt.Sprintf("%s_M%dX%d", name, pair[0], pair[1])) +
 		"  /* JML into another bank */"
 }
 
@@ -1784,8 +1784,9 @@ func longJumpTail(context *codegen.Context, instruction *cpu65816.Instruction, a
 // waiting, and a jump has nothing to wait for: a guest loop that comes back by
 // another jump, a pushed return or a table would nest a C frame each time.
 // The caller has already installed the destination PB.
-func bodyTailStatement(context *codegen.Context, address uint32, body string) string {
-	context.TailTransferSites++
+// These transfers are unconditional. Do not count the switch arms as
+// applications of the optional tail outlining pass.
+func bodyTailStatement(address uint32, body string) string {
 	return fmt.Sprintf("{ return sr_tail_transfer_to(cpu, (uint32)_entry_s | ((uint32)_hrv << 16), 0x%06xu, %s); }",
 		address&0xffffff, body)
 }

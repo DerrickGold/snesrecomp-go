@@ -126,20 +126,7 @@ func EmitBank(image rom.Image, bank byte, entries []config.Entry, options BankOp
 		}
 		bodies = append(bodies, result.Source, "")
 	}
-	aliased := make(map[string]struct{})
-	for _, entry := range entries {
-		if entry.Name == "" {
-			continue
-		}
-		if _, found := aliased[entry.Name]; found {
-			continue
-		}
-		aliased[entry.Name] = struct{}{}
-		bodies = append(bodies, fmt.Sprintf("void %s(CpuState *cpu) {\n  RecompReturn _r = %s_M%dX%d(cpu);\n  if (_r != RECOMP_RETURN_NORMAL) {\n    fprintf(stderr,\n      \"[recomp] non-local-return SKIP_%%d leaked past void alias %%s\\n\",\n      (int)_r, \"%s\");\n    abort();\n  }\n}", entry.Name, entry.Name, entry.EntryMX.M&1, entry.EntryMX.X&1, entry.Name))
-	}
-	if len(aliased) > 0 {
-		bodies = append(bodies, "")
-	}
+	bodies = appendVoidAliases(bodies, entries)
 	// A standalone bank knows the rest of the program only through its
 	// codegen context: every variant an emitted call or tail names was
 	// demanded there, under the name the call site used.
@@ -192,6 +179,15 @@ func ComposeBank(bank byte, entries []config.Entry, results []*FunctionResult, h
 		}
 		parts = append(parts, result.Source, "")
 	}
+	parts = appendVoidAliases(parts, entries)
+	return strings.Join(parts, "\n"), nil
+}
+
+// A void alias cannot pass a pending jump back to its host caller. On an
+// unpaired entry (such as an interrupt), let the dispatcher finish the chain.
+// A paired transfer belongs to its driver. Keep the guard for that and any
+// other nonlocal result the alias cannot deliver.
+func appendVoidAliases(parts []string, entries []config.Entry) []string {
 	aliased := make(map[string]struct{})
 	for _, entry := range entries {
 		if entry.Name == "" {
@@ -201,12 +197,24 @@ func ComposeBank(bank byte, entries []config.Entry, results []*FunctionResult, h
 			continue
 		}
 		aliased[entry.Name] = struct{}{}
-		parts = append(parts, fmt.Sprintf("void %s(CpuState *cpu) {\n  RecompReturn _r = %s_M%dX%d(cpu);\n  if (_r != RECOMP_RETURN_NORMAL) {\n    fprintf(stderr,\n      \"[recomp] non-local-return SKIP_%%d leaked past void alias %%s\\n\",\n      (int)_r, \"%s\");\n    abort();\n  }\n}", entry.Name, entry.Name, entry.EntryMX.M&1, entry.EntryMX.X&1, entry.Name))
+		parts = append(parts, fmt.Sprintf(`void %s(CpuState *cpu) {
+  const uint8 _paired = cpu->host_return_valid;
+  RecompReturn _r = %s_M%dX%d(cpu);
+  if (!_paired && _r == RECOMP_RETURN_TAILCALL) {
+    _r = cpu_dispatch_pc_from(cpu, g_tailcall_pc24, g_tailcall_miss_s, g_tailcall_src24);
+  }
+  if (_r != RECOMP_RETURN_NORMAL) {
+    fprintf(stderr,
+      "[recomp] non-local-return SKIP_%%d leaked past void alias %%s\n",
+      (int)_r, "%s");
+    abort();
+  }
+}`, entry.Name, entry.Name, entry.EntryMX.M&1, entry.EntryMX.X&1, entry.Name))
 	}
 	if len(aliased) > 0 {
 		parts = append(parts, "")
 	}
-	return strings.Join(parts, "\n"), nil
+	return parts
 }
 
 // defaultBankHeader opens every generated bank unit. It deliberately does not

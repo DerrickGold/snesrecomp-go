@@ -7,10 +7,20 @@ import (
 	"testing"
 
 	"github.com/DerrickGold/snesrecomp-go/internal/codegen"
+	"github.com/DerrickGold/snesrecomp-go/internal/decoder"
 	"github.com/DerrickGold/snesrecomp-go/internal/rom"
 )
 
 func TestUnpairedRTLDispatchInstallsActualTargetBank(t *testing.T) {
+	t.Run("computed", func(t *testing.T) { checkDispatchBank(t, decoder.Options{}) })
+	t.Run("resolved", func(t *testing.T) {
+		checkDispatchBank(t, decoder.Options{IndirectDispatch: map[uint32]decoder.DispatchAuth{
+			0x009400: {Count: 1, IndexReg: "X", TableBases: []uint16{0x9500}},
+		}})
+	})
+}
+
+func checkDispatchBank(t *testing.T, decode decoder.Options) {
 	image := make(rom.Image, 0x10000)
 	image[0x8400] = 0x6b
 	copy(image[0x1400:], []byte{0x7c, 0, 0x95})
@@ -31,7 +41,7 @@ func TestUnpairedRTLDispatchInstallsActualTargetBank(t *testing.T) {
 		fmt.Fprintf(&table, "{0x%06xu,{", root.pc)
 		for m := uint8(0); m < 2; m++ {
 			for x := uint8(0); x < 2; x++ {
-				r, err := EmitFunction(image, byte(root.pc>>16), uint16(root.pc), m, x, FunctionOptions{Name: root.name, Codegen: ctx, UnresolvedAllowed: true})
+				r, err := EmitFunction(image, byte(root.pc>>16), uint16(root.pc), m, x, FunctionOptions{Name: root.name, Codegen: ctx, UnresolvedAllowed: true, Decode: decode})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -91,7 +101,7 @@ int main(void) {
   RecompReturn r=cpu_dispatch_pc_from(&cpu,0x018400,0x1fff,0xffffff);
   if(r!=RECOMP_RETURN_NORMAL||stopped!=1||wrong_bank||g_ram[0x20]!=1||g_ram[0x21]||g_ram[0x22]!=(mirror?0x80:0)||cpu.S!=0x1fff||cpu.PB!=1||
      g_recomp_stack_top||g_cpu_return_scope||sr_diagnostic_trap_warning_count()) {
-   fprintf(stderr,"mx=%u mirror=%u r=%d S=%04x PB=%02x stopped=%u wrong=%u marker=%u\n",mx,mirror,r,cpu.S,cpu.PB,stopped,wrong_bank,g_ram[0x20]);return 1;
+   fprintf(stderr,"mx=%u mirror=%u r=%d S=%04x PB=%02x stopped=%u wrong=%u marker=%u PHK=%02x\n",mx,mirror,r,cpu.S,cpu.PB,stopped,wrong_bank,g_ram[0x20],g_ram[0x22]);return 1;
   }
  }
  puts("unpaired RTL -> mirrored jump table -> RTL: actual target PB and exactly-once execution: PASS");return 0;
