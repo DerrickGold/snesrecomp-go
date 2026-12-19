@@ -39,6 +39,11 @@ void sr_clock_checkpoint_fallback(CpuState *cpu, uint32 token);
 }
 #endif
 
+static inline bool sr_clock_checkpoint_allowed(RtlGameExecutionCheckpointFunc *owner) {
+    return g_sr_clock_gate.owner == owner && !g_sr_clock_gate.active &&
+           !(g_sr_runner_event_mask & SR_EVENT_MASK_EXECUTION_BLOCK);
+}
+
 /* Define this once, in the adapter TU that owns the normal checkpoint.
  * owner_fn must name a defined, non-weak function. Its address cannot
  * match a null gate when the runtime has no registered checkpoint.
@@ -49,15 +54,54 @@ void sr_clock_checkpoint_fallback(CpuState *cpu, uint32 token);
  * The runtime handles unregistered or changed owners, nested callbacks,
  * suspended host execution and subscribed observers through that same path. */
 #define SR_DEFINE_CLOCK_CHECKPOINT(owner_fn, try_fn)                         \
-    void cpu_trace_block_clocked(CpuState *cpu, uint32 token) {              \
-        if (g_sr_clock_gate.owner == &(owner_fn) &&                         \
-            !g_sr_clock_gate.active &&                                      \
-            !(g_sr_runner_event_mask & SR_EVENT_MASK_EXECUTION_BLOCK) &&     \
-            (try_fn)(cpu, token)) {                                         \
-            sr_record_block_history(cpu, token);                             \
-            return;                                                         \
-        }                                                                   \
-        sr_clock_checkpoint_fallback(cpu, token);                            \
+    void cpu_trace_block_clocked(CpuState *sr_ck_cpu, uint32 sr_ck_token) {  \
+        if (sr_clock_checkpoint_allowed(&(owner_fn)) &&                      \
+            (try_fn)(sr_ck_cpu, sr_ck_token)) {                              \
+            sr_record_block_history(sr_ck_cpu, sr_ck_token);                 \
+            return;                                                          \
+        }                                                                    \
+        sr_clock_checkpoint_fallback(sr_ck_cpu, sr_ck_token);                \
+    }
+
+/* The same for an owner that charges the constants of --clock-coarse
+ * against a budget, with a shorter path for most blocks: the constant of
+ * the pending block comes off the budget and this block becomes pending.
+ * pending_token and budget are the owner's variables, and blocked is its
+ * 256-byte table of PC low bytes that need try_fn.
+ *
+ * Arm only while unflagged blocks preserve the owner's scheduling state.
+ * After a flagged block same_state tests whether that state still holds.
+ * Before a flagged block settle commits spent clocks and leaves the rest
+ * armed. Settle and disarm before yielding, running nested guest code or
+ * otherwise making the clock visible. The runtime gate protects both
+ * shortcuts even if a budget remains. The internal try function runs only
+ * through that gate and can be placed separately from the hot entry. */
+void sr_clock_checkpoint_try(CpuState *cpu, uint32 token);
+#define SR_DEFINE_COARSE_CLOCK_CHECKPOINT(owner_fn, try_fn, pending_token, budget, blocked, same_state, settle) \
+    void cpu_trace_block_clocked(CpuState *sr_ck_cpu, uint32 sr_ck_token) {  \
+        if (!sr_clock_checkpoint_allowed(&(owner_fn))) {                     \
+            sr_clock_checkpoint_fallback(sr_ck_cpu, sr_ck_token);            \
+            return;                                                          \
+        }                                                                    \
+        const uint32 sr_ck_last = (pending_token), sr_ck_room = (budget);    \
+        const uint32 sr_ck_clocks = (sr_ck_last & 0x7f000000u) >> 22;        \
+        if ((sr_ck_token & 0x7f000000u) && sr_ck_clocks &&                   \
+            sr_ck_clocks <= sr_ck_room && !(blocked)[sr_ck_token & 255u] &&  \
+            (!(sr_ck_last >> 31) || (same_state))) {                         \
+            (budget) = sr_ck_room - sr_ck_clocks;                            \
+            (pending_token) = sr_ck_token;                                   \
+            if (sr_ck_token >> 31) { settle; }                               \
+            sr_record_block_history(sr_ck_cpu, sr_ck_token);                 \
+            return;                                                          \
+        }                                                                    \
+        sr_clock_checkpoint_try(sr_ck_cpu, sr_ck_token);                     \
+    }                                                                        \
+    void sr_clock_checkpoint_try(CpuState *sr_ck_cpu, uint32 sr_ck_token) {  \
+        if ((try_fn)(sr_ck_cpu, sr_ck_token)) {                              \
+            sr_record_block_history(sr_ck_cpu, sr_ck_token);                 \
+            return;                                                          \
+        }                                                                    \
+        sr_clock_checkpoint_fallback(sr_ck_cpu, sr_ck_token);                \
     }
 
 #if SR_CLOCK_WINDOWS_ENABLED

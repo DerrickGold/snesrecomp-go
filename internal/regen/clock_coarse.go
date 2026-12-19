@@ -80,16 +80,18 @@ func coarseClockTags(rows []clockBlock, sites map[uint32]bool, tags map[uint32]u
 			s = &summary{}
 			pcs[r.PC] = s
 		}
-		// Price the widths the decoder saw; alternates only when it saw none.
+		// One token covers every width at this PC. Even a length-compatible
+		// alternate may reach a device, but only decoded widths set the
+		// price when available.
+		cost, exact := coarseWalk(r, byKey, sites)
+		s.exact = s.exact || exact
 		if r.Alternate && s.decoded {
 			continue
 		}
 		if !r.Alternate && !s.decoded {
-			s.decoded, s.cost, s.exact = true, 0, false
+			s.decoded, s.cost = true, 0
 		}
-		cost, exact := coarseWalk(r, byKey, sites)
 		s.cost = max(s.cost, cost)
-		s.exact = s.exact || exact
 		s.seen = true
 	}
 	for pc, s := range pcs {

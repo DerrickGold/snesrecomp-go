@@ -396,10 +396,11 @@ the same; only the token values change, and the header defines
   taken-branch penalty when it ends in a conditional branch;
 - bit 7 (`SR_CLOCK_COARSE_EXACT`): the block may read or write a device or
   coprocessor address (`$2000-$7FFF` in banks `$00-$3F` and `$80-$BF`,
-  banks `$70-$7D`, an indexed base within 255 bytes of them), reads or
-  writes data through a pointer, moves a block, or changes or waits on the
-  interrupt flag. Direct page and stack accesses count as WRAM, so a
-  consumer must also check that D and S stay below `$1F00`;
+  banks `$70-$7D`), use an indirect address, move a block, or change or
+  wait on the interrupt flag (including `REP` and `SEP` with bit 2 set).
+  The check accounts for 8-bit and 16-bit indexes, the final byte of
+  each access and possible bank crossings. A shared PC keeps this flag
+  if any compatible width requires it.
 - zero: no constant (no timing row, or over 508 clocks). Use the
   estimator.
 
@@ -413,6 +414,22 @@ budget that ends before its next event, and settle that budget into its
 clock before a flagged block, an interrupt, a poll or anything else that
 reads the clock. The constant is an approximation: a different width,
 direct page, data bank or branch outcome is not priced.
+
+Keep D and S below `$1F00` while relying on these hints. For absolute
+operands the generator checks the normal I/O window without resolving DB.
+Use the full checkpoint if the data bank can expose a device outside that
+window, including board RAM. The adapter must also exclude any addresses
+where it handles its own events.
+
+`SR_DEFINE_COARSE_CLOCK_CHECKPOINT` in
+[`clock_inline.h`](../runtime/include/snesrecomp/game/clock_inline.h)
+defines a short path for a registered owner. A changed owner, an active
+callback or a block-event subscription always uses the runtime fallback.
+Otherwise the short path deducts the pending block's cost and saves the
+incoming token. It settles spent clocks before a flagged block and checks
+the scheduler state at the following entry. See the
+[adapter contract](../runtime/docs/API_REFERENCE.md#coarse-clock-checkpoints)
+for the budget, exclusion table and fallback rules.
 
 For dense programs the direct format can combine the low bits of a
 16-byte group number and the one-byte hint into an array index. This

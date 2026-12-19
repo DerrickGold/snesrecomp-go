@@ -33,17 +33,55 @@ func TestNeedsExactClock(t *testing.T) {
 		{[]byte{0x6c, 0x00, 0x21}, true},        // JMP ($2100) reads the pointer there
 		{[]byte{0x7c, 0x00, 0x90}, false},       // JMP ($9000,X) reads ROM
 		{[]byte{0xc2, 0x30}, false},             // REP
+		{[]byte{0xe2, 0x30}, false},             // SEP
+		{[]byte{0xc2, 0x34}, true},              // REP also enables IRQs
+		{[]byte{0xe2, 0x04}, true},              // SEP disables IRQs
+		{[]byte{0x6c, 0xff, 0x1f}, true},        // word pointer overlaps $2000
+		{[]byte{0xdc, 0xfe, 0x1f}, true},        // long pointer overlaps $2000
 		{[]byte{0xd0, 0xfe}, false},             // BNE
 	} {
 		i, err := Decode(append(tc.bytes, 0, 0, 0), 0, 0x8000, 0, 1, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := NeedsExactClock(i); got != tc.want {
+		if got := NeedsExactClock(i, 1, 1); got != tc.want {
 			t.Errorf("% x: got %t, want %t", tc.bytes, got, tc.want)
 		}
 	}
-	if !NeedsExactClock(nil) {
+	if !NeedsExactClock(nil, 1, 1) {
 		t.Error("a missing instruction must stay exact")
+	}
+}
+
+func TestExactClockWidths(t *testing.T) {
+	for _, tc := range []struct {
+		bytes []byte
+		// Each entry is the expected result for M0X0, M0X1, M1X0, M1X1.
+		want [4]bool
+	}{
+		{[]byte{0x9d, 0, 0}, [4]bool{true, false, true, false}},             // STA $0000,X
+		{[]byte{0xb9, 0, 0x90}, [4]bool{true, false, true, false}},          // LDA $9000,Y wraps
+		{[]byte{0x7c, 0, 0x90}, [4]bool{true, false, true, false}},          // JMP ($9000,X)
+		{[]byte{0xfc, 0, 0x1f}, [4]bool{true, true, true, true}},            // JSR ($1F00,X)
+		{[]byte{0x95, 0}, [4]bool{true, false, true, false}},                // STA dp,X
+		{[]byte{0x96, 2}, [4]bool{true, true, true, true}},                  // STX dp,Y with D=$1EFF
+		{[]byte{0x8d, 0xff, 0x1f}, [4]bool{true, true, false, false}},       // STA $1FFF
+		{[]byte{0x8e, 0xff, 0x1f}, [4]bool{true, false, true, false}},       // STX $1FFF
+		{[]byte{0xbd, 0, 0x1f}, [4]bool{true, true, true, false}},           // LDA $1F00,X
+		{[]byte{0xbf, 0, 0, 0x7e}, [4]bool{}},                               // WRAM either side
+		{[]byte{0xbf, 0, 0x80, 0x7f}, [4]bool{true, false, true, false}},    // carry into bank $80
+		{[]byte{0xbf, 0, 0x80, 0xff}, [4]bool{true, false, true, false}},    // wrap into bank $00
+		{[]byte{0xaf, 0xff, 0xff, 0x6f}, [4]bool{true, true, false, false}}, // word reaches board RAM
+	} {
+		for mx, want := range tc.want {
+			m, x := uint8(mx>>1), uint8(mx&1)
+			i, err := Decode(tc.bytes, 0, 0x8000, 0, m, x)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := NeedsExactClock(i, m, x); got != want {
+				t.Errorf("% x M%d X%d: got %t, want %t", tc.bytes, m, x, got, want)
+			}
+		}
 	}
 }

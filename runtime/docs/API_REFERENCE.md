@@ -444,6 +444,43 @@ owner or a block-event subscription. Nested execution retains its normal
 reentry guard and observer. Both routes record block history exactly once
 after checkpoint processing.
 
+#### Coarse clock checkpoints
+
+For [coarse clock hints](../../docs/ANALYSIS_USAGE.md#coarse-clock-hints),
+include the matching generated clock header and select one definition.
+
+```c
+#if SR_CLOCK_INLINE_ENABLED
+#if defined(SR_CLOCK_COARSE)
+SR_DEFINE_COARSE_CLOCK_CHECKPOINT(checkpoint, try_checkpoint,
+    pending.token, budget.left, blocked, state_unchanged(), settle_spent())
+#else
+SR_DEFINE_CLOCK_CHECKPOINT(checkpoint, try_checkpoint)
+#endif
+#endif
+```
+
+Both shortcuts require the registered owner, an idle callback and no
+execution-block subscription. The runtime checks these conditions before
+reading the adapter's budget. If any check fails, the ordinary runtime
+path handles the entry without consulting either shortcut.
+
+Pass writable `uint32` variables for the pending token and remaining clocks.
+Set the budget to the number of clocks safe to spend **before** the next
+deadline. A charge equal to the remaining budget is allowed. When both
+tokens have a cost, the shortcut deducts the pending cost and saves the
+incoming token. A nonzero entry in the 256-byte `blocked` table, indexed by
+the incoming PC's low byte, sends that PC to `try_checkpoint`. Missing costs
+and charges over budget also go to the helper with the pending state intact.
+
+Arm a budget only when unflagged blocks preserve the scheduler's assumptions.
+For an incoming flagged block, `settle_spent()` commits spent clocks after
+the deduction and leaves the remaining budget available. At the next
+eligible entry, `state_unchanged()` must verify those assumptions without
+side effects. A false result sends the entry to `try_checkpoint`. Settle
+and disarm before yielding, running nested guest code or exposing the
+clock to another consumer.
+
 ### Clocked loop reservations
 
 An inline owner can enable `SNESRECOMP_BLOCK_CLOCK_LOOPS=1` and

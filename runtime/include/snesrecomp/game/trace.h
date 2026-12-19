@@ -109,7 +109,8 @@ void cpu_trace_block(CpuState *cpu, uint32 pc24);
 #endif
 
 #if SNESRECOMP_BLOCK_CLOCK_HINTS && (SNESRECOMP_TRACE || SNESRECOMP_BLOCK_TRACE_MODE == SNESRECOMP_BLOCK_TRACE_FULL)
-/* The optional high byte names a timing row in this generated program.
+/* The optional high byte identifies a timing row or encodes a coarse
+ * cost and exact-checkpoint bit for this generated program.
  * Read only inside the checkpoint or nested observer. Always use the
  * ordinary PC for dispatch, event reporting and history. */
 extern uint32 g_sr_clock_token;

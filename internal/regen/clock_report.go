@@ -157,7 +157,7 @@ func (row *clockBlock) add(i *cpu65816.Instruction) {
 	row.Taken = c.Taken
 	row.Stop = c.Stop
 	row.Uncertain = row.Uncertain || c.Uncertain
-	row.device = row.device || cpu65816.NeedsExactClock(i)
+	row.device = row.device || cpu65816.NeedsExactClock(i, k.MX>>1, k.MX&1)
 	end := clockFallthrough(k, i)
 	row.End, row.ExitMX = end.PC, end.MX
 }

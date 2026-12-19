@@ -1239,7 +1239,73 @@ static bool try_clock_checkpoint(const CpuState *cpu, uint32 token) {
     ++inline_accepts;
     return true;
 }
+#if defined(TEST_COARSE_CLOCK)
+/* Common adapter names must keep referring to the owner's variables inside
+ * the macro, including in the statement that settles a flagged entry. */
+static uint32 token, room, start, clocks, last;
+static uint8 coarse_sites[256];
+static bool coarse_stable;
+static unsigned coarse_checks;
+SR_DEFINE_COARSE_CLOCK_CHECKPOINT(execution_checkpoint, try_clock_checkpoint,
+    token, room, coarse_sites, (++coarse_checks, coarse_stable),
+    clocks += start - room; start = room; last = token)
+
+static void test_coarse_clock(CpuState *cpu) {
+    const unsigned attempts = inline_attempts, cursor = g_sr_block_index;
+    const unsigned nested = clock_nested_visits;
+    token = 0x01008000u;
+    start = room = 24u;
+    cpu_trace_block_clocked(cpu, 0x02008001u);
+    check(token == 0x02008001u && room == 20u && !clocks && !last,
+          "coarse charge uses the pending cost and retains the incoming token");
+    cpu_trace_block_clocked(cpu, 0x83008002u);
+    check(token == 0x83008002u && last == token && room == 12u && clocks == 12u &&
+              !coarse_checks && inline_attempts == attempts && !g_sr_clock_token &&
+              g_sr_block_index == cursor + 2u &&
+              g_sr_block_ring[(cursor + 1u) & kRuntimeBlockTraceRingMask] == 0x8002u,
+          "flagged entry settles spent clocks once and records its masked PC");
+#if SNESRECOMP_BLOCK_TRACE_AUX
+    const unsigned slot = (cursor + 1u) & kRuntimeBlockTraceRingMask;
+    check(g_sr_block_aux[slot] == (0x10000u | cpu->X) && g_sr_block_stack[slot] == cpu->S,
+          "coarse history retains auxiliary CPU state");
+#endif
+    cpu_trace_block_clocked(cpu, 0xab123456u); /* pending exact, state changed */
+    coarse_stable = true;
+    coarse_sites[0] = 1;
+    cpu_trace_block_clocked(cpu, 0x23008000u); /* excluded low byte */
+    coarse_sites[0] = 0;
+    cpu_trace_block(cpu, 0x8010u); /* no incoming cost */
+    check(inline_attempts == attempts + 3u && coarse_checks == 1u &&
+              room == 12u && token == 0x83008002u && clocks == 12u,
+          "changed state, excluded PCs and missing costs leave the charge for the helper");
+    cpu_trace_block_clocked(cpu, 0x81008003u);
+    check(!room && last == 0x81008003u && clocks == 24u && coarse_checks == 2u,
+          "unchanged state accepts the exact remaining budget without charging the flag");
+    token = 0x7f008004u;
+    start = room = 507u;
+    cpu_trace_block_clocked(cpu, 0xab123456u);
+    check(inline_attempts == attempts + 4u && token == 0x7f008004u && room == 507u,
+          "a pending charge over budget reaches the helper intact");
+    token = 0x8004u;
+    cpu_trace_block_clocked(cpu, 0xab123456u);
+    check(inline_attempts == attempts + 5u && token == 0x8004u && room == 507u,
+          "a missing pending cost reaches the helper intact");
+
+    /* Leave usable time across host, nested, observed, unregistered and
+     * replacement entries. None may consume the suspended owner's budget. */
+    token = 0x01008000u;
+    cpu_yield_execution(trace_during_host_yield, cpu);
+    expected_clock_token = 0x123456u;
+    g_sr_nested_block_observer = nested_clock_observer;
+    cpu_trace_block(cpu, expected_clock_token);
+    g_sr_nested_block_observer = NULL;
+    check(clock_nested_visits == nested + 2u && inline_attempts == attempts + 6u &&
+              room == 507u && token == 0x01008000u && !g_sr_clock_token,
+          "armed host and nested entries bypass both shortcuts");
+}
+#else
 SR_DEFINE_CLOCK_CHECKPOINT(execution_checkpoint, try_clock_checkpoint)
+#endif
 
 #if SR_CLOCK_WINDOWS_ENABLED
 static const uint8 window_sites[256] = { [0x56] = 1 };
@@ -1471,12 +1537,16 @@ static void test_execution_checkpoint(void) {
     check(g_sr_block_aux[slot] == (0x10000u | cpu.X) && g_sr_block_stack[slot] == cpu.S,
           "inline checkpoints publish full auxiliary state");
 #endif
+#if defined(TEST_COARSE_CLOCK)
+    test_coarse_clock(&cpu);
+#endif
+    const unsigned prior_attempts = inline_attempts, prior_calls = checkpoint_calls;
     expected_clock_token = 0xab123456u;
     clock_events = 0;
     g_sr_runner_event_mask = SR_EVENT_MASK_EXECUTION_BLOCK;
     cpu_trace_block_clocked(&cpu, expected_clock_token);
     g_sr_runner_event_mask = 0;
-    check(inline_attempts == 10002u && checkpoint_calls == 10001u &&
+    check(inline_attempts == prior_attempts && checkpoint_calls == prior_calls + 1u &&
           clock_events == 3u && clock_event_pc == 0x123456u && !g_sr_clock_token,
           "block subscribers get nested events and the resumed callback with no token leak");
 #if SNESRECOMP_BLOCK_CLOCK_LOOPS
@@ -1495,7 +1565,7 @@ static void test_execution_checkpoint(void) {
     cpu_trace_block(&cpu, 0x123456u);
 #if SR_CLOCK_INLINE_ENABLED
     cpu_trace_block_clocked(&cpu, 0xab123456u);
-    check(checkpoint_calls == 10001u && inline_attempts == 10002u,
+    check(checkpoint_calls == prior_calls + 1u && inline_attempts == prior_attempts,
           "unregistering the owner disables its shortcut");
     execution.execution_checkpoint = replacement_checkpoint;
     check(RtlRegisterGame(&module) == SR_RESULT_OK, "replace clock owner");
@@ -1503,8 +1573,12 @@ static void test_execution_checkpoint(void) {
     check_loop_blocked(&cpu);
 #endif
     cpu_trace_block_clocked(&cpu, 0xab123456u);
-    check(replacement_calls == 1u && inline_attempts == 10002u,
+    check(replacement_calls == 1u && inline_attempts == prior_attempts,
           "new callback never consults another owner's deadline check");
+#if defined(TEST_COARSE_CLOCK)
+    check(token == 0x01008000u && room == 507u && clocks == 24u,
+          "observers and ownership changes preserve the suspended owner's budget");
+#endif
     execution.execution_checkpoint = NULL;
     check(RtlRegisterGame(&module) == SR_RESULT_OK, "clear replacement");
 #else
