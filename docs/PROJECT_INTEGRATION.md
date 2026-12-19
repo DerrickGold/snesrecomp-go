@@ -514,10 +514,17 @@ carries no success information. Ignore it.
 ## Servicing tail calls
 
 A recompiled function that ends in a jump to another entry (`JMP` to a declared
-`func`, or a decode that runs past an `end:` boundary) has two emitted forms.
-When the caller supplied a host return context it dispatches inline. When it did
-not -- which is exactly the top-level call a frontend makes -- it records a
-pending tail call and returns `RECOMP_RETURN_TAILCALL` for the host to service.
+`func`, `JML` into another bank, a jump table, or a decode that runs past an
+`end:` boundary) hands its activation over. When the caller supplied a host
+return context it dispatches inline. When it did not -- which is exactly the
+top-level call a frontend makes -- it records a pending tail call and returns
+`RECOMP_RETURN_TAILCALL` for the host to service.
+
+`JML` and resolved jump tables follow this rule since 2026-12-18. Before that
+they called their target directly. A frontend that calls a reset or interrupt
+handler by name and ignored the result got away with it if the handler's only
+jumps were of those kinds. Calling `cpu_dispatch_pc_from` with the vector, or
+the loop below, covers every kind.
 
 A frontend that calls `ResetHandler` and treats any return as "the game
 finished" will therefore appear to boot, run frames, and dispatch NMI forever
@@ -760,6 +767,40 @@ runtime it links.
   (`SNESRECOMP_DISPATCH_CACHE`, 256 entries by default) holds two
   entries to a set: two jump tables whose handlers alternate no longer evict
   each other on every dispatch.
+
+### Jumps never nest
+
+A jump pushes no return address, so a guest loop made of jumps runs forever in
+the same stack space. Interpreters are built that way: each command handler
+ends by jumping back to the routine that fetches the next command. A C call in
+place of such a jump keeps the jumping function waiting, and the loop then
+nests one activation per step.
+
+Generated code therefore retires its activation before every jump that leaves
+the function. `JMP` to another function and computed jumps use
+`sr_tail_transfer` and `sr_indirect_tail_transfer`, which look the target up.
+Where the generator already knows the body, for `JML` and for the rows of a
+resolved jump table, `sr_tail_transfer_to` takes it along and needs no lookup.
+It takes four arguments on purpose: with the jump's own address as a fifth,
+one 4 MiB DS game grew by 67 KiB. Dispatch events and errors name the guest
+block that jumped instead.
+Promoted code and the shared table helper (`sr_compact_dispatch_tail`) do the
+same. No option or analysis is involved, and the target does not have to be
+recognized as a dispatcher.
+
+This matters in two ways when it goes wrong. A loop whose handlers are entered
+through a pushed return is stopped by the runtime's recursion guard after 24
+rounds. The guard reports `SR_RUNNER_ERROR_DISPATCH_RECURSION_LIMIT` to error
+subscribers and returns to the caller, and the game continues from a wrong
+state. A loop that never passes through the dispatcher has no guard and uses
+up the host stack, which on a console is a few kilobytes.
+`TestJumpCyclesUseConstantHostStackNative` runs four shapes of such a loop for
+4,000 rounds each.
+
+A reported recursion limit now means one of two things: real recursion in the
+guest program, or a hand-written routine that calls a generated one where the
+original jumped. Such a routine should request the transfer and return
+`RECOMP_RETURN_TAILCALL`.
 
 A compact shipping build with `SNESRECOMP_MINIMAL_ACTIVATION_STACK` keeps only
 the activation depth: its generated entries are unnamed, so there is no name

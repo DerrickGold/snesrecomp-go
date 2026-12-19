@@ -1757,7 +1757,7 @@ func gotoOrTail(context *codegen.Context, functionName string, bank byte, source
 		if options.TailCallPC != nil && *options.TailCallPC == pc {
 			comment = fmt.Sprintf("/* tail_call into sibling fn at $%04X (cfg tail_call: directive) */", pc)
 		}
-		return tailCallStatement(context, suffixName+"(cpu)", comment, &targetAddress)
+		return tailCallStatement(context, comment, targetAddress)
 	}
 	return fmt.Sprintf("return cpu_trace_unresolved_goto_trap(cpu, 0x%06X, 0x%06X, \"%s\", \"%s\");", source.PC&0xffffff, targetAddress, functionName, label(target))
 }
@@ -1775,36 +1775,31 @@ func longJumpTail(context *codegen.Context, instruction *cpu65816.Instruction, a
 			"/* JML after width pruning: live M/X, existing hardware frame */", false)
 	}
 	context.Demands[codegen.Variant{Address: address, M: pair[0], X: pair[1]}] = struct{}{}
-	// A direct C call keeps the jumping activation alive. When the
-	// dispatcher pops a pushed handler address, that extra activation
-	// prevents a handoff to the current paired driver. A script loop then
-	// nests a new driver on every iteration. Retire the jump here, keeping
-	// the hardware frame and the full destination bank for the driver.
-	if context.PushedDispatchers[codegen.Variant{Address: instruction.Address & 0xffffff, M: instruction.M, X: instruction.X}] {
-		return runtimeTailStatement(context, fmt.Sprintf("0x%06xu", address),
-			fmt.Sprintf("0x%06xu", instruction.Address&0xffffff),
-			"/* JML to pushed dispatcher: reuse the current return owner */", false)
-	}
-	suffixName := fmt.Sprintf("%s_M%dX%d", name, pair[0], pair[1])
-	return tailCallStatement(context, suffixName+"(cpu)",
-		fmt.Sprintf("/* tail-call cross-bank into %s at $%06X (JML unresolved successor) */", suffixName, address), nil)
+	return bodyTailStatement(context, address, fmt.Sprintf("%s_M%dX%d", name, pair[0], pair[1])) +
+		"  /* JML into another bank */"
+}
+
+// bodyTailStatement jumps to a known body, which takes over the activation's
+// hardware return frame. Calling it directly would keep this activation
+// waiting, and a jump has nothing to wait for: a guest loop that comes back by
+// another jump, a pushed return or a table would nest a C frame each time.
+// The caller has already installed the destination PB.
+func bodyTailStatement(context *codegen.Context, address uint32, body string) string {
+	context.TailTransferSites++
+	return fmt.Sprintf("{ return sr_tail_transfer_to(cpu, (uint32)_entry_s | ((uint32)_hrv << 16), 0x%06xu, %s); }",
+		address&0xffffff, body)
 }
 
 // tailCallStatement preserves the active routine's hardware return frame.
-// Same-bank tail transfers need a trampoline: a dispatched frame
-// yields to the existing driving loop, while a paired root starts a local
-// driving loop that retains its return context across split bodies. Further
-// tails in that same activation yield to the loop rather than nesting it.
-// Cross-bank JML transfers use a direct C call because the JSL
-// wrapper above the chain owns restoring PB.
-func tailCallStatement(context *codegen.Context, callExpression, comment string, trampolinePC *uint32) string {
-	if trampolinePC == nil {
-		return fmt.Sprintf("{ cpu->host_return_valid = _hrv; cpu_tailcall_inherit_return_context(_entry_s, _hrv); RecompReturn _tc = %s; RecompStackPop(); return _tc; }  %s", callExpression, comment)
-	}
+// Tail transfers need a trampoline: a dispatched frame yields to the existing
+// driving loop, while a paired root starts a local driving loop that retains
+// its return context across split bodies. Further tails in that same
+// activation yield to the loop rather than nesting it.
+func tailCallStatement(context *codegen.Context, comment string, trampolinePC uint32) string {
 	// A split body is not a bank-changing instruction. The registry may name
 	// the canonical mirror, but the transfer must retain the live native PB.
-	target := fmt.Sprintf("0x%04xu", uint16(*trampolinePC))
-	source := fmt.Sprintf("0x%06xu", *trampolinePC&0xffffff)
+	target := fmt.Sprintf("0x%04xu", uint16(trampolinePC))
+	source := fmt.Sprintf("0x%06xu", trampolinePC&0xffffff)
 	return runtimeTailStatement(context, target, source, comment, true)
 }
 

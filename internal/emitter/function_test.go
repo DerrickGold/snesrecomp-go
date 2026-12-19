@@ -393,8 +393,8 @@ func TestCrossBankLongJumpUsesPostPLPLiveWidths(t *testing.T) {
 	if err != nil {
 		t.Fatalf("EmitFunction: %v", err)
 	}
-	if !strings.Contains(result.Source, "bank_01_8000_M0X0(cpu)") ||
-		strings.Contains(result.Source, "bank_01_8000_M1X1(cpu)") {
+	if !strings.Contains(result.Source, "0x018000u, bank_01_8000_M0X0); }") ||
+		strings.Contains(result.Source, "bank_01_8000_M1X1") {
 		t.Fatalf("cross-bank JML did not use post-PLP M/X:\n%s", result.Source)
 	}
 	if _, found := context.Demands[codegen.Variant{

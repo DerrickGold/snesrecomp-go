@@ -15,8 +15,6 @@ import (
 // evidence that the selector was just copied from indexed ROM at ReadPC.
 type pushedTable struct {
 	Base, Site, Entry uint32
-	Transfer, Helper  uint32 // Source and destination of a direct long tail jump, zero otherwise.
-	M, X              uint8  // Live widths at Transfer, not necessarily those at Site.
 	Pointer           uint16
 	Stride            int
 	Stream            bool
@@ -46,8 +44,7 @@ func discoverPushedTables(repo *repository, graphs []*decoder.Graph) []pushedTab
 	// Prefer the stronger witness and strip duplicates across graph variants.
 	same := func(a, b pushedTable) int {
 		return cmp.Or(cmp.Compare(a.Base, b.Base), cmp.Compare(a.Site, b.Site),
-			cmp.Compare(a.Entry, b.Entry), cmp.Compare(a.Transfer, b.Transfer),
-			cmp.Compare(a.M, b.M), cmp.Compare(a.X, b.X), cmp.Compare(a.Targets[0].M, b.Targets[0].M),
+			cmp.Compare(a.Entry, b.Entry), cmp.Compare(a.Targets[0].M, b.Targets[0].M),
 			cmp.Compare(a.Targets[0].X, b.Targets[0].X))
 	}
 	slices.SortFunc(tables, func(a, b pushedTable) int {
@@ -153,9 +150,6 @@ func (p pushedPath) table(entries map[decoder.DecodeKey]*decoder.Graph) (pushedT
 	}
 	if dst := p.take(0x85); dst == nil || dst.Operand != dp.Operand+2 {
 		return none, false
-	}
-	if j := p.peek(); j != nil && j.Opcode == 0x5c {
-		t.Transfer, t.Helper, t.M, t.X = p.k.PC, j.Operand, p.k.M, p.k.X
 	}
 	if !p.enter(entries) {
 		return none, false

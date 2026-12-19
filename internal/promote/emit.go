@@ -44,8 +44,8 @@ type Calls interface {
 	// Direct names the site record of a JSR or JSL through the call runtime,
 	// and says whether its route is a row of the dispatch table.
 	Direct(op *ir.Call) (site string, row bool)
-	// Table is the shared dispatch at a resolved site, with the packed entry
-	// context a tail inherits. An empty string declines.
+	// Table is the shared dispatch at a resolved site. A jump passes the packed
+	// entry context its target takes over, a call none. An empty string declines.
 	Table(pc uint32, context string) string
 }
 
@@ -565,7 +565,7 @@ func (w *writer) block(i int) {
 	case leaveTable:
 		w.commit(i, f.depth, m, x)
 		w.position(i)
-		w.line("return sr_promoted_dispatched(%s);", w.table(b.last().PC, "sr_promoted_context()"))
+		w.line("return -1 - (int)%s;", w.table(b.last().PC, "sr_promoted_context()"))
 		return
 	case leaveInterrupt:
 		w.b.WriteString(store(w.end(i)&sRegs, m))
@@ -738,7 +738,7 @@ func (w *writer) leaveUnit(i, e, depth int, m, x uint8) {
 			}
 			w.line("return sr_promoted_goto(&%s_entry);", t.target.symbol())
 		} else if w.position(i); to.Long {
-			w.line("{ extern RecompReturn %s(CpuState *cpu); return sr_promoted_far(cpu, %s, 0x%02xu); }", t.target.Name, t.target.Name, to.PC>>16&0xff)
+			w.line("{ extern RecompReturn %s(CpuState *cpu); return sr_promoted_far(cpu, %s, 0x%06xu); }", t.target.Name, t.target.Name, to.PC&0xffffff)
 		} else {
 			w.line("return sr_promoted_tail(cpu, 0x%04xu);", to.PC&0xffff)
 		}
@@ -1101,7 +1101,7 @@ func (w *writer) tableCall(i int, f *facts, c *call, m, x uint8) {
 			w.line("} else {")
 		}
 		w.position(i)
-		w.line("const int left = %s;", w.table(b.last().PC, "0u"))
+		w.line("const int left = %s;", w.table(b.last().PC, ""))
 		w.line("if (left >= 0) return sr_promoted_abandon(left);")
 	}
 	if some {

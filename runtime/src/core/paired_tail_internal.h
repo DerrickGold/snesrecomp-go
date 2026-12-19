@@ -2,7 +2,21 @@
 #define SNESRECOMP_PAIRED_TAIL_INTERNAL_H
 
 #include "snesrecomp/game/cpu.h"
+#include "snesrecomp/game/runtime_constants.h"
+#include "snesrecomp/runtime_config.h"
 #include <stddef.h>
+
+/* The guest block that started last, whatever history the build keeps. */
+#if !SNESRECOMP_TRACE && SNESRECOMP_BLOCK_TRACE_MODE == SNESRECOMP_BLOCK_TRACE_LATEST
+extern uint32 g_sr_current_guest_block;
+static inline uint32 sr_last_guest_block(void) { return g_sr_current_guest_block; }
+#else
+extern uint32 g_sr_block_ring[kRuntimeBlockTraceRingCapacity];
+extern unsigned g_sr_block_index;
+static inline uint32 sr_last_guest_block(void) {
+    return g_sr_block_ring[(g_sr_block_index - 1u) & kRuntimeBlockTraceRingMask] & 0xffffffu;
+}
+#endif
 
 /* Transient execution tracking; not part of a saved machine state. */
 typedef struct PairedTailDriver PairedTailDriver;

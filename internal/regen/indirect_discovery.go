@@ -25,7 +25,6 @@ type indirectDiscovery struct {
 	sources                  [][2]uint32
 	candidates               map[indirectRoot]string
 	unknown                  map[string]bool
-	helpers                  map[codegen.Variant]bool
 }
 
 func newIndirectDiscovery(o Options) (*indirectDiscovery, error) {
@@ -50,7 +49,6 @@ func newIndirectDiscovery(o Options) (*indirectDiscovery, error) {
 		sources:    o.IndirectSourceRanges,
 		candidates: make(map[indirectRoot]string),
 		unknown:    make(map[string]bool),
-		helpers:    make(map[codegen.Variant]bool),
 	}, nil
 }
 
@@ -74,9 +72,6 @@ func (d *indirectDiscovery) discover(repo *repository, graphs []*decoder.Graph, 
 		}
 		for i, target := range t.Targets {
 			source := t.Base + uint32(i*t.Stride)
-			if t.Helper != 0 && d.selected(source) {
-				d.helpers[codegen.Variant{Address: t.Transfer, M: t.M, X: t.X}] = true
-			}
 			d.add(repo, demands, indirectRoot{target, t.Site, source, kind})
 		}
 	}

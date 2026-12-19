@@ -1,6 +1,7 @@
 package emitter
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -57,35 +58,44 @@ func TestDispatchReturnUsesSplitTailContract(t *testing.T) {
 	}
 }
 
-func TestPushedDispatcherJMLReusesReturnOwner(t *testing.T) {
-	image := make(rom.Image, 0x10000)
-	copy(image, []byte{0x5c, 0x70, 0x8e, 1}) // JML $01:8E70
+// A jump never waits for its target, at any level and with no analysis of
+// what that target does.
+func TestJumpsRetireTheirActivation(t *testing.T) {
+	long := make(rom.Image, 0x10000)
+	copy(long, []byte{0x5c, 0x70, 0x8e, 1}) // JML $01:8E70
+	table := make(rom.Image, 0x10000)
+	copy(table, []byte{0x7c, 0x10, 0x80}) // JMP ($8010,X)
+	copy(table[0x10:], []byte{0x70, 0x8e})
+	table[0xe70] = 0x60
+	resolved := decoder.Options{IndirectDispatch: map[uint32]decoder.DispatchAuth{
+		0x8000: {Count: 1, IndexReg: "X", TableBases: []uint16{0x8010}}}}
 	for _, tc := range []struct {
-		name        string
-		dispatchers map[codegen.Variant]bool
-		outline     bool
-		want        string
+		name   string
+		image  rom.Image
+		decode decoder.Options
+		pb     string
+		target uint32
+		body   string
 	}{
-		{"off", nil, false, "bank_01_8E70_M1X0(cpu)"},
-		{"other bank", map[codegen.Variant]bool{{Address: 0x018000, M: 1}: true}, true, "bank_01_8E70_M1X0(cpu)"},
-		{"other width", map[codegen.Variant]bool{{Address: 0x008000, M: 1, X: 1}: true}, true, "bank_01_8E70_M1X0(cpu)"},
-		{"inline", map[codegen.Variant]bool{{Address: 0x008000, M: 1}: true}, false, "RecompStackPop(); return cpu_dispatch_paired_tail_from(cpu, 0x018e70u, _entry_s, _hrv, 0x008000u);"},
-		{"outlined", map[codegen.Variant]bool{{Address: 0x008000, M: 1}: true}, true, "return sr_tail_transfer(cpu, (uint32)_entry_s | ((uint32)_hrv << 16), 0x018e70u, 0x008000u);"},
+		{"long jump", long, decoder.Options{}, "cpu->PB = 0x01;", 0x018e70, "bank_01_8E70_M1X0"},
+		{"jump table", table, resolved, "cpu->PB = cpu_near_bank(cpu, 0x00);", 0x008e70, "bank_00_8E70_M1X0"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := codegen.NewContext()
-			ctx.PushedDispatchers = tc.dispatchers
-			ctx.OutlineTailTransfers = tc.outline
-			f, err := EmitFunction(image, 0, 0x8000, 1, 0, FunctionOptions{Name: "Fetch", Codegen: ctx})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !strings.Contains(f.Source, "cpu->PB = 0x01;") || !strings.Contains(f.Source, tc.want) {
-				t.Fatalf("incorrect JML ownership:\n%s", f.Source)
-			}
-			if _, ok := ctx.Demands[codegen.Variant{Address: 0x018e70, M: 1, X: 0}]; !ok {
-				t.Fatalf("missing dispatcher demand: %v", ctx.Demands)
-			}
-		})
+		for _, outline := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s outline=%t", tc.name, outline), func(t *testing.T) {
+				ctx := codegen.NewContext()
+				ctx.OutlineTailTransfers = outline
+				f, err := EmitFunction(tc.image, 0, 0x8000, 1, 0, FunctionOptions{Name: "Fetch", Codegen: ctx, Decode: tc.decode})
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := fmt.Sprintf("{ return sr_tail_transfer_to(cpu, (uint32)_entry_s | ((uint32)_hrv << 16), 0x%06xu, %s); }", tc.target, tc.body)
+				if !strings.Contains(f.Source, tc.pb) || !strings.Contains(f.Source, want) || strings.Contains(f.Source, tc.body+"(cpu)") {
+					t.Fatalf("the jump still waits for its target, want %s:\n%s", want, f.Source)
+				}
+				if _, ok := ctx.Demands[codegen.Variant{Address: tc.target, M: 1, X: 0}]; !ok {
+					t.Fatalf("missing target demand: %v", ctx.Demands)
+				}
+			})
+		}
 	}
 }

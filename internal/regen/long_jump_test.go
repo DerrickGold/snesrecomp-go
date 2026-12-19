@@ -35,7 +35,7 @@ func TestLongJumpAfterWidthPruning(t *testing.T) {
 			t.Fatal(err)
 		}
 		s := string(b)
-		if strings.Contains(s, "bank_00_8020_M0X") || !strings.Contains(s, "bank_00_8020_M1X1(cpu)") || !strings.Contains(s, "0x008020u") || !strings.Contains(s, "0x008000u") {
+		if strings.Contains(s, "bank_00_8020_M0X") || !strings.Contains(s, ", bank_00_8020_M1X1); }") || !strings.Contains(s, "0x008020u") || !strings.Contains(s, "0x008000u") {
 			t.Fatalf("%s: JML did not respect variant pruning:\n%s", mode, s)
 		}
 	}

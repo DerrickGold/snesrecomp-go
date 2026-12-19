@@ -400,7 +400,10 @@ func (c promotedCalls) Table(pc uint32, entry string) string {
 	for _, key := range c.graph.Order {
 		if i := c.graph.Instructions[key].Instruction; i.Address&0xffffff == pc {
 			if table := promotedDispatchTable(c.context, i); table != "" {
-				return fmt.Sprintf("sr_compact_dispatch_indexed(cpu, &%s, %s)", table, entry)
+				if entry != "" {
+					return fmt.Sprintf("sr_compact_dispatch_tail(cpu, &%s, %s)", table, entry)
+				}
+				return fmt.Sprintf("sr_compact_dispatch_indexed(cpu, &%s)", table)
 			}
 		}
 	}

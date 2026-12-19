@@ -62,7 +62,11 @@ func TestSharedIndexedDispatchPreservesOwnerContract(t *testing.T) {
 			// dispatch passes up must leave the same activation depth either way.
 			lines := emitBlockStatements(decoder.DecodeKey{PC: kind.site.Address}, emitIndirectDispatch(ctx, &kind.site, kind.local))
 			code := strings.Join(lines, "\n")
-			if shared && (strings.Contains(code, "switch (_idx)") || !strings.Contains(code, "sr_compact_dispatch_indexed")) {
+			helper := "sr_compact_dispatch_indexed("
+			if kind.name == "Tail" {
+				helper = "sr_compact_dispatch_tail("
+			}
+			if shared && (strings.Contains(code, "switch (_idx)") || !strings.Contains(code, helper)) {
 				t.Fatalf("%s did not use shared dispatch:\n%s", kind.name, code)
 			}
 			fmt.Fprintf(&functions, `

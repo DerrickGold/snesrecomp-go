@@ -2464,9 +2464,6 @@ func (repo *repository) functionOptions(bank *bankState, entry config.Entry, dec
 	context.DSP1ProjectionIR = repo.dsp1ProjectionIR
 	context.ShareResolvedDispatch = repo.shareResolvedDispatch
 	context.ExactDirectCallMX = repo.exactDirectCallMX
-	if repo.indirect != nil {
-		context.PushedDispatchers = repo.indirect.helpers
-	}
 	excludes := make([][2]uint16, 0, len(bank.Config.ExcludeRanges))
 	for _, r := range bank.Config.ExcludeRanges {
 		excludes = append(excludes, [2]uint16{r.Start, r.End})

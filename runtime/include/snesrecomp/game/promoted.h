@@ -238,9 +238,8 @@ int sr_promoted_return(CpuState *cpu, uint32 source, unsigned flags); /* unusual
 int sr_promoted_jump(CpuState *cpu, uint32 target, uint32 source, const SrPromotedTable *table); /* computed JMP */
 int sr_promoted_goto(const SrPromoted *entry);                 /* JMP to a promoted routine */
 int sr_promoted_tail(CpuState *cpu, uint32 address);           /* routine in this bank */
-int sr_promoted_far(CpuState *cpu, RecompReturn (*target)(CpuState *cpu), uint8 bank);
+int sr_promoted_far(CpuState *cpu, RecompReturn (*target)(CpuState *cpu), uint32 address);
 RecompReturn sr_promoted_missing(CpuState *cpu, uint32 pc);    /* no block at these widths */
-int sr_promoted_dispatched(int result);                        /* a table jump came back */
 int sr_promoted_interrupt(CpuState *cpu);                      /* RTI */
 /* Entry stack and paired-caller bit of the activation this body runs in. */
 uint32 sr_promoted_context(void);

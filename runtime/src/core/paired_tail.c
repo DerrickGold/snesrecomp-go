@@ -109,13 +109,15 @@ static void ptail_count_stats(uint32 source, uint32 target) {
 }
 #endif
 static inline RecompReturn tail_transfer(CpuState *cpu, uint32 entry, uint32 target,
-                                        uint32 source_pc24, SrNativeContinuationLeaf leaf) {
+                                        uint32 source_pc24, SrNativeContinuationLeaf leaf,
+                                        bool resolved) {
     const uint16 entry_stack = (uint16)entry;
     const uint8 hrv = (uint8)(entry >> 16);
     SR_CALL_STAT(hrv ? SR_STAT_TAIL_OWNED : SR_STAT_TAIL_UNOWNED);
     if (target & 0x1000000u)
         target = ((uint32)cpu->PB << 16) | (uint16)target;
-    const uint32 leaf_key = leaf != NULL ? sr_resolved_leaf_key(cpu, target) : 0;
+    const uint32 leaf_key = leaf == NULL ? 0 : resolved ? sr_resolved_leaf_key(cpu, target)
+                                             : target & 0xffffffu;
     if (!hrv) {
         cpu->host_return_valid = hrv;
         sr_tail_inherit_return_context(entry_stack, hrv);
@@ -139,7 +141,18 @@ static inline RecompReturn tail_transfer(CpuState *cpu, uint32 entry, uint32 tar
 
 SNESRECOMP_HOT_CODE(sr_tail_transfer)
 NOINLINE RecompReturn sr_tail_transfer(CpuState *cpu, uint32 entry, uint32 target, uint32 source_pc24) {
-    return tail_transfer(cpu, entry, target, source_pc24, NULL);
+    return tail_transfer(cpu, entry, target, source_pc24, NULL, false);
+}
+
+/* The generator chose this body, perhaps one it proved equal at the live
+ * widths. The registry might have no row for those, so never go back to it.
+ * Programs have thousands of these jumps. A fifth argument would go through
+ * the stack on 32-bit ARM and cost each of them its sibling call, so the
+ * source is the block that jumped, which the runtime knows by itself. */
+SNESRECOMP_HOT_CODE(sr_tail_transfer_to)
+NOINLINE RecompReturn sr_tail_transfer_to(CpuState *cpu, uint32 entry, uint32 target,
+                                          RecompReturn (*body)(CpuState *cpu)) {
+    return tail_transfer(cpu, entry, target, sr_last_guest_block(), body, false);
 }
 
 SNESRECOMP_HOT_DISPATCH(sr_indirect_tail_transfer)
@@ -163,7 +176,7 @@ RecompReturn sr_indirect_tail_transfer(CpuState *cpu, uint32 entry,
     cpu->PB = (uint8)(target >> 16);
 #if !SNESRECOMP_SEMANTIC_DISPATCH_TRACE
     if (!sr_runner_event_enabled(SR_EVENT_MASK_DYNAMIC_DISPATCH))
-        return tail_transfer(cpu, entry, target, source_pc24, leaf);
+        return tail_transfer(cpu, entry, target, source_pc24, leaf, true);
 #endif
     return sr_tail_transfer(cpu, entry, target, source_pc24);
 }

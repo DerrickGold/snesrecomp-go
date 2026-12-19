@@ -29,7 +29,6 @@ type Context struct {
 	TuneCompactIR         bool
 	ComposeCompactIR      bool
 	DSP1ProjectionIR      bool
-	PushedDispatchers     map[Variant]bool // JML sites and widths with a verified pushed dispatcher
 	OutlineTailTransfers  bool
 	TailTransferSites     int
 	ShareResolvedDispatch bool
@@ -120,6 +119,18 @@ func (context *Context) variantDispatchTarget(address uint32, survivors [][2]uin
 // VariantDispatchCases emits the shared runtime-(M,X) switch policy used by
 // direct calls and resolved dispatch tables.
 func VariantDispatchCases(context *Context, address uint32, baseName, indent, preCall string) []string {
+	return variantCases(context, address, baseName, indent, preCall+"_r = ", "; break;", func(body string) string {
+		return preCall + "_r = " + body + "(cpu); break;"
+	})
+}
+
+// VariantTailCases is the same policy for a jump. Transfer states how the
+// activation hands over to a body. Neither form falls out of the switch.
+func VariantTailCases(context *Context, address uint32, baseName, indent string, transfer func(body string) string) []string {
+	return variantCases(context, address, baseName, indent, "RecompStackPop(); return ", ";", transfer)
+}
+
+func variantCases(context *Context, address uint32, baseName, indent, before, after string, enter func(body string) string) []string {
 	survivors := context.variantsAt(address)
 	var lines []string
 	for _, pair := range allVariants {
@@ -127,19 +138,19 @@ func VariantDispatchCases(context *Context, address uint32, baseName, indent, pr
 		target, found := context.variantDispatchTarget(address, survivors, pair)
 		if !found {
 			lines = append(lines, fmt.Sprintf(
-				"%scase %d: %s_r = sr_missing_mx_variant_warn(cpu, 0x%06xu, %d, %d, \"%s_M%dX%d\"); break;  /* missing exact M/X safety guard */",
-				indent, index, preCall, address&0xffffff, pair[0], pair[1], baseName, pair[0], pair[1]))
+				"%scase %d: %ssr_missing_mx_variant_warn(cpu, 0x%06xu, %d, %d, \"%s_M%dX%d\")%s  /* missing exact M/X safety guard */",
+				indent, index, before, address&0xffffff, pair[0], pair[1], baseName, pair[0], pair[1], after))
 			continue
 		}
 		comment := ""
 		if target != pair {
 			comment = fmt.Sprintf("  /* M%dX%d -> proven-equivalent survivor M%dX%d */", pair[0], pair[1], target[0], target[1])
 		}
-		lines = append(lines, fmt.Sprintf("%scase %d: %s_r = %s_M%dX%d(cpu); break;%s", indent, index, preCall, baseName, target[0], target[1], comment))
+		lines = append(lines, fmt.Sprintf("%scase %d: %s%s", indent, index, enter(fmt.Sprintf("%s_M%dX%d", baseName, target[0], target[1])), comment))
 	}
 	return append(lines, fmt.Sprintf(
-		"%sdefault: %s_r = sr_missing_mx_variant_warn(cpu, 0x%06xu, cpu->m_flag, cpu->x_flag, \"%s_invalid_MX\"); break;  /* unreachable live M/X guard */",
-		indent, preCall, address&0xffffff, baseName))
+		"%sdefault: %ssr_missing_mx_variant_warn(cpu, 0x%06xu, cpu->m_flag, cpu->x_flag, \"%s_invalid_MX\")%s  /* unreachable live M/X guard */",
+		indent, before, address&0xffffff, baseName, after))
 }
 
 // The final emitter has no slower fallback. Returning a placeholder for an

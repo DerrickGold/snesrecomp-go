@@ -43,12 +43,6 @@ static uint16 g_replay_stack;
 
 int sr_promoted_disabled;
 
-#if SNESRECOMP_BLOCK_TRACE_MODE == SNESRECOMP_BLOCK_TRACE_LATEST
-#define LAST_BLOCK g_sr_current_guest_block
-#else
-#define LAST_BLOCK g_sr_block_ring[(g_sr_block_index - 1u) & kRuntimeBlockTraceRingMask]
-#endif
-
 /* Registers sit below $8000 in the banks without bit 6. Nearly every address
  * a body passes here is ROM or the rest of work RAM, so one or two tests do. */
 #define SR_REGISTER_SPACE(address) SR_PROMOTED_UNLIKELY(!((address) & 0x8000u) && !((address) & 0x400000u))
@@ -189,11 +183,6 @@ int sr_promoted_abandon(int result) {
     return -1 - result;
 }
 
-int sr_promoted_dispatched(int result) {
-    RecompStackPop();
-    return result < 0 ? -1 : -1 - result;
-}
-
 int sr_promoted_interrupt(CpuState *cpu) {
     cpu->S = (uint16)(cpu->S + 1u);
     cpu->P = cpu_read8(cpu, 0u, cpu->S);
@@ -217,14 +206,9 @@ int sr_promoted_tail(CpuState *cpu, uint32 address) {
                                       (uint32)cpu->PB << 16 | address);
 }
 
-int sr_promoted_far(CpuState *cpu, RecompReturn (*target)(CpuState *cpu), uint8 bank) {
-    const uint32 context = own_context();
-    cpu->PB = bank;
-    cpu->host_return_valid = (uint8)(context >> 16);
-    cpu_tailcall_inherit_return_context((uint16)context, (uint8)(context >> 16));
-    const RecompReturn result = target(cpu);
-    RecompStackPop();
-    return -1 - (int)result;
+int sr_promoted_far(CpuState *cpu, RecompReturn (*target)(CpuState *cpu), uint32 address) {
+    cpu->PB = (uint8)(address >> 16);
+    return -1 - (int)sr_tail_transfer_to(cpu, own_context(), address, target);
 }
 
 NOINLINE RecompReturn sr_promoted_missing(CpuState *cpu, uint32 pc) {
@@ -298,7 +282,7 @@ SNESRECOMP_HOT_CODE(sr_promoted_check)
 int sr_promoted_check(CpuState *cpu, const uint8 *sp, const SrPromotedCall *call) {
     const int failed = mismatch(cpu, sp, call);
     if (SR_PROMOTED_UNLIKELY(failed)) {
-        sr_promoted_cause(LAST_BLOCK, -failed);
+        sr_promoted_cause(sr_last_guest_block(), -failed);
         return SR_PROMOTED_AT(call->resume, call->expect & SR_PROMOTED_SELECTS
             ? (unsigned)cpu->m_flag << 1 | cpu->x_flag : call->expect & 3u, call->expect >> 24 & 7u);
     }

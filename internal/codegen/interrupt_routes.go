@@ -133,16 +133,16 @@ func (c *CompactCatalog) writeInterruptPhase(h, out *strings.Builder) {
 	fmt.Fprintf(out, `
 NOINLINE int sr_compact_irq_phase(CpuState *cpu, const SrCompactDispatchSite *site) {
 #if SNESRECOMP_SEMANTIC_DISPATCH_TRACE
-    return sr_compact_dispatch_indexed(cpu, site, 0u);
+    return sr_compact_dispatch_indexed(cpu, site);
 #else
     const unsigned top = cpu->S;
     const unsigned index = cpu->X >> 1;
     if (index >= site->count || top < 2u || top >= 0x2000u || !sr_interrupt_stack_ready(cpu))
-        return sr_compact_dispatch_indexed(cpu, site, 0u);
+        return sr_compact_dispatch_indexed(cpu, site);
     const SrCompactRoute *route = site->routes[index];
     const unsigned mx = ((cpu->m_flag & 1u) << 1) | (cpu->x_flag & 1u);
     const SrCompactCallee fn = route ? route->%s[mx] : NULL;
-    if (!fn) return sr_compact_dispatch_indexed(cpu, site, 0u);
+    if (!fn) return sr_compact_dispatch_indexed(cpu, site);
     const uint16 ret = (uint16)(site->source_pc + 2u);
     const uint8 pb = cpu->PB;
     cpu->ram[top] = (uint8)(ret >> 8);

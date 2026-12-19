@@ -35,7 +35,6 @@ func TestPushedDispatchAndParkedWaitNative(t *testing.T) {
 	copy(image[0xe20:], []byte{0xca, 0xd0, 0xed, 0x6b})                // DEX; BNE Fetch; RTL
 	copy(image[0x8e70:], []byte{0x8b, 0xf4, 0x1f, 0x8e, 0x6b})         // PHB; PEA Step-1; RTL
 	ctx := codegen.NewContext()
-	ctx.PushedDispatchers = map[codegen.Variant]bool{{Address: 0x008e10}: true}
 	entries := map[byte][]config.Entry{}
 	var table, decl, source, bytes strings.Builder
 	for _, root := range []struct {

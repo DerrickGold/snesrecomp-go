@@ -56,11 +56,9 @@ v2regen regen --rom game.sfc --cfg-dir recomp --out-dir build/discovery \
   The reader pushes a word for RTS, or a bank followed by a word for RTL.
   Discovery follows the selected record stride and accounts for the return
   increment. A guard stops the scan at an invalid record, a mapping boundary,
-  known code or the selector limit. For a recognized cross-bank JML into the
-  dispatcher, the generated tail transfer retires the jumping activation
-  before entering the helper. A sequence of commands can then reuse the
-  same guest return owner without building a chain of host calls. The guest
-  stack, live-width lookup and recursion guard still apply.
+  known code or the selector limit. These switches only find targets. The
+  jumps of a command loop run in constant host stack space with or without
+  them, see "Jumps never nest" in [PROJECT_INTEGRATION.md](PROJECT_INTEGRATION.md).
 - `--experimental-callback-records` connects decoded RTL readers to
   address/bank writes, including absolute indexed stores, staging copies
   and fixed-stride ROM records. It uses the widths at the consuming RTL.

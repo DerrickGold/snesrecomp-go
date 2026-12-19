@@ -186,19 +186,15 @@ func emitDispatchWithPlan(context *codegen.Context, instruction *cpu65816.Instru
 		demandAllVariants(context, address)
 		lines = append(lines, fmt.Sprintf("    case 0x%04x: {  /* -> %s */", caseValue, baseName))
 		lines = append(lines, resolvedDispatchTrace("      ", instruction, address)...)
-		lines = append(lines, "      uint8 _saved_pb = cpu->PB;", fmt.Sprintf("      cpu_trace_pb_change(cpu, 0, _saved_pb, 0x%02x, CPU_TR_JSL);", byte(address>>16)), fmt.Sprintf("      cpu->PB = %s;", dispatchBank(instruction, address)), "      RecompReturn _r;", "      switch (((cpu->m_flag & 1) << 1) | (cpu->x_flag & 1)) {")
-		preCall := ""
 		if !isJSRLike {
-			preCall = "cpu_tailcall_inherit_return_context(_entry_s, _hrv); "
+			lines = append(lines, dispatchJump(context, instruction, address, baseName, nil, "      ")...)
+			lines = append(lines, "    }")
+			continue
 		}
-		lines = append(lines, codegen.VariantDispatchCases(context, address, baseName, "        ", preCall)...)
+		lines = append(lines, "      uint8 _saved_pb = cpu->PB;", fmt.Sprintf("      cpu_trace_pb_change(cpu, 0, _saved_pb, 0x%02x, CPU_TR_JSL);", byte(address>>16)), fmt.Sprintf("      cpu->PB = %s;", dispatchBank(instruction, address)), "      RecompReturn _r;", "      switch (((cpu->m_flag & 1) << 1) | (cpu->x_flag & 1)) {")
+		lines = append(lines, codegen.VariantDispatchCases(context, address, baseName, "        ", "")...)
 		lines = append(lines, "      }", "      if (_r == RECOMP_RETURN_PARKED_WAIT || _r == RECOMP_RETURN_OWNED_UNWIND) { RecompStackPop(); return _r; }", "      cpu_trace_pb_change(cpu, 0, cpu->PB, _saved_pb, CPU_TR_RTL);", "      cpu->PB = _saved_pb;", "      if (_r != RECOMP_RETURN_NORMAL) {", "        cpu_trace_event(cpu, 0, CPU_TR_NLR_PROPAGATE, (uint8)_r, 0);", "        cpu_trace_mark_nlr_exit(BD_EXIT_KIND_SKIP_PROPAGATION);", "        return (_r == RECOMP_RETURN_TAILCALL ? _r : (RecompReturn)((int)_r - 1));", "      }")
-		if isJSRLike {
-			lines = append(lines, "      break;")
-		} else {
-			lines = append(lines, "      return RECOMP_RETURN_NORMAL;")
-		}
-		lines = append(lines, "    }")
+		lines = append(lines, "      break;", "    }")
 	}
 	lines = append(lines, "    default:", fmt.Sprintf("      (void)cpu_trace_dispatch_oob(cpu, 0x%06x, _val);", site))
 	if isCallReturn {
@@ -236,7 +232,7 @@ func dispatchReturnTransfer(context *codegen.Context, instruction *cpu65816.Inst
 	}
 	context.Demands[codegen.Variant{Address: address, M: m & 1, X: x & 1}] = struct{}{}
 	comment := fmt.Sprintf("/* dispatch-ret tail-call: $%04X is registered func %s_M%dX%d */", *instruction.DispatchReturn, name, m&1, x&1)
-	return []string{"  " + tailCallStatement(context, "", comment, &address)}
+	return []string{"  " + tailCallStatement(context, comment, address)}
 }
 
 func emitIndexedIndirectDispatch(context *codegen.Context, instruction *cpu65816.Instruction, local map[decoder.DecodeKey]struct{}) []string {
@@ -311,8 +307,6 @@ func emitIndexedIndirectDispatch(context *codegen.Context, instruction *cpu65816
 			lines = append(lines, dispatchCaseBody(context, instruction, address, base, isJSRLike, instruction.DispatchTerminal, m, x, "      ")...)
 			if isJSRLike {
 				lines = append(lines, "      break;")
-			} else {
-				lines = append(lines, "      return RECOMP_RETURN_NORMAL;")
 			}
 			lines = append(lines, "    }")
 		}
@@ -371,8 +365,6 @@ func emitIndexedIndirectDispatch(context *codegen.Context, instruction *cpu65816
 		lines = append(lines, dispatchCaseBody(context, instruction, address, base, isJSRLike, instruction.DispatchTerminal, m, x, "      ")...)
 		if isJSRLike {
 			lines = append(lines, "      break;")
-		} else {
-			lines = append(lines, "      return RECOMP_RETURN_NORMAL;")
 		}
 		lines = append(lines, "    }")
 	}
@@ -453,12 +445,11 @@ func emitSharedIndexedDispatch(context *codegen.Context, instruction *cpu65816.I
 	if table == "" {
 		return nil
 	}
-	tailContext := "0u"
-	if site.Frame == codegen.CompactDispatchTail {
-		tailContext = "((uint32)_entry_s | ((uint32)_hrv << 16))"
-	}
 	context.SharedDispatchSites++
-	dispatch := fmt.Sprintf("  int _dispatch_result = sr_compact_dispatch_indexed(cpu, &%s, %s);", table, tailContext)
+	if site.Frame == codegen.CompactDispatchTail {
+		return []string{fmt.Sprintf("{ return sr_compact_dispatch_tail(cpu, &%s, (uint32)_entry_s | ((uint32)_hrv << 16)); }  /* shared resolved indexed jump */", table)}
+	}
+	dispatch := fmt.Sprintf("  int _dispatch_result = sr_compact_dispatch_indexed(cpu, &%s);", table)
 	if base, ok := context.InterruptRoutes.Phases[site.SourcePC]; ok && instruction.Opcode == 0xfc &&
 		site.Frame == codegen.CompactDispatchJSR && site.Divisor == 2 && !site.UseY &&
 		instruction.DispatchIndexReg == "X" && uint32(base) == instruction.Operand && instruction.DispatchSEP == 0 {
@@ -475,8 +466,6 @@ func emitSharedIndexedDispatch(context *codegen.Context, instruction *cpu65816.I
 	}
 	if instruction.DispatchReturn != nil {
 		lines = append(lines, dispatchReturnTransfer(context, instruction, local, m, x)...)
-	} else if site.Frame == codegen.CompactDispatchTail {
-		lines = append(lines, "  return RECOMP_RETURN_NORMAL;")
 	}
 	return append(lines, "}")
 }
@@ -485,25 +474,46 @@ func sepDispatchLines(indent string, mask byte) []string {
 	return []string{indent + "{", indent + "  uint8 _old_p = cpu->P;", indent + "  cpu_mirrors_to_p(cpu);", fmt.Sprintf("%s  cpu->P = (uint8)(cpu->P | 0x%02x);", indent, mask), indent + "  cpu_p_to_mirrors(cpu);", indent + "  cpu_trace_px_record(cpu, 0, 1 /*SEP*/, _old_p, cpu->P);", indent + "}"}
 }
 
+// dispatchJump enters a table target that takes over the jumping activation.
+// Widths names the only variant a target can have, or is nil for the live ones.
+func dispatchJump(context *codegen.Context, instruction *cpu65816.Instruction, address uint32, base string, widths *[2]uint8, indent string) []string {
+	lines := []string{
+		fmt.Sprintf("%scpu_trace_pb_change(cpu, 0, cpu->PB, 0x%02x, CPU_TR_JSL);", indent, byte(address>>16)),
+		fmt.Sprintf("%scpu->PB = %s;", indent, dispatchBank(instruction, address)),
+	}
+	transfer := func(body string) string {
+		return bodyTailStatement(context, address, body)
+	}
+	if widths != nil {
+		return append(lines, indent+transfer(fmt.Sprintf("%s_M%dX%d", base, widths[0], widths[1])))
+	}
+	lines = append(lines, indent+"switch (((cpu->m_flag & 1) << 1) | (cpu->x_flag & 1)) {")
+	lines = append(lines, codegen.VariantTailCases(context, address, base, indent+"  ", transfer)...)
+	return append(lines, indent+"}")
+}
+
 func dispatchCaseBody(context *codegen.Context, instruction *cpu65816.Instruction, address uint32, base string, isJSRLike, terminal bool, m, x uint8, indent string) []string {
+	if !isJSRLike {
+		var widths *[2]uint8
+		if terminal {
+			widths = &[2]uint8{m & 1, x & 1}
+			context.Demands[codegen.Variant{Address: address, M: m & 1, X: x & 1}] = struct{}{}
+		} else {
+			demandAllVariants(context, address)
+		}
+		return append(resolvedDispatchTrace(indent, instruction, address), dispatchJump(context, instruction, address, base, widths, indent)...)
+	}
 	if terminal {
 		context.Demands[codegen.Variant{Address: address, M: m & 1, X: x & 1}] = struct{}{}
 		name := fmt.Sprintf("%s_M%dX%d", base, m&1, x&1)
 		lines := resolvedDispatchTrace(indent, instruction, address)
 		lines = append(lines, indent+"uint8 _saved_pb = cpu->PB;", fmt.Sprintf("%scpu_trace_pb_change(cpu, 0, _saved_pb, 0x%02x, CPU_TR_JSL);", indent, byte(address>>16)), fmt.Sprintf("%scpu->PB = %s;", indent, dispatchBank(instruction, address)))
-		if !isJSRLike {
-			lines = append(lines, indent+"cpu_tailcall_inherit_return_context(_entry_s, _hrv);")
-		}
 		lines = append(lines, fmt.Sprintf("%sRecompReturn _r = %s(cpu);", indent, name), indent+"if (_r == RECOMP_RETURN_PARKED_WAIT || _r == RECOMP_RETURN_OWNED_UNWIND) { RecompStackPop(); return _r; }", "cpu_trace_pb_change(cpu, 0, cpu->PB, _saved_pb, CPU_TR_RTL);", indent+"cpu->PB = _saved_pb;", indent+"if (_r != RECOMP_RETURN_NORMAL) {", indent+"  cpu_trace_event(cpu, 0, CPU_TR_NLR_PROPAGATE, (uint8)_r, 0);", indent+"  cpu_trace_mark_nlr_exit(BD_EXIT_KIND_SKIP_PROPAGATION);", indent+"  return (_r == RECOMP_RETURN_TAILCALL ? _r : (RecompReturn)((int)_r - 1));", indent+"}")
 		return lines
 	}
 	demandAllVariants(context, address)
 	lines := resolvedDispatchTrace(indent, instruction, address)
 	lines = append(lines, indent+"uint8 _saved_pb = cpu->PB;", fmt.Sprintf("%scpu_trace_pb_change(cpu, 0, _saved_pb, 0x%02x, CPU_TR_JSL);", indent, byte(address>>16)), fmt.Sprintf("%scpu->PB = %s;", indent, dispatchBank(instruction, address)), indent+"RecompReturn _r;", indent+"switch (((cpu->m_flag & 1) << 1) | (cpu->x_flag & 1)) {")
-	pre := ""
-	if !isJSRLike {
-		pre = "cpu_tailcall_inherit_return_context(_entry_s, _hrv); "
-	}
-	lines = append(lines, codegen.VariantDispatchCases(context, address, base, indent+"  ", pre)...)
+	lines = append(lines, codegen.VariantDispatchCases(context, address, base, indent+"  ", "")...)
 	return append(lines, indent+"}", indent+"if (_r == RECOMP_RETURN_PARKED_WAIT || _r == RECOMP_RETURN_OWNED_UNWIND) { RecompStackPop(); return _r; }", "cpu_trace_pb_change(cpu, 0, cpu->PB, _saved_pb, CPU_TR_RTL);", indent+"cpu->PB = _saved_pb;", indent+"if (_r != RECOMP_RETURN_NORMAL) {", indent+"  cpu_trace_event(cpu, 0, CPU_TR_NLR_PROPAGATE, (uint8)_r, 0);", indent+"  cpu_trace_mark_nlr_exit(BD_EXIT_KIND_SKIP_PROPAGATION);", indent+"  return (_r == RECOMP_RETURN_TAILCALL ? _r : (RecompReturn)((int)_r - 1));", indent+"}")
 }

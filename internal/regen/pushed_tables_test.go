@@ -55,7 +55,6 @@ func TestPushedTable(t *testing.T) {
 	got := discoverPushedTables(r, []*decoder.Graph{h, g, g})
 	want := []decoder.Variant{{Address: 0x18999, M: 1, X: 1}, {Address: 0x08cab, M: 1, X: 1}, {Address: 0x18999, M: 1, X: 1}}
 	if len(got) != 1 || got[0].Base != 0x8840 || got[0].Entry != 0x8000 || got[0].Site != 0x18119 ||
-		got[0].Transfer != 0x8014 || got[0].Helper != 0x18100 || got[0].M != 1 || got[0].X != 0 ||
 		!got[0].Stream || got[0].ReadPC != 0x8000 || got[0].Stride != 8 || got[0].Pointer != 0x32 || !slices.Equal(got[0].Targets, want) {
 		t.Fatalf("wrong targets %+v", got)
 	}
@@ -97,7 +96,7 @@ func TestPushedTableRTS(t *testing.T) {
 	})
 	copy(r.image[0xc70:], []byte{0x12, 0x93, 0x34, 0x95, 0, 0})
 	got := discoverPushedTables(r, []*decoder.Graph{pushedDecode(t, r, 1, 0x8200, 0, 0)})
-	if len(got) != 1 || got[0].Stream || got[0].Stride != 2 || got[0].Transfer != 0 || got[0].Helper != 0 ||
+	if len(got) != 1 || got[0].Stream || got[0].Stride != 2 ||
 		!slices.Equal(got[0].Targets, []decoder.Variant{{Address: 0x19312}, {Address: 0x19534}}) {
 		t.Fatalf("wrong RTS targets %+v", got)
 	}
@@ -126,7 +125,8 @@ func TestPushedTableRegeneration(t *testing.T) {
 			out := outputOf(t, opt)
 			for symbol, want := range map[string]bool{
 				"bank_01_8999_M1X1": on, "bank_00_8CAB_M1X1": on, "bank_01_8999_M1X0": false, "bank_01_85BC": false,
-				"JML to pushed dispatcher": on,
+				// The jump into the dispatcher hands over with or without discovery.
+				"0x018100u, Dispatch_M1X0)": true,
 			} {
 				if strings.Contains(out, symbol) != want {
 					t.Errorf("expected %s present=%t", symbol, want)

@@ -135,7 +135,7 @@ func TestDirectWidthDemandPreservesLiveDispatch(t *testing.T) {
 			if o.CompactCode {
 				// The equivalent tails may share an out-of-line helper.
 				src := bank + read(codegen.CompactSource)
-				if !strings.Contains(src, "sr_compact_call(") || !strings.Contains(src, "sr_compact_dispatch_indexed(cpu,") {
+				if !strings.Contains(src, "sr_compact_call(") || !strings.Contains(src, "sr_compact_dispatch_tail(cpu,") {
 					t.Fatal("expected live compact routes for the call and the indexed tail")
 				}
 				if mode == "packed" && !strings.Contains(src, "sr_compact_run_block(") {
