@@ -492,6 +492,16 @@ if(BUILD_TESTING)
         endforeach()
     endif()
 
+    # Exercise row hints through the channel, runner mutations and video checkpoints.
+    add_executable(snesrecomp_runtime_dma_rows_test tests/dma_rows_test.c
+        src/runner/runner.c src/core/common_rtl.c src/snes/dma.c src/snes/ppu.c
+        src/snes/snes.c src/snes/apu.c)
+    target_include_directories(snesrecomp_runtime_dma_rows_test PRIVATE
+        ${SNESRECOMP_RUNTIME_PRIVATE_INCLUDE_DIRS})
+    target_compile_definitions(snesrecomp_runtime_dma_rows_test PRIVATE SNESRECOMP_PLATFORM_HOOKS=1)
+    target_link_libraries(snesrecomp_runtime_dma_rows_test PRIVATE snesrecomp_runtime)
+    add_test(NAME snesrecomp_runtime_dma_rows COMMAND snesrecomp_runtime_dma_rows_test)
+
     # Cross storage representations and observer paths without a game fixture.
     # Use the same byte-level oracles with the shortcuts enabled and disabled.
     foreach(storage IN ITEMS resident paged)

@@ -918,7 +918,9 @@ small scheduling slices. The two chips retain separate control state.
    `image_sha256` against the normalized input before running. The portable
    attachment verifies size and mapping only. Code patches require regeneration.
 2. Allocate an `SrGsu` and zeroed, board-sized shared RAM (32, 64 or 128 KiB).
-   The device borrows those objects. After loading the cart, call
+   Rebuild the adapter and runtime with matching headers whenever the
+   `SrGsu` layout changes. The device borrows those objects. After loading
+   the cart, call
    `sr_gsu_init(&state, &g_sr_gsu_program, ram, sizeof ram, cart_read_rom_at, cart)`
    and `sr_gsu_attach(cart, &state)`. Check both results. A custom physical ROM
    reader can use the same resident image, shadow or pager as CPU reads.
@@ -937,6 +939,13 @@ small scheduling slices. The two chips retain separate control state.
 
    Keep callbacks non-reentrant. Wire `irq` and `irq_context` to the host's
    interrupt line if required.
+
+   To detect CPU writes into a shared buffer, set `ram_watch` to its
+   nonzero byte offset in board RAM. An accepted CPU store at or above
+   that offset sets `ram_stored`, even if the value stays the same. Clear
+   the flag after handling it. Reset preserves both fields. Account for
+   GSU writes and direct buffer edits separately before using
+   [DMA row hints](../runtime/include/snesrecomp/platform_hooks.h).
 3. The CPU programs registers and writes the high byte of R15 at `$301F`
    to launch. At scheduler boundaries, call `sr_gsu_step(&state, budget)`.
    The return value counts GSU instructions. Yield to the host on zero

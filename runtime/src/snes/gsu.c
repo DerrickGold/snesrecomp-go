@@ -37,7 +37,8 @@ void sr_gsu_reset(SrGsu *g) {
     *g = (SrGsu){.program=g->program, .ram=g->ram, .ram_size=g->ram_size,
                  .read=g->read, .context=g->context, .irq=g->irq,
                  .irq_context=g->irq_context, .region_hook=g->region_hook,
-                 .region_context=g->region_context};
+                 .region_context=g->region_context, .ram_watch=g->ram_watch,
+                 .ram_stored=g->ram_stored};
 }
 
 void sr_gsu_set_region_hook(SrGsu *g, SrGsuRegionHook hook, void *context) {
@@ -373,7 +374,10 @@ void sr_gsu_write(SrGsu *g, uint8_t bank, uint16_t a, uint8_t data) {
     if (!sr_gsu_maps(bank, a)) return;
     if ((bank & 127) >= 0x70 || a >= 0x6000) {
         const uint8_t *p = sr_gsu_ram_span(g, bank, a, 1);
-        if (p) g->ram[p - g->ram] = data;
+        if (!p) return;
+        const uint32_t at = (uint32_t)(p - g->ram);
+        g->ram[at] = data;
+        if (g->ram_watch && at >= g->ram_watch) g->ram_stored = true;
         return;
     }
     if (a >= 0x3100) {

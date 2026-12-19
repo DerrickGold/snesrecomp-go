@@ -184,6 +184,23 @@ static void check_rom_latch(void) {
     sr_gsu_latch_rom(&g);
     CHECK(g.fault == SR_GSU_BAD_BANK && g.fault_pc == g.pc);
     CHECK(g.romdr == 0xc2 && reads == 2 && rom_reads == before);
+
+    /* The RAM watch sees CPU stores at or after its offset, through both
+     * windows, and survives a reset. It is off by default. */
+    sr_gsu_reset(&g);
+    const uint8_t kept[2] = {ram[0x2bff], ram[0x2c00]};
+    cart_write(cart, 0x70, 0x2c00, 0x11);
+    CHECK(!g.ram_stored && ram[0x2c00] == 0x11);
+    g.ram_watch = 0x2c00;
+    cart_write(cart, 0x70, 0x2bff, 0x22);
+    cart_write(cart, 0x00, 0x7fff, ram[0x1fff]);
+    CHECK(!g.ram_stored && ram[0x2bff] == 0x22);
+    cart_write(cart, 0x70, 0x2c00, 0x33);
+    CHECK(g.ram_stored && ram[0x2c00] == 0x33);
+    sr_gsu_reset(&g);
+    CHECK(g.ram_stored && g.ram_watch == 0x2c00);
+    ram[0x2bff] = kept[0];
+    ram[0x2c00] = kept[1];
     CHECK(sr_gsu_attach(cart, &device));
 }
 

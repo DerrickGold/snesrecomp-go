@@ -161,6 +161,7 @@ static SrResult apply_memory_mutation(Snes *snes,
             case SR_MEMORY_VRAM:
                 previous = read_word_byte(snes->ppu->vram, address);
                 write_word_byte(snes->ppu->vram, address, value);
+                if (previous != value) ppu_markVramDirty(snes->ppu, (unsigned)(address >> 1));
                 break;
             case SR_MEMORY_CGRAM:
                 previous = read_word_byte(snes->ppu->cgram, address);

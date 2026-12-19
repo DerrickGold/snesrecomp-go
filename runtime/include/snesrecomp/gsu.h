@@ -102,6 +102,11 @@ struct SrGsu {
     void *irq_context;
     SrGsuRegionHook region_hook;
     void *region_context;
+    /* Optional: a CPU store into RAM at or after ram_watch (0: none) sets
+     * ram_stored. An adapter that knows what the chip leaves there can
+     * tell that the CPU changed it. Reset preserves both. */
+    uint32_t ram_watch;
+    bool ram_stored;
 };
 
 /* A board borrows its program, device storage, RAM and ROM reader. Launch

@@ -376,6 +376,73 @@ static void check_word_dma(Ppu *actual, Ppu *expected) {
     }
 }
 
+/* An adapter's rows against a plain copy into an array: random pictures in
+ * three sources, sent to places that repeat, overlap and share a kilobyte,
+ * with register writes in between. Every chunk that changes must be
+ * marked, and no other. */
+enum { ROW_PERIOD = 96, ROW_BYTES = ROW_PERIOD * 24 };
+static _Alignas(4) uint8_t row_data[3][ROW_BYTES];
+static SrDmaRows row_hint[3];
+
+static bool row_source(const uint8_t *src, uint32_t bytes, SrDmaRows *rows) {
+    for (unsigned k = 0; k < 3; ++k)
+        if (src == row_data[k] && bytes == ROW_BYTES) {
+            *rows = row_hint[k];
+            return true;
+        }
+    return false;
+}
+
+static uint32_t row_seed = 0x51f0c0deu;
+static unsigned row_random(unsigned n) {
+    row_seed = row_seed * 1664525u + 1013904223u;
+    return (row_seed >> 8) % n;
+}
+
+static void check_row_dma(Ppu *actual) {
+    static const uint16_t places[] = {0x0000, 0x0480, 0x0900, 0x0200, 0x7b80, 0x7c00, 0x0484};
+    static uint16_t model[0x8000];
+    uint32_t dirty[128];
+    ppu_reset(actual);
+    ppu_write(actual, 0x15, 0x80);
+    for (unsigned i = 0; i < 0x8000u; ++i) actual->vram[i] = model[i] = (uint16_t)(i * 40503u);
+    g_sr_dma_rows = row_source;
+    for (unsigned round = 0; round < 40000; ++round) {
+        const unsigned k = row_random(3);
+        if (row_random(3)) {
+            const unsigned from = row_random(ROW_PERIOD + 1);
+            const unsigned to = row_random(4) ? row_random(ROW_PERIOD + 1) : 0u;
+            row_hint[k] = (SrDmaRows){ROW_PERIOD, (uint16_t)from, (uint16_t)to};
+            for (unsigned i = 0; i < ROW_BYTES; ++i)
+                row_data[k][i] = i % ROW_PERIOD >= from && i % ROW_PERIOD < to ? (uint8_t)row_random(4) : 0u;
+        }
+        const uint16_t at = places[row_random(round & 64u ? 2u : sizeof places / sizeof *places)];
+        memset(dirty, 0, sizeof dirty);
+        for (unsigned i = 0; i < ROW_BYTES; i += 2) {
+            const unsigned index = (at + i / 2u) & 0x7fffu;
+            const uint16_t word = (uint16_t)(row_data[k][i] | row_data[k][i + 1] << 8);
+            if (model[index] != word) dirty[index >> 8] |= 1u << (index >> 3 & 31u);
+            model[index] = word;
+        }
+        memset(g_sr_ppu_vram_dirty, 0, sizeof dirty);
+        actual->vramPointer = at;
+        ppu_dmaVramFast(actual, row_data[k], ROW_BYTES, 1);
+        if (memcmp(actual->vram, model, sizeof model) || memcmp(dirty, g_sr_ppu_vram_dirty, sizeof dirty) ||
+            actual->vramPointer != (uint16_t)(at + ROW_BYTES / 2u)) {
+            fprintf(stderr, "row DMA round %u to %04x\n", round, at);
+            abort();
+        }
+        if (!row_random(6)) {
+            const unsigned index = row_random(0x1000u);
+            actual->vramPointer = (uint16_t)index;
+            ppu_write(actual, 0x18, (uint8_t)round);
+            ppu_write(actual, 0x19, (uint8_t)k);
+            model[index] = (uint16_t)((round & 0xffu) | k << 8);
+        }
+    }
+    g_sr_dma_rows = NULL;
+}
+
 static uint8_t chip_read(Dsp1 *chip, bool status) {
     (void)chip;
     return status ? 0x80 : 0x35;
@@ -708,6 +775,7 @@ static int exercise(void) {
 #endif
     check_single_port_dma(actual, expected);
     check_word_dma(actual, expected);
+    check_row_dma(actual);
 #if defined(SNESRECOMP_HAS_PPU_LINE_GENERATION)
     check_line_generation(&snes);
 #endif

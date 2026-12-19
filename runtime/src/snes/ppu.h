@@ -3,6 +3,7 @@
 
 #include "snesrecomp/runner.h"
 #include "snesrecomp/game/types.h"
+#include "snesrecomp/platform_hooks.h"
 #include "saveload.h"
 
 #include <stdbool.h>
@@ -306,6 +307,14 @@ typedef struct PpuCaptureApronLine {
     uint8_t main[2], sub[2];
 } PpuCaptureApronLine;
 
+#if defined(SNESRECOMP_PLATFORM_HOOKS)
+enum { kPpuVramUploadSlots = 4 };
+typedef struct PpuVramUpload {
+    uint16_t pointer, words;
+    SrDmaRows rows;
+} PpuVramUpload;
+#endif
+
 struct Ppu {
     uint8 inidisp, obsel, oamaddl, oamaddh, bgmode, mosaic;
     uint8 bgXsc[4];
@@ -461,7 +470,26 @@ struct Ppu {
     uint16_t oam[kPpuOamWords];
     uint8_t highOam[0x20];
     uint16_t vram[0x8000];
+#if defined(SNESRECOMP_PLATFORM_HOOKS)
+    /* Derived state follows VRAM through a video checkpoint, outside both
+     * save-state formats. Reset clears it along with the rest of the PPU. */
+    PpuVramUpload vramUploads[kPpuVramUploadSlots];
+    unsigned vramUploadNext;
+    uint32_t vramTouched;
+#endif
 };
+
+/* The platform clears its own dirty bits. Keep an independent bit per
+ * 1024 words for changes since the last DMA with a row hint. */
+static inline void ppu_markVramDirty(Ppu *ppu, unsigned index) {
+#if defined(SNESRECOMP_PLATFORM_HOOKS)
+    g_sr_ppu_vram_dirty[index >> 8] |= 1u << ((index >> 3) & 31u);
+    ppu->vramTouched |= 1u << (index >> 10);
+#else
+    (void)ppu;
+    (void)index;
+#endif
+}
 
 static inline PpuWidescreenLayerPolicy PpuResolveWidescreenLayerPolicy(
         const Ppu *ppu, uint8_t layer, int screen_y) {
@@ -614,12 +642,6 @@ void ppu_hdmaWriteCgram(Ppu *, uint8_t address, uint8_t low, uint8_t high);
  * in ppu_write, with no cache to invalidate; a window position also counts as
  * a window change for a platform renderer. Returns false, having done
  * nothing, for any other register. */
-#if defined(SNESRECOMP_PLATFORM_HOOKS)
-extern uint32_t g_sr_ppu_window_gen;
-#if SNESRECOMP_HDMA_REPEAT_FAST
-extern uint32_t g_sr_ppu_repeated_window_writes;
-#endif
-#endif
 /* Two consecutive writes to $211B-$2120 with no observation between them.
  * The second write overwrites the transient word and leaves the high byte
  * in the shared latch for the next register write. */

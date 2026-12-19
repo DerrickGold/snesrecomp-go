@@ -84,7 +84,8 @@ typedef bool (*SrPpuScanoutSpan)(const Ppu *ppu, int line, unsigned count,
                                  const uint8_t *const matrix[4]);
 extern SrPpuScanoutSpan g_sr_ppu_scanout_span;
 
-/* Change tracking for platform renderers, maintained by ppu_write and the DMA fast path. */
+/* Change tracking for platform renderers. Runner VRAM patches and queued
+ * writes mark changed chunks just like register writes and DMA. */
 extern uint32_t g_sr_ppu_reg_gen;    /* bumped by writes to the line-state registers: INIDISP,
                                         OBSEL, BGMODE, BGnSC, BGnmNBA, scroll, M7SEL,
                                         TM/TS, CGWSEL/CGADSUB/COLDATA, SETINI. Not by the
@@ -115,6 +116,17 @@ extern uint32_t g_sr_ppu_cgram_gen;  /* bumped by every CGRAM data write ($2122)
 extern uint32_t g_sr_ppu_oam_gen;    /* bumped by every OAM data write ($2104), DMA included */
 extern uint32_t g_sr_ppu_vram_dirty[128];  /* 1 bit per 16-byte VRAM chunk whose contents
                                               changed; the platform clears it */
+
+/* Optional hint for linear general DMA uploads into VRAM. The callback
+ * borrows src and rows only until it returns. A paged ROM transfer can
+ * supply several temporary spans. Do not modify the source or re-enter
+ * the runtime. Return false unless every group of period bytes in this
+ * span is zero outside the byte offsets [from, to). The period must be
+ * a positive multiple of 16 dividing bytes, with both offsets at most
+ * period. A range with from >= to means all zeroes. An incorrect hint can
+ * leave stale VRAM. With a NULL callback every upload is compared in full. */
+typedef struct { uint16_t period, from, to; } SrDmaRows;
+extern bool (*g_sr_dma_rows)(const uint8_t *src, uint32_t bytes, SrDmaRows *rows);
 
 /* General DMA fast paths for writes to PPU registers and VRAM low-byte reads to WRAM.
  * Transfers fall back to per-byte bus calls while memory-write or register-access events

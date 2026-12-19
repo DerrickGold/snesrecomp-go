@@ -841,6 +841,7 @@ static SrResult compare_exchange_ppu_vram_words(
         uint32_t byte_address = (uint32_t)patch->word_address * 2u;
         if (patch->expected == patch->replacement) continue;
         ppu->vram[patch->word_address] = patch->replacement;
+        ppu_markVramDirty(ppu, patch->word_address);
         if (ppu->m7Packet && ppu->m7Packet->rows) ppu->m7PacketVramChanged = true;
         if (sr_runner_event_enabled(SR_EVENT_MASK_MEMORY_WRITE)) {
             sr_runner_emit_memory_write(

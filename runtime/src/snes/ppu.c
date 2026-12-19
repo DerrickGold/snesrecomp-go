@@ -1,10 +1,9 @@
 #include "ppu.h"
-#include "snesrecomp/platform_hooks.h"
 #include "snesrecomp/runtime_config.h"
 #if defined(SNESRECOMP_PLATFORM_HOOKS)
 /* Headless PPU and change tracking (snesrecomp/platform_hooks.h). */
 SNESRECOMP_HOT_DISPATCH_BSS uint32_t g_sr_ppu_vram_dirty[128];
-#define SR_PPU_VRAM_DIRTY(i) (g_sr_ppu_vram_dirty[(i) >> 8] |= 1u << (((i) >> 3) & 31u))
+bool (*g_sr_dma_rows)(const uint8_t *src, uint32_t bytes, SrDmaRows *rows);
 bool g_sr_ppu_headless;
 SNESRECOMP_HOT_DISPATCH_BSS void (*g_sr_ppu_scanout_line)(const Ppu *ppu, int line);
 SrPpuScanoutSpan g_sr_ppu_scanout_span;
@@ -12,8 +11,6 @@ SrPpuScanoutSpan g_sr_ppu_scanout_span;
 SNESRECOMP_HOT_DISPATCH_BSS uint32_t g_sr_ppu_repeated_scroll_writes, g_sr_ppu_repeated_window_writes;
 #endif
 SNESRECOMP_HOT_DISPATCH_BSS uint32_t g_sr_ppu_reg_gen, g_sr_ppu_cgram_gen, g_sr_ppu_oam_gen, g_sr_ppu_window_gen;
-#else
-#define SR_PPU_VRAM_DIRTY(i) ((void)0)
 #endif
 
 #include "runner_internal.h"
@@ -367,9 +364,12 @@ void ppu_saveload(Ppu *ppu, SaveLoadInfo *info) {
         saveload_u16_array(info, ppu->vram,
                            sizeof(ppu->vram) / sizeof(ppu->vram[0]));
     }
-    /* Derived geometry is deliberately outside the serialized contract. A
+    /* Derived state is deliberately outside the serialized contract. A
      * save is observational and must not invalidate live caches. */
     if (!info->saving) {
+#if defined(SNESRECOMP_PLATFORM_HOOKS)
+        memset(ppu->vramUploads, 0, sizeof ppu->vramUploads);
+#endif
         ppu->objScanlineMasksValid = false;
         ppu->cgramRgbValid = false;
         ppu->objOverlayClearBindingGeneration = 0;
@@ -7756,7 +7756,7 @@ void ppu_dmaSingleFast(Ppu *ppu, uint8_t reg, const uint8_t *src, uint32_t bytes
                 const unsigned index = pos++ & 0x7fffu;
                 uint8_t *lane = (uint8_t *)&ppu->vram[index] + high;
                 const uint8_t data = *src++;
-                if (*lane != data) { *lane = data; SR_PPU_VRAM_DIRTY(index); }
+                if (*lane != data) { *lane = data; ppu_markVramDirty(ppu, index); }
                 --bytes;
             }
             while (bytes >= 8) {
@@ -7767,7 +7767,7 @@ void ppu_dmaSingleFast(Ppu *ppu, uint8_t reg, const uint8_t *src, uint32_t bytes
                     changed |= dst[2*i] ^ src[i];
                     dst[2*i] = src[i];
                 }
-                if (changed) SR_PPU_VRAM_DIRTY(index);
+                if (changed) ppu_markVramDirty(ppu, index);
                 bytes -= 8;
                 pos += 8;
                 src += 8;
@@ -7780,7 +7780,7 @@ void ppu_dmaSingleFast(Ppu *ppu, uint8_t reg, const uint8_t *src, uint32_t bytes
             const uint16_t value = (uint16_t)((old & keep) | (*src << shift));
             if (value != old) {
                 ppu->vram[index] = value;
-                SR_PPU_VRAM_DIRTY(index);
+                ppu_markVramDirty(ppu, index);
             }
         }
         ppu->vramPointer = pos;
@@ -7789,51 +7789,113 @@ void ppu_dmaSingleFast(Ppu *ppu, uint8_t reg, const uint8_t *src, uint32_t bytes
     for (uint32_t i = 0; i < bytes; ++i, src += step) ppu_write(ppu, reg, *src);
 }
 
-/* DMA fast path (g_sr_dma_fast): a general DMA into $2118/$2119 as one loop. Same VRAM pointer, remap and
- * increment rules as ppu_write 0x18/0x19, minus the per-byte call chain. The caller
- * (dma.c) only uses this with runner memory-write events off. `step` is 0 for a
- * fixed-source DMA, 1 otherwise; byte i goes to $2118 when i is even. */
-SNESRECOMP_HOT_VIDEO_DISPATCH(ppu_dmaVramFast)
+/* Borrowed A-bus memory can overlap VRAM. Earlier writes then change
+ * later source bytes, so both row hints and bulk copies are unsafe. */
+static inline bool dma_disjoint_from_vram(const Ppu *ppu, const uint8_t *src, uint32_t bytes) {
+    const uintptr_t from = (uintptr_t)src, to = (uintptr_t)ppu->vram;
+    return from < to ? to - from >= bytes : from - to >= sizeof ppu->vram;
+}
+
+/* The usual word upload: low byte, then high byte, pointer +1 per word.
+ * Games often re-send VRAM that hasn't changed, so a chunk is marked dirty
+ * (and reconverted by the DS video) only when its contents really change. */
+SNESRECOMP_HOT_VIDEO_DISPATCH(dma_vram_words)
+static void dma_vram_words(Ppu *ppu, const uint8_t *src, uint32_t bytes) {
+    uint16_t pointer = ppu->vramPointer;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && \
+    (defined(__GNUC__) || defined(__clang__))
+    /* A dirty bit spans eight consecutive words. An aligned group can
+     * never cross the $7fff VRAM wrap, even when the transfer does.
+     * A borrowed source may alias VRAM and require word-by-word order. */
+    if (bytes >= 16 && !(pointer & 7u) && !(((uintptr_t)src | (uintptr_t)ppu->vram) & 3u) &&
+        dma_disjoint_from_vram(ppu, src, bytes)) {
+        do {
+            const unsigned index = pointer & 0x7fffu;
+            uint8_t *dst = __builtin_assume_aligned(&ppu->vram[index], 4);
+            const uint8_t *in = __builtin_assume_aligned(src, 4);
+            uint32_t a[4], b[4];
+            memcpy(a, in, sizeof a);
+            memcpy(b, dst, sizeof b);
+            if (a[0] != b[0] || a[1] != b[1] || a[2] != b[2] || a[3] != b[3]) {
+                memcpy(dst, in, 16);
+                ppu_markVramDirty(ppu, index);
+            }
+            pointer += 8;
+            src += 16;
+            bytes -= 16;
+        } while (bytes >= 16);
+    }
+#endif
+    for (uint32_t i = 0; i < bytes; i += 2u, src += 2, ++pointer) {
+        const uint16_t index = pointer & 0x7fffu;
+        const uint16_t word = (uint16_t)(src[0] | (src[1] << 8));
+        if (ppu->vram[index] != word) { ppu->vram[index] = word; ppu_markVramDirty(ppu, index); }
+    }
+    ppu->vramPointer = pointer;
+}
+
+/* Outside the union of the old and new ranges each byte is already zero,
+ * provided no other writer has changed this part of VRAM. */
+static bool dma_vram_rows(Ppu *ppu, const uint8_t *src, uint32_t bytes) {
+    SrDmaRows now;
+    const uint32_t pointer = ppu->vramPointer, words = bytes / 2u;
+    if (!bytes || (pointer & 7u) || pointer + words > 0x8000u ||
+        !dma_disjoint_from_vram(ppu, src, bytes) || !g_sr_dma_rows(src, bytes, &now))
+        return false;
+    if (!now.period || (now.period & 15u) || bytes % now.period ||
+        now.from > now.period || now.to > now.period) return false;
+    PpuVramUpload *uploads = ppu->vramUploads;
+    unsigned from = 0, to = now.period, slot = kPpuVramUploadSlots;
+    for (unsigned i = 0; i < kPpuVramUploadSlots; ++i) {
+        const uint32_t first = uploads[i].pointer, n = uploads[i].words;
+        if (!n) continue;
+        /* Non-wrapping ranges keep both shifts in [0, 31]. */
+        const unsigned last = (first + n - 1u) >> 10;
+        const uint32_t mask = (UINT32_MAX << (first >> 10)) & (UINT32_MAX >> (31u - last));
+        if (ppu->vramTouched & mask) {
+            uploads[i].words = 0;
+        } else if (first == pointer && n == words && uploads[i].rows.period == now.period) {
+            slot = i;
+        } else if (first < pointer + words && pointer < first + n) {
+            uploads[i].words = 0;
+        }
+    }
+    if (slot < kPpuVramUploadSlots) {
+        const SrDmaRows *old = &uploads[slot].rows;
+        from = now.from < now.to ? now.from : now.period;
+        to = now.from < now.to ? now.to : 0u;
+        if (old->from < old->to) {
+            if (old->from < from) from = old->from;
+            if (old->to > to) to = old->to;
+        }
+        from &= ~15u;
+        to = (to + 15u) & ~15u;
+    } else {
+        slot = ppu->vramUploadNext++ % kPpuVramUploadSlots;
+    }
+    if (from == 0 && to == now.period) {
+        dma_vram_words(ppu, src, bytes);
+    } else if (from < to) {
+        for (uint32_t at = 0; at < bytes; at += now.period) {
+            ppu->vramPointer = (uint16_t)(pointer + (at + from) / 2u);
+            dma_vram_words(ppu, src + at + from, to - from);
+        }
+    }
+    ppu->vramPointer = (uint16_t)(pointer + words);
+    uploads[slot] = (PpuVramUpload){(uint16_t)pointer, (uint16_t)words, now};
+    ppu->vramTouched = 0;
+    return true;
+}
+
+/* Unobserved general DMA into $2118/$2119. Byte i goes to $2118 when i
+ * is even. A fixed source uses step zero, an incrementing source one. */
 void ppu_dmaVramFast(Ppu *ppu, const uint8_t *src, uint32_t bytes, uint32_t step) {
     /* Mode 7 packet tracking observes writes even when the data is unchanged. */
     if (bytes && ppu->m7Packet && ppu->m7Packet->rows) ppu->m7PacketVramChanged = true;
-    /* Games often re-send VRAM that hasn't changed, so a chunk is marked dirty
-     * (and reconverted by the DS video) only when its contents really change. */
     if (ppu->vramRemapMode == 0u && ppu->vramIncrementOnHigh && ppu->vramIncrement == 1u &&
         step == 1u && (bytes & 1u) == 0u) {
-        /* The usual word upload: low byte, then high byte, pointer +1 per word. */
-        uint16_t pointer = ppu->vramPointer;
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && \
-    (defined(__GNUC__) || defined(__clang__))
-        /* A dirty bit spans eight consecutive words. An aligned group can
-         * never cross the $7fff VRAM wrap, even when the transfer does.
-         * A borrowed source may alias VRAM and require word-by-word order. */
-        const uintptr_t from = (uintptr_t)src, to = (uintptr_t)ppu->vram;
-        if (bytes >= 16 && !(pointer & 7u) && !((from | to) & 3u) &&
-            (from < to ? to - from >= bytes : from - to >= sizeof ppu->vram)) {
-            do {
-                const unsigned index = pointer & 0x7fffu;
-                uint8_t *dst = __builtin_assume_aligned(&ppu->vram[index], 4);
-                const uint8_t *in = __builtin_assume_aligned(src, 4);
-                uint32_t a[4], b[4];
-                memcpy(a, in, sizeof a);
-                memcpy(b, dst, sizeof b);
-                if (a[0] != b[0] || a[1] != b[1] || a[2] != b[2] || a[3] != b[3]) {
-                    memcpy(dst, in, 16);
-                    SR_PPU_VRAM_DIRTY(index);
-                }
-                pointer += 8;
-                src += 16;
-                bytes -= 16;
-            } while (bytes >= 16);
-        }
-#endif
-        for (uint32_t i = 0; i < bytes; i += 2u, src += 2, ++pointer) {
-            const uint16_t index = pointer & 0x7fffu;
-            const uint16_t word = (uint16_t)(src[0] | (src[1] << 8));
-            if (ppu->vram[index] != word) { ppu->vram[index] = word; SR_PPU_VRAM_DIRTY(index); }
-        }
-        ppu->vramPointer = pointer;
+        if (g_sr_dma_rows && dma_vram_rows(ppu, src, bytes)) return;
+        dma_vram_words(ppu, src, bytes);
         return;
     }
     for (uint32_t i = 0; i < bytes; ++i, src += step) {
@@ -7846,7 +7908,7 @@ void ppu_dmaVramFast(Ppu *ppu, const uint8_t *src, uint32_t bytes, uint32_t step
             ppu->vram[index] = (old & 0x00ffu) | ((uint16_t)*src << 8);
             if (ppu->vramIncrementOnHigh) ppu->vramPointer += ppu->vramIncrement;
         }
-        if (ppu->vram[index] != old) SR_PPU_VRAM_DIRTY(index);
+        if (ppu->vram[index] != old) ppu_markVramDirty(ppu, index);
     }
 }
 #endif
@@ -8041,7 +8103,7 @@ void ppu_write(Ppu *ppu, uint8_t address, uint8_t value) {
             uint8_t old_value = (uint8_t)ppu->vram[index];
             ppu->vram[index] = (ppu->vram[index] & 0xff00u) | value;
             if (ppu->m7Packet && ppu->m7Packet->rows) ppu->m7PacketVramChanged = true;
-            if (old_value != value) SR_PPU_VRAM_DIRTY(index);
+            if (old_value != value) ppu_markVramDirty(ppu, index);
             if (sr_runner_event_enabled(SR_EVENT_MASK_MEMORY_WRITE))
                 sr_runner_emit_ppu_memory_write(
                     ppu, SR_MEMORY_VRAM, (uint32_t)index * 2u,
@@ -8055,7 +8117,7 @@ void ppu_write(Ppu *ppu, uint8_t address, uint8_t value) {
             ppu->vram[index] = (ppu->vram[index] & 0x00ffu) |
                                ((uint16_t)value << 8);
             if (ppu->m7Packet && ppu->m7Packet->rows) ppu->m7PacketVramChanged = true;
-            if (old_value != value) SR_PPU_VRAM_DIRTY(index);
+            if (old_value != value) ppu_markVramDirty(ppu, index);
             if (sr_runner_event_enabled(SR_EVENT_MASK_MEMORY_WRITE))
                 sr_runner_emit_ppu_memory_write(
                     ppu, SR_MEMORY_VRAM,
