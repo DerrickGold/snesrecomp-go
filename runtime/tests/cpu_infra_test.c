@@ -1250,6 +1250,11 @@ SR_DEFINE_COARSE_CLOCK_CHECKPOINT(execution_checkpoint, try_clock_checkpoint,
     token, room, coarse_sites, (++coarse_checks, coarse_stable),
     clocks += start - room; start = room; last = token)
 
+static void trace_armed_during_host_yield(void *context) {
+    room = 8u;
+    cpu_trace_block_clocked((CpuState *)context, 0x02008006u);
+}
+
 static void test_coarse_clock(CpuState *cpu) {
     const unsigned attempts = inline_attempts, cursor = g_sr_block_index;
     const unsigned nested = clock_nested_visits;
@@ -1291,17 +1296,25 @@ static void test_coarse_clock(CpuState *cpu) {
     check(inline_attempts == attempts + 5u && token == 0x8004u && room == 507u,
           "a missing pending cost reaches the helper intact");
 
-    /* Leave usable time across host, nested, observed, unregistered and
-     * replacement entries. None may consume the suspended owner's budget. */
+    /* The owner disarms before it gives up control. Without a budget no
+     * host, nested, observed, unregistered or replacement entry reaches its
+     * helper or its state. */
     token = 0x01008000u;
+    room = 0;
     cpu_yield_execution(trace_during_host_yield, cpu);
     expected_clock_token = 0x123456u;
     g_sr_nested_block_observer = nested_clock_observer;
     cpu_trace_block(cpu, expected_clock_token);
     g_sr_nested_block_observer = NULL;
     check(clock_nested_visits == nested + 2u && inline_attempts == attempts + 6u &&
-              room == 507u && token == 0x01008000u && !g_sr_clock_token,
-          "armed host and nested entries bypass both shortcuts");
+              !room && token == 0x01008000u && !g_sr_clock_token,
+          "disarmed host and nested entries bypass both shortcuts");
+    /* Inside its own nested code it may arm again and alone count the time. */
+    cpu_yield_execution(trace_armed_during_host_yield, cpu);
+    check(inline_attempts == attempts + 6u && room == 4u && token == 0x02008006u &&
+              !g_sr_clock_token, "a budget armed in nested code serves the short path there");
+    token = 0x01008000u;
+    room = 0;
 }
 #else
 SR_DEFINE_CLOCK_CHECKPOINT(execution_checkpoint, try_clock_checkpoint)
@@ -1576,7 +1589,7 @@ static void test_execution_checkpoint(void) {
     check(replacement_calls == 1u && inline_attempts == prior_attempts,
           "new callback never consults another owner's deadline check");
 #if defined(TEST_COARSE_CLOCK)
-    check(token == 0x01008000u && room == 507u && clocks == 24u,
+    check(token == 0x01008000u && !room && clocks == 24u,
           "observers and ownership changes preserve the suspended owner's budget");
 #endif
     execution.execution_checkpoint = NULL;

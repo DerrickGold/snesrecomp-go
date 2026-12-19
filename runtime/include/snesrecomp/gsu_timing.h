@@ -220,24 +220,42 @@ static inline uint32_t sr_gsu_try_repeats(SrGsuTiming *t, const SrGsuDeadline *d
     return laps + 1u;
 }
 
+/* Put off the next grant of an unfinished run. With nothing ahead it waits
+ * for the line after those already charged. An adapter that knows that the
+ * run still needs `ahead` more units, and that nothing can observe it before
+ * it ends, can wait for the line that grants them all. The run then ends on
+ * the same line as with a grant per line. Call after sr_gsu_retire_run.
+ * If the period ends first, issue sr_gsu_credit() before
+ * sr_gsu_next_period, or the run loses the lines it already had. */
+static inline void sr_gsu_defer(SrGsuTiming *t, unsigned pace, unsigned ahead) {
+    t->defer_for = 0;
+    if (!pace || t->charged >= t->ceiling * pace || (t->launch && t->charged < pace)) return;
+    unsigned rows = ahead ? (t->charged + ahead + pace - 1u) / pace : t->charged / pace + 1u;
+    if (rows > t->ceiling) rows = t->ceiling;
+    uint32_t stop = sr_gsu_available(t, (t->first + rows) * SR_GSU_LINE_CLOCKS);
+    uint32_t wrap = sr_gsu_available(t, SR_GSU_PERIOD);
+    uint32_t start = sr_gsu_available(t, t->start);
+    if (stop > wrap) stop = wrap;
+    if (stop > start) {
+        t->defer_for = stop - start;
+        t->defer_pace = pace;
+    }
+}
+
+/* Units that the lines since the last grant allow, up to the period's end. */
+static inline unsigned sr_gsu_credit(const SrGsuTiming *t, unsigned pace) {
+    unsigned until = sr_gsu_overlap_end(t);
+    if (until >= SR_GSU_PERIOD) until = SR_GSU_PERIOD - 1u;
+    return t->running ? sr_gsu_line_budget(t, pace, until, 0) : 0;
+}
+
 static inline void sr_gsu_retire_run(SrGsuTiming *t, unsigned pace, unsigned issued,
                                      bool done, bool polling, unsigned until) {
     t->charged += issued;
     t->issued += issued;
     t->defer_for = 0;
     if (!done) {
-        if (!polling && pace && t->charged < t->ceiling * pace &&
-            (!t->launch || t->charged >= pace)) {
-            unsigned next = t->first + t->charged / pace + 1u;
-            uint32_t stop = sr_gsu_available(t, next * SR_GSU_LINE_CLOCKS);
-            uint32_t wrap = sr_gsu_available(t, SR_GSU_PERIOD);
-            uint32_t start = sr_gsu_available(t, t->start);
-            if (stop > wrap) stop = wrap;
-            if (stop > start) {
-                t->defer_for = stop - start;
-                t->defer_pace = pace;
-            }
-        }
+        if (!polling) sr_gsu_defer(t, pace, 0);
         return;
     }
     if (!t->charged) {

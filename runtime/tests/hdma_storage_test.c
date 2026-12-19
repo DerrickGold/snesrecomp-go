@@ -649,6 +649,26 @@ static void check_hdma_clocks(Snes *snes) {
     if (head || hdma_clocks[0] != 76u || hdma_clocks[1] ||
         snes->ppu->window1left != 36 || snes->ppu->window1right != 170) abort();
 
+    /* A held estimate survives scanouts with other descriptors, which still
+     * transfer. A request only takes effect at the next scanout. */
+    hdma_clocks_hold = true;
+    for (unsigned held = 0; held < 2; ++held) {
+        const uint8_t moved[] = {1, (uint8_t)(40u + held), 0x82, 50, 60, 0};
+        direct = (DmaChannel){.hdmaActive=true, .aBank=0x7e, .aAdr=0x2000, .bAdr=0x26};
+        memcpy(ram + direct.aAdr, moved, sizeof moved);
+        scanout_clock_begin();
+        scanout_hdma_init(snes, state, &direct);
+        head = state;
+        scanout_active_hdma_line(snes, &head);
+        if (snes->ppu->window1left != 40u + held) abort();
+        for (unsigned i = 1; i < 6; ++i) scanout_active_hdma_line(snes, &head);
+        scanout_clock_finish(state);
+        if (head || snes->ppu->window1left != 60 || hdma_clocks[0] != 76u || hdma_clocks[1]) abort();
+    }
+    hdma_clocks_hold = false;
+    if (!hdma_clocks_held) abort();
+    memset(state, 0, sizeof state);
+
     scanout_clock_begin();
     scanout_clock_finish(state);
     for (unsigned i = 0; i <= SR_PPU_NATIVE_HEIGHT; ++i)

@@ -106,6 +106,9 @@ unsigned long long g_sr_hdma_stats[256];
 const uint16_t *sr_hdma_line_clocks(void) {
     return hdma_clocks;
 }
+void sr_hdma_clocks_hold(bool hold) {
+    hdma_clocks_hold = hold;
+}
 #endif
 
 static PpuScanoutHdma *scanout_start_hdma(

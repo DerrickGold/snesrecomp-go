@@ -423,11 +423,12 @@ where it handles its own events.
 
 `SR_DEFINE_COARSE_CLOCK_CHECKPOINT` in
 [`clock_inline.h`](../runtime/include/snesrecomp/game/clock_inline.h)
-defines a short path for a registered owner. A changed owner, an active
-callback or a block-event subscription always uses the runtime fallback.
-Otherwise the short path deducts the pending block's cost and saves the
-incoming token. It settles spent clocks before a flagged block and checks
-the scheduler state at the following entry. See the
+defines a short path for a registered owner. While the owner's budget
+lasts, the short path deducts the pending block's cost and saves the
+incoming token. It can settle spent clocks before a flagged block and checks
+the scheduler state at the following entry. Without a budget, a changed
+owner, an active callback or a block-event subscription uses the runtime
+fallback. See the
 [adapter contract](../runtime/docs/API_REFERENCE.md#coarse-clock-checkpoints)
 for the budget, exclusion table and fallback rules.
 

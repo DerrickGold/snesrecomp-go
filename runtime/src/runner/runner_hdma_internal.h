@@ -154,15 +154,18 @@ static const uint8_t hdma_lengths[8] = {1, 2, 2, 4, 4, 4, 2, 4};
  * Fast repeats and matrix spans already retire rows in repeat_count. */
 static uint16_t hdma_clocks[SR_PPU_NATIVE_HEIGHT + 1u];
 static uint16_t hdma_setup_clocks;
+/* Requested, and in force for the current scanout. */
+static bool hdma_clocks_hold, hdma_clocks_held;
 
 static void scanout_clock_begin(void) {
-    memset(hdma_clocks, 0, sizeof hdma_clocks);
+    hdma_clocks_held = hdma_clocks_hold;
     hdma_setup_clocks = 0;
+    if (!hdma_clocks_held) memset(hdma_clocks, 0, sizeof hdma_clocks);
 }
 
 static void scanout_clock_settle(PpuScanoutHdma *channel) {
     const unsigned descriptor = channel->clock_descriptor;
-    if (!descriptor) return;
+    if (!descriptor || hdma_clocks_held) return;
     channel->clock_descriptor = 0;
     const unsigned count = (descriptor & 127u) ? descriptor & 127u : 128u;
     const unsigned remaining = channel->repeat_count & 127u;
@@ -190,6 +193,7 @@ static void scanout_clock_settle(PpuScanoutHdma *channel) {
  * Share its 18-clock sync with any channels already charged on the row.
  * End-of-scanout, short reads and longer runs use the full accounting. */
 static inline void scanout_clock_reload(PpuScanoutHdma *channel) {
+    if (hdma_clocks_held) return;
     const unsigned line = channel->clock_line;
     if ((channel->clock_descriptor & 127u) == 1u && !channel->clock_shortfall &&
         line <= SR_PPU_NATIVE_HEIGHT) {
@@ -203,6 +207,7 @@ static inline void scanout_clock_reload(PpuScanoutHdma *channel) {
 }
 
 static void scanout_clock_finish(PpuScanoutHdma *channels) {
+    if (hdma_clocks_held) return;
     for (unsigned i = 0; i < SR_DMA_CHANNEL_COUNT; ++i)
         scanout_clock_settle(&channels[i]);
     hdma_clocks[0] += hdma_setup_clocks;

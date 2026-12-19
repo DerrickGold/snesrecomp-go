@@ -460,10 +460,12 @@ SR_DEFINE_CLOCK_CHECKPOINT(checkpoint, try_checkpoint)
 #endif
 ```
 
-Both shortcuts require the registered owner, an idle callback and no
-execution-block subscription. The runtime checks these conditions before
-reading the adapter's budget. If any check fails, the ordinary runtime
-path handles the entry without consulting either shortcut.
+The first shortcut tests only the adapter's budget, so a budget above zero
+is the permission to skip the runtime. Arm one only as the registered owner
+and with no execution-block subscription, and set it to zero before giving
+up control. The runtime checks the registered owner, an idle callback and
+the subscription before it calls `try_checkpoint`. If any check fails, the
+ordinary runtime path handles the entry.
 
 Pass writable `uint32` variables for the pending token and remaining clocks.
 Set the budget to the number of clocks safe to spend **before** the next
@@ -475,11 +477,15 @@ and charges over budget also go to the helper with the pending state intact.
 
 Arm a budget only when unflagged blocks preserve the scheduler's assumptions.
 For an incoming flagged block, `settle_spent()` commits spent clocks after
-the deduction and leaves the remaining budget available. At the next
-eligible entry, `state_unchanged()` must verify those assumptions without
-side effects. A false result sends the entry to `try_checkpoint`. Settle
-and disarm before yielding, running nested guest code or exposing the
-clock to another consumer.
+the deduction and leaves the remaining budget available. Pass `(void)0` if
+every reader of the clock settles it first. At the next eligible entry,
+`state_unchanged()` must verify those assumptions without side effects. A
+false result sends the entry to `try_checkpoint`. Settle and disarm before
+yielding, running nested guest code or exposing the clock to another
+consumer. Nested code that cannot be interrupted, such as an interrupt
+handler, needs no deadline: an adapter that only counts its time can arm a
+large budget from its nested block observer and settle it when the handler
+returns.
 
 ### Clocked loop reservations
 

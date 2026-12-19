@@ -201,6 +201,44 @@ static void check_defer(unsigned pace, const uint16_t *hdma) {
     CHECK(!sr_gsu_deferred(&t, pace));
 }
 
+/* Granting a run in one piece must leave the clock where a grant per line
+ * leaves it, whatever its length and however often the CPU looks. */
+static void check_whole_run(unsigned pace, const uint16_t *hdma, unsigned step) {
+    for (unsigned total = 1; total < 150u * pace; total += total / 3u + 1u) {
+        SrGsuTiming t[2];
+        unsigned grants[2] = {0};
+        for (unsigned whole = 0; whole < 2; ++whole) {
+            SrGsuTiming *const now = &t[whole];
+            *now = fresh();
+            sr_gsu_calendar(now, 207, hdma, hdma ? 225 : 0);
+            now->cpu = 900;
+            sr_gsu_begin_run(now);
+            for (unsigned left = total; left; now->concurrent += step) {
+                if (sr_gsu_deferred(now, pace)) continue;
+                const unsigned until = sr_gsu_overlap_end(now);
+                CHECK(until < period);
+                unsigned n = sr_gsu_line_budget(now, pace, until, 0);
+                if (n > left) n = left;
+                left -= n;
+                ++grants[whole];
+                sr_gsu_retire_run(now, pace, n, !left, false, until);
+                if (whole && left) sr_gsu_defer(now, pace, left);
+            }
+        }
+        CHECK(!t[0].running && memcmp(&t[0], &t[1], sizeof t[0]) == 0);
+        CHECK(grants[1] <= grants[0] && grants[1] <= 3);
+    }
+    /* A run that cannot end in this period waits for the period's end. */
+    SrGsuTiming t = fresh();
+    t.cpu = 900;
+    sr_gsu_begin_run(&t);
+    sr_gsu_retire_run(&t, pace, pace, false, false, t.start);
+    sr_gsu_defer(&t, pace, 1000u * pace);
+    CHECK(t.defer_for == sr_gsu_available(&t, period) - sr_gsu_available(&t, t.start));
+    sr_gsu_defer(&t, 0, 1);
+    CHECK(!t.defer_for);
+}
+
 static void check_fused_retirement(unsigned pace) {
     SrGsuTiming t = fresh();
     t.carry = 34;
@@ -394,6 +432,8 @@ int main(void) {
     const unsigned rates[] = {370, 925};
     for (unsigned i = 0; i < sizeof rates / sizeof rates[0]; ++i) {
         check_defer(rates[i], heavy);
+        check_whole_run(rates[i], heavy, 7);
+        check_whole_run(rates[i], NULL, 400);
         check_fused_retirement(rates[i]);
         check_deadlines(rates[i], heavy);
         check_launch(rates[i]);
