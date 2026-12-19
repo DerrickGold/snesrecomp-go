@@ -21,7 +21,8 @@ func TestThreadedTargetDiscovery(t *testing.T) {
 	}{
 		{"default unchanged", "", false, map[string]bool{
 			"8400": false, "8700": false, "8730": false, "8760": false, "8790": false, "87D0": false,
-			"87E0": false, "8810": false, "8830": false, "8850": false, "8860": false}},
+			"87E0": false, "8810": false, "8830": false, "8850": false, "8860": false,
+			"8D00": false, "8D10": false}},
 		{"constants, scripts and script-shaped runs", "", true, map[string]bool{
 			"8400": true,                             // LDX #$8400 / JSL call-through helper
 			"8700": true, "8710": true, "8720": true, // script named by LDX #$8600
@@ -32,8 +33,9 @@ func TestThreadedTargetDiscovery(t *testing.T) {
 			"87C0": true, "87D0": true, // walked: operand skipped, return-ended handler found
 			"87E0": true, "87F0": true, "8800": true, // list named by a caller's LDX #$8540
 			"8810": true, "8820": true, // records behind a variable set from a table
-			"8830": true,                 // routine pointer stored in a variable
-			"8850": true, "8860": true}}, // script position kept in an object field
+			"8830": true,               // routine pointer stored in a variable
+			"8850": true, "8860": true, // script position kept in an object field
+			"8D00": true, "8D10": true, "8D20": false}}, // bounded comparison loop
 		{"authored data boundary", "data_region 00 8600 86ff\n", true, map[string]bool{
 			"8400": true, "8700": false, "8730": false, "8790": true}},
 	} {
@@ -108,10 +110,24 @@ func TestThreadedTargetDiscovery(t *testing.T) {
 			copy(image[0x640:], []byte{0xc0, 0x87, 0x34, 0x92, 0x00, 0x87, 0x10, 0x87, 0xd0, 0x87, 0x00, 0x00})
 			copy(image[0x7c0:], []byte{0xe8, 0xe8, 0xe8, 0xe8, 0x7c, 0, 0}) // INX x4 / JMP ($0000,X)
 			image[0x7d0] = 0x60
+			// Two records selected by a descending threshold and a default.
+			// The third record is just as plausible but past the sentinel.
+			copy(image[0x200:], []byte{0xa2, 0, 0x8a, 0x7c, 0, 0})
+			copy(image[0x220:], []byte{
+				0xa0, 0, 0, 0x86, 0x20, 0xbd, 2, 0, 0x85, 0x24, 0xa5, 0x28,
+				0xd1, 0x24, 0xc8, 0xc8, 0x90, 0xfa, 0x98, 0x65, 0x20, 0xa8,
+				0xbe, 1, 0, 0x7c, 0, 0,
+			})
+			copy(image[0xa00:], []byte{0x20, 0x82, 0, 0x8b, 0, 0x8c, 0x10, 0x8c, 0x20, 0x8c})
+			copy(image[0xb00:], []byte{0, 0x80, 0, 0})
+			for i := range 3 {
+				copy(image[0xc00+16*i:], []byte{byte(16 * i), 0x8d})
+				image[0xd00+16*i] = 0x60
+			}
 			if err := os.WriteFile(romPath, image, 0600); err != nil {
 				t.Fatal(err)
 			}
-			config := "bank = 00\nfunc Root 8000 entry_mx:0,0\n" + tt.extra
+			config := "bank = 00\nfunc Root 8000 entry_mx:0,0\nfunc SelectRecord 8200 entry_mx:0,0\n" + tt.extra
 			cfgPath := filepath.Join(cfg, "bank00.cfg")
 			if err := os.WriteFile(cfgPath, []byte(config), 0600); err != nil {
 				t.Fatal(err)

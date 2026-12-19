@@ -165,6 +165,26 @@ targets live in immediates, in script data or in tables:
   follows this form while it can verify each guard's carry outcomes and that
   the guard leaves X, DB, widths and the stack alone.
 
+  **Threshold-selected records.** At a script position already reached by
+  the walk, the decoder works backward from an unresolved `JMP ($0000,X)`.
+  It follows the load defining X through the Y index calculation to a
+  16-bit `CMP (dp),Y` / `INY` / `INY` / `BCC` loop. The handler must save
+  the incoming X and load the threshold pointer from that same script
+  record into a separate direct-page word. Y starts at zero. On exit Y
+  has already advanced by two and carry is set. For a binary `ADC` of
+  the saved X followed by `TAY` / `LDX displacement,Y`, the pointer for
+  zero-based comparison `i` is at `X_entry + 2*(i+1) + 1 + displacement`.
+
+  The walk tries each record only when strictly descending unsigned ROM
+  words reach zero within 32 comparisons. It reads the handler word from
+  each referenced record. Duplicate pointers are allowed. A missing word,
+  bank wrap, overlapping data, crossed data boundary or invalid handler
+  discards the whole candidate list. A threshold array may lie entirely
+  inside a declared data region. The normal trace still runs. These
+  candidates never authorize direct links or pruning. The live jump
+  remains open because the actual data bank, arithmetic mode and RAM
+  state can differ from the assumed script layout.
+
   X and Y survive a direct call when the called routine returns them as it got
   them, untouched or saved and restored; otherwise a call ends the trace.
 
@@ -175,10 +195,10 @@ next. Widening the table scan (operand gaps, deeper chains, ambiguous words
 taken both ways) was tried and multiplied the result five to twenty times with
 mostly false roots. `data_region` boundaries stop the scans and the walk.
 
-The walk follows values, not control flow inside a handler, and it stops where
-a value does: results of calls, values computed by arithmetic other than adding
-and masking, and stores through pointers are not traced, so a run-time dispatch
-census still has to supply those. Variables and fields are collected from the
+Outside the specific loop checks above, the walk tracks values without
+modeling all control flow inside a handler. Results of calls, arithmetic
+beyond adding and masking, and stores through pointers can still require
+a run-time dispatch census. Variables and fields are collected from the
 whole program without regard to when each store runs or which object a field
 belongs to, so a dispatch through one can root a routine that is never selected
 there. Only ROM pointers are kept for fields, and a routine reached through a

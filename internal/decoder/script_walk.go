@@ -67,9 +67,10 @@ type scriptJump struct {
 }
 
 type scriptHandler struct {
-	exits  []scriptExit
-	stores []scriptStore
-	jumps  []scriptJump
+	threshold *thresholdSelector
+	exits     []scriptExit
+	stores    []scriptStore
+	jumps     []scriptJump
 }
 
 // scriptValue is the result of evaluating an expression at a script position.
@@ -209,6 +210,9 @@ func summariseDispatches(g *Graph, tracer *indexTracer, strict bool) *scriptHand
 		if indexedIndirect(i) {
 			if key.X == 0 {
 				pointer := tracer.before(key, "X", indexTraceStepLimit)
+				if strict && !tracer.guardedStack && pointer.op == indexMem {
+					h.threshold = tracer.thresholdAt(key)
+				}
 				if store, ok := selectorStore(g, key, pointer); ok {
 					h.stores = append(h.stores, store)
 				}
@@ -839,6 +843,7 @@ func indexedDispatchWalk(image rom.Image, graphs []*Graph, regions []DataRegion,
 		env     *walkEnv
 	}
 	var queue []position
+	checkedThresholds := make(map[uint32]bool)
 	// follow queues the positions a dispatch leads to.
 	follow := func(source Variant, positionX uint16, bank byte, exit scriptExit, m, x uint8, registers map[string][]uint16, env *walkEnv, sent map[uint32]bool) {
 		value := w.eval(exit.pointer, bank, registers, env)
@@ -942,6 +947,15 @@ func indexedDispatchWalk(image rom.Image, graphs []*Graph, regions []DataRegion,
 				}
 				routine := Address24(p.bank, address)
 				w.targets[routine] = true
+				// Collect extra roots outside the ordinary traversal. Do not
+				// consume its visit budget or authorize a direct script link.
+				if h.threshold != nil && p.offset == 0 && w.links == nil {
+					at := Address24(p.bank, p.pointer)
+					if !checkedThresholds[at] {
+						checkedThresholds[at] = true
+						w.thresholdTargets(p.bank, p.pointer, h.threshold)
+					}
+				}
 				registers := map[string][]uint16{"X": {p.pointer}}
 				if !pointedX[routine] {
 					pointedX[routine], w.grown = true, true
