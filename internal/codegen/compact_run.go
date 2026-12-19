@@ -46,6 +46,7 @@ type CompactRunOp struct {
 	args        []compactRunArg
 	addressMode int  // selector slot immediately after its offset, or zero
 	relative    bool // first operand is a stream-local transfer
+	enters      int  // operand slot after the PC of a block this op enters, or zero
 	pair        *[2]CompactRunOp
 }
 
@@ -151,7 +152,7 @@ func (catalog *CompactCatalog) writeRunSites(h, c *strings.Builder, used map[str
 			names = append(names, name)
 		}
 	}
-	runs := catalog.runs
+	runs := catalog.linkedTokens(names, h, c)
 	if catalog.PackedFamilies {
 		runs, evidence["packed-families"] = catalog.groupAddressForms(names, runs, h, c)
 	}
@@ -241,9 +242,13 @@ func (catalog *CompactCatalog) writeRunSites(h, c *strings.Builder, used map[str
 	if catalog.PackedLiterals {
 		cursor = "sr_compact_cursor(code)"
 	}
+	enterTrace := "cpu_trace_block"
+	if catalog.LinkedTags != nil {
+		enterTrace = "cpu_trace_block_clocked" // a stream operand may carry a tag
+	}
 	h.WriteString(`void sr_compact_run(CpuState *cpu, const uint8 *code);
 #define sr_compact_run_enter_block(cpu, pc) do { \
-    cpu_trace_block((cpu), (pc)); \
+    ` + enterTrace + `((cpu), (pc)); \
     WatchdogCheck(); \
 } while (0)
 #define sr_compact_run_block(cpu, code, pc) do { \

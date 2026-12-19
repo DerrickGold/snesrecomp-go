@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/DerrickGold/snesrecomp-go/internal/ir"
@@ -41,9 +43,22 @@ func compileLocality(t *testing.T, c *CompactCatalog, program string, threaded b
 }
 
 func TestPackedGraphExecution(t *testing.T) {
-	for _, narrow := range []bool{false, true} {
-		for _, threaded := range []bool{false, true} {
+	for mode := range 8 {
+		narrow, threaded, tagged := mode&1 != 0, mode&2 != 0, mode&4 != 0
+		{
 			c := NewCompactCatalog()
+			events := "1,0,3,0,1,0,2,0,3,0"
+			if tagged {
+				// Only the blocks entered by the stream: the literal head
+				// at the call site is decorated with the final C text.
+				events = "1,0,0x83000003,0,0x81000001,0,2,0,0x83000003,0"
+				c.LinkedTags = func(source string, linked []uint32) map[uint32]uint8 {
+					if !strings.Contains(source, "compact_v2.h") || !slices.Equal(linked, []uint32{1, 2, 3}) {
+						t.Errorf("linked blocks %v", linked)
+					}
+					return map[uint32]uint8{1: 0x81, 3: 0x83}
+				}
+			}
 			c.PackedFlow = true
 			c.PackedNarrow = narrow
 			c.PackedRunPairs = true
@@ -76,9 +91,10 @@ func TestPackedGraphExecution(t *testing.T) {
 #include <stdlib.h>
 #include "snesrecomp/game/generated_support.h"
 #include "snesrecomp/game/trace.h"
-static unsigned i, events[]={1,0,3,0,1,0,2,0,3,0};
+static unsigned i, events[]={`+events+`};
 static void record(unsigned x){if(i>=10 || events[i++]!=x)abort();}
 #define cpu_trace_block(cpu,pc) record(pc)
+#define cpu_trace_block_clocked(cpu,token) record(token)
 #define WatchdogCheck() record(0)
 #include "compact_v2.c"
 int main(void){

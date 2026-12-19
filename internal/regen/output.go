@@ -97,6 +97,7 @@ func (repo *repository) writeOutputs(options Options, results map[byte][]*emitte
 		generated[name] = share(generated[name])
 	}
 
+	var linkedSites []uint32 // blocks entered inside a packed stream (--clock-coarse)
 	var dispatchRows []codegen.DispatchRow
 	if options.OnlyBanks == nil {
 		dispatchRows = repo.dispatchRows()
@@ -167,6 +168,24 @@ func (repo *repository) writeOutputs(options Options, results map[byte][]*emitte
 			mark(regions)
 			generated[intermediate] = functions
 			repo.compactCatalog.SparseDispatch = options.ExperimentalSparseDispatch
+			if options.clockCoarse != nil {
+				repo.compactCatalog.LinkedTags = func(source string, linked []uint32) map[uint32]uint8 {
+					linkedSites = linked
+					sites := make(map[uint32]bool)
+					collectClockSites(source, sites)
+					for name, content := range generated {
+						if strings.HasSuffix(name, ".c") || name == intermediate {
+							collectClockSites(content, sites)
+						}
+					}
+					for _, pc := range linked {
+						sites[pc] = true
+					}
+					tags := make(map[uint32]uint8)
+					coarseClockTags(options.clockCoarse, sites, tags)
+					return tags
+				}
+			}
 			header, source := repo.compactCatalog.SourcesWithRunSites(used, dispatchRows, generated)
 			functions = generated[intermediate]
 			delete(generated, intermediate)
@@ -275,6 +294,9 @@ func (repo *repository) writeOutputs(options Options, results map[byte][]*emitte
 			if strings.HasSuffix(name, ".c") {
 				collectClockSites(content, sites)
 			}
+		}
+		for _, pc := range linkedSites {
+			sites[pc] = true
 		}
 		coarseClockTags(options.clockCoarse, sites, options.clockTags)
 	}

@@ -20,6 +20,9 @@ import (
 //     through pointers, block moves, interrupt flag changes and waits).
 //   - Zero (no hint): the PC has no timing row or costs more than 508 clocks.
 //
+// A block entered inside a linked packed run carries the same token in the run's
+// stream, and counts as a checkpoint when the block before it is priced.
+//
 // The header's estimators ignore the high byte in this mode.
 const (
 	coarseExact    = 0x80

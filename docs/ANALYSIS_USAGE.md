@@ -403,6 +403,10 @@ the same; only the token values change, and the header defines
 - zero: no constant (no timing row, or over 508 clocks). Use the
   estimator.
 
+A block entered from inside a linked compact run carries its token too, so
+it costs no table walk, and it counts as a checkpoint of its own: the
+constant of the block before it does not include its clocks.
+
 The header's estimators ignore the high byte in this mode and look up the
 PC. A scheduler can charge an unflagged block its constant against a
 budget that ends before its next event, and settle that budget into its

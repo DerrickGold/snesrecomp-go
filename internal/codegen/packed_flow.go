@@ -1,6 +1,12 @@
 package codegen
 
-import "github.com/DerrickGold/snesrecomp-go/internal/ir"
+import (
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/DerrickGold/snesrecomp-go/internal/ir"
+)
 
 // PackedGraph combines already checked payloads. Edges are operation indices
 // until final layout, independent of the handler numbering and operand widths.
@@ -19,16 +25,18 @@ func (c *CompactCatalog) PackedGraphEntries(f ir.RoutineFlow, path ir.PackedPath
 	var ops []CompactRunOp
 	starts := make(map[int]int)
 	transfer := func(dst int, test string) {
+		enters := 0
 		args := []compactRunArg{{2, uint32(dst)}}
 		body := "code += (int)_operand0 - 32768;"
 		if dst == root && (skip == nil || !skip[root]) {
 			args = append(args, compactRunArg{4, pc})
+			enters = len(args)
 			body = "sr_compact_run_enter_block(cpu, _operand1); " + body
 		}
 		if test != "" {
 			body = "if (" + test + ") { " + body + " }"
 		}
-		ops = append(ops, CompactRunOp{key: compactSymbol("edge", body), args: args, body: body, relative: true})
+		ops = append(ops, CompactRunOp{key: compactSymbol("edge", body), args: args, body: body, relative: true, enters: enters})
 	}
 	for j, i := range path.Nodes {
 		b := f.Blocks[i]
@@ -79,7 +87,48 @@ func (c *CompactCatalog) PackedGraphEntries(f ir.RoutineFlow, path ir.PackedPath
 
 func blockEntry(pc uint32) CompactRunOp {
 	const enter = "sr_compact_run_enter_block(cpu, _operand0);"
-	return CompactRunOp{key: compactSymbol("edge", enter), args: []compactRunArg{{4, pc}}, body: enter}
+	return CompactRunOp{key: compactSymbol("edge", enter), args: []compactRunArg{{4, pc}}, body: enter, enters: 1}
+}
+
+// linkedTokens returns the runs to write. With LinkedTags, the PC operand of
+// every block entered inside a stream becomes a checkpoint token: the same PC
+// with its tag in the high byte. The catalog's own runs keep plain PCs, so
+// names and pattern choices do not depend on tags.
+func (c *CompactCatalog) linkedTokens(names []string, h, source *strings.Builder) map[string]compactRun {
+	if c.LinkedTags == nil {
+		return c.runs
+	}
+	seen := make(map[uint32]bool)
+	for _, name := range names {
+		for _, op := range c.runs[name].ops {
+			if op.enters != 0 {
+				seen[op.args[op.enters-1].value&0xffffff] = true
+			}
+		}
+	}
+	tags := c.LinkedTags(h.String()+source.String(), slices.Sorted(maps.Keys(seen)))
+	runs := maps.Clone(c.runs)
+	for _, name := range names {
+		run := runs[name]
+		cloned := false
+		for i, op := range run.ops {
+			if op.enters == 0 {
+				continue
+			}
+			pc := op.args[op.enters-1].value & 0xffffff
+			if tags[pc] == 0 {
+				continue
+			}
+			if !cloned {
+				run.ops, cloned = slices.Clone(run.ops), true
+			}
+			op.args = slices.Clone(op.args)
+			op.args[op.enters-1].value = pc | uint32(tags[pc])<<24
+			run.ops[i] = op
+		}
+		runs[name] = run
+	}
+	return runs
 }
 
 func fitsPackedGraph(ops []CompactRunOp) bool {
