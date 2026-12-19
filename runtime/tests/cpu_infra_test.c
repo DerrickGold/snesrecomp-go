@@ -1246,14 +1246,30 @@ static uint32 token, room, start, clocks, last;
 static uint8 coarse_sites[256];
 static bool coarse_stable;
 static unsigned coarse_checks;
-SR_DEFINE_COARSE_CLOCK_CHECKPOINT(execution_checkpoint, try_clock_checkpoint,
+#if defined(TEST_OWNED_COARSE_CLOCK)
+#define DEFINE_TEST_CLOCK SR_DEFINE_OWNED_COARSE_CLOCK_CHECKPOINT
+enum { suspended_budget = 0u };
+#else
+#define DEFINE_TEST_CLOCK SR_DEFINE_COARSE_CLOCK_CHECKPOINT
+enum { suspended_budget = 507u };
+#endif
+DEFINE_TEST_CLOCK(execution_checkpoint, try_clock_checkpoint,
     token, room, coarse_sites, (++coarse_checks, coarse_stable),
     clocks += start - room; start = room; last = token)
+#undef DEFINE_TEST_CLOCK
 
+#if defined(TEST_OWNED_COARSE_CLOCK)
 static void trace_armed_during_host_yield(void *context) {
     room = 8u;
     cpu_trace_block_clocked((CpuState *)context, 0x02008006u);
+    /* The pending block costs eight and only four remain. A miss must
+     * still bypass try_clock_checkpoint during nested execution. */
+    cpu_trace_block_clocked((CpuState *)context, 0xab123456u);
+    check(room == 4u && token == 0x02008006u && !g_sr_clock_token,
+          "a budget armed in nested code serves the short path there");
+    room = 0;
 }
+#endif
 
 static void test_coarse_clock(CpuState *cpu) {
     const unsigned attempts = inline_attempts, cursor = g_sr_block_index;
@@ -1296,25 +1312,28 @@ static void test_coarse_clock(CpuState *cpu) {
     check(inline_attempts == attempts + 5u && token == 0x8004u && room == 507u,
           "a missing pending cost reaches the helper intact");
 
-    /* The owner disarms before it gives up control. Without a budget no
-     * host, nested, observed, unregistered or replacement entry reaches its
-     * helper or its state. */
+    /* The guarded adapter leaves its budget armed across host, nested,
+     * observed, unregistered and replacement entries. Only the opt-in
+     * adapter must disarm before giving up control. */
     token = 0x01008000u;
+#if defined(TEST_OWNED_COARSE_CLOCK)
     room = 0;
+#endif
     cpu_yield_execution(trace_during_host_yield, cpu);
     expected_clock_token = 0x123456u;
     g_sr_nested_block_observer = nested_clock_observer;
     cpu_trace_block(cpu, expected_clock_token);
     g_sr_nested_block_observer = NULL;
     check(clock_nested_visits == nested + 2u && inline_attempts == attempts + 6u &&
-              !room && token == 0x01008000u && !g_sr_clock_token,
-          "disarmed host and nested entries bypass both shortcuts");
+              room == suspended_budget && token == 0x01008000u && !g_sr_clock_token,
+          "host and nested entries bypass both shortcuts");
+#if defined(TEST_OWNED_COARSE_CLOCK)
     /* Inside its own nested code it may arm again and alone count the time. */
     cpu_yield_execution(trace_armed_during_host_yield, cpu);
-    check(inline_attempts == attempts + 6u && room == 4u && token == 0x02008006u &&
-              !g_sr_clock_token, "a budget armed in nested code serves the short path there");
+    check(inline_attempts == attempts + 6u && !room && !g_sr_clock_token,
+          "the nested miss respects the gate and the owner disarms on return");
     token = 0x01008000u;
-    room = 0;
+#endif
 }
 #else
 SR_DEFINE_CLOCK_CHECKPOINT(execution_checkpoint, try_clock_checkpoint)
@@ -1589,7 +1608,7 @@ static void test_execution_checkpoint(void) {
     check(replacement_calls == 1u && inline_attempts == prior_attempts,
           "new callback never consults another owner's deadline check");
 #if defined(TEST_COARSE_CLOCK)
-    check(token == 0x01008000u && !room && clocks == 24u,
+    check(token == 0x01008000u && room == suspended_budget && clocks == 24u,
           "observers and ownership changes preserve the suspended owner's budget");
 #endif
     execution.execution_checkpoint = NULL;

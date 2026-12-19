@@ -670,7 +670,7 @@ if(BUILD_TESTING)
         COMMAND snesrecomp_runtime_cpu_infra_compact_test)
 
     # Keep the auxiliary-register contract alongside PC-only loop history.
-    foreach(_clock IN ITEMS clock clock_coarse clock_loop)
+    foreach(_clock IN ITEMS clock clock_coarse clock_coarse_owned clock_loop)
         set(_clock_target snesrecomp_runtime_cpu_infra_${_clock}_test)
         add_executable(${_clock_target} ${_cpu_infra_sources})
         target_include_directories(${_clock_target} PRIVATE
@@ -684,6 +684,8 @@ if(BUILD_TESTING)
     endforeach()
     target_compile_definitions(snesrecomp_runtime_cpu_infra_clock_coarse_test PRIVATE
         TEST_COARSE_CLOCK=1)
+    target_compile_definitions(snesrecomp_runtime_cpu_infra_clock_coarse_owned_test PRIVATE
+        TEST_COARSE_CLOCK=1 TEST_OWNED_COARSE_CLOCK=1)
     target_compile_definitions(snesrecomp_runtime_cpu_infra_clock_loop_test PRIVATE
         SNESRECOMP_BLOCK_CLOCK_LOOPS=1 SNESRECOMP_BLOCK_TRACE_AUX=0
         SNESRECOMP_BLOCK_CLOCK_WINDOWS=1 SNESRECOMP_COUNT_WATCHDOG_HEADERS=0
@@ -847,6 +849,8 @@ if(BUILD_TESTING)
                 snesrecomp_runtime_cpu_infra_watchdog_test
                 snesrecomp_runtime_cpu_infra_compact_test
                 snesrecomp_runtime_cpu_infra_clock_test
+                snesrecomp_runtime_cpu_infra_clock_coarse_test
+                snesrecomp_runtime_cpu_infra_clock_coarse_owned_test
                 snesrecomp_runtime_cpu_infra_clock_loop_test
                 snesrecomp_runtime_diagnostic_test
                 snesrecomp_runtime_cpu_trace_test

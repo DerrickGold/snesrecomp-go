@@ -426,9 +426,11 @@ where it handles its own events.
 defines a short path for a registered owner. While the owner's budget
 lasts, the short path deducts the pending block's cost and saves the
 incoming token. It can settle spent clocks before a flagged block and checks
-the scheduler state at the following entry. Without a budget, a changed
-owner, an active callback or a block-event subscription uses the runtime
-fallback. See the
+the scheduler state at the following entry. A changed owner, an active
+callback or a block-event subscription always uses the runtime fallback.
+Only adapters that control all three transitions can safely opt into
+`SR_DEFINE_OWNED_COARSE_CLOCK_CHECKPOINT`, which skips this check while
+spending an armed budget. See the
 [adapter contract](../runtime/docs/API_REFERENCE.md#coarse-clock-checkpoints)
 for the budget, exclusion table and fallback rules.
 

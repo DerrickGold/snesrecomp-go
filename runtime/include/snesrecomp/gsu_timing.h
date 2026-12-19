@@ -225,13 +225,20 @@ static inline uint32_t sr_gsu_try_repeats(SrGsuTiming *t, const SrGsuDeadline *d
  * run still needs `ahead` more units, and that nothing can observe it before
  * it ends, can wait for the line that grants them all. The run then ends on
  * the same line as with a grant per line. Call after sr_gsu_retire_run.
- * If the period ends first, issue sr_gsu_credit() before
- * sr_gsu_next_period, or the run loses the lines it already had. */
+ * Before a poll, rate or calendar change, or sr_gsu_next_period, settle
+ * earned work with sr_gsu_credit() at the old pace. Otherwise a poll can
+ * miss a completion, or a new period can discard the lines already earned. */
 static inline void sr_gsu_defer(SrGsuTiming *t, unsigned pace, unsigned ahead) {
     t->defer_for = 0;
-    if (!pace || t->charged >= t->ceiling * pace || (t->launch && t->charged < pace)) return;
-    unsigned rows = ahead ? (t->charged + ahead + pace - 1u) / pace : t->charged / pace + 1u;
-    if (rows > t->ceiling) rows = t->ceiling;
+    if (!pace || pace > UINT32_MAX / SR_GSU_LINES) return;
+    unsigned limit = t->ceiling * pace;
+    if (t->charged >= limit || (t->launch && t->charged < pace)) return;
+    /* Clamp before adding: the remaining job can span many periods. */
+    unsigned rows = t->ceiling;
+    if (ahead < limit - t->charged) {
+        unsigned last = t->charged + (ahead ? ahead - 1u : 0u);
+        rows = last / pace + 1u;
+    }
     uint32_t stop = sr_gsu_available(t, (t->first + rows) * SR_GSU_LINE_CLOCKS);
     uint32_t wrap = sr_gsu_available(t, SR_GSU_PERIOD);
     uint32_t start = sr_gsu_available(t, t->start);
@@ -242,11 +249,14 @@ static inline void sr_gsu_defer(SrGsuTiming *t, unsigned pace, unsigned ahead) {
     }
 }
 
-/* Units that the lines since the last grant allow, up to the period's end. */
+/* Query only. Issue up to this many units, then pass the actual count
+ * and completion status to sr_gsu_retire_run before changing the clock.
+ * A grant at the period boundary belongs to the next period. */
 static inline unsigned sr_gsu_credit(const SrGsuTiming *t, unsigned pace) {
+    if (!t->running || !pace || pace > UINT32_MAX / SR_GSU_LINES) return 0;
     unsigned until = sr_gsu_overlap_end(t);
     if (until >= SR_GSU_PERIOD) until = SR_GSU_PERIOD - 1u;
-    return t->running ? sr_gsu_line_budget(t, pace, until, 0) : 0;
+    return sr_gsu_line_budget(t, pace, until, 0);
 }
 
 static inline void sr_gsu_retire_run(SrGsuTiming *t, unsigned pace, unsigned issued,

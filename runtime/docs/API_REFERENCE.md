@@ -460,12 +460,10 @@ SR_DEFINE_CLOCK_CHECKPOINT(checkpoint, try_checkpoint)
 #endif
 ```
 
-The first shortcut tests only the adapter's budget, so a budget above zero
-is the permission to skip the runtime. Arm one only as the registered owner
-and with no execution-block subscription, and set it to zero before giving
-up control. The runtime checks the registered owner, an idle callback and
-the subscription before it calls `try_checkpoint`. If any check fails, the
-ordinary runtime path handles the entry.
+Before either shortcut, the runtime checks that the owner is registered,
+no callback is active and no execution-block subscriber is listening.
+If any check fails, the ordinary runtime path handles the entry without
+reading or spending the adapter's budget.
 
 Pass writable `uint32` variables for the pending token and remaining clocks.
 Set the budget to the number of clocks safe to spend **before** the next
@@ -482,10 +480,21 @@ every reader of the clock settles it first. At the next eligible entry,
 `state_unchanged()` must verify those assumptions without side effects. A
 false result sends the entry to `try_checkpoint`. Settle and disarm before
 yielding, running nested guest code or exposing the clock to another
-consumer. Nested code that cannot be interrupted, such as an interrupt
-handler, needs no deadline: an adapter that only counts its time can arm a
-large budget from its nested block observer and settle it when the handler
-returns.
+consumer.
+
+**Optional owner-managed budget.** An adapter that controls every change
+of ownership, callback entry and event subscription can replace
+`SR_DEFINE_COARSE_CLOCK_CHECKPOINT` with
+`SR_DEFINE_OWNED_COARSE_CLOCK_CHECKPOINT` using the same arguments.
+In this mode the short path reads the token and budget directly. Keep both
+variables valid at every entry. A positive budget grants permission to
+skip the runtime check. Only the registered owner may arm it, and only
+without execution-block subscribers. Set the budget to zero before giving
+up control or allowing a subscription. A nested observer can arm a separate
+budget to count time in an uninterrupted handler, then settle and disarm
+before returning. Every miss still checks the runtime gate before calling
+`try_checkpoint`. Use the guarded default if another component can change
+these conditions without the adapter's knowledge.
 
 ### Clocked loop reservations
 
@@ -521,6 +530,26 @@ Clear the limit to invalidate it. `sr_gsu_try_deadline` charges a single
 span. `sr_gsu_try_repeats` admits only whole laps strictly before the
 deadline. Both update the live counter immediately and leave it unchanged
 on refusal.
+
+### Deferred Super FX work and HDMA estimates
+
+The experimental scheduler in `snesrecomp/gsu_timing.h` normally checks
+for work each line. After retiring a partial grant, an adapter that knows
+the remaining cost of an unobservable job can call
+`sr_gsu_defer(&timing, pace, remaining)`. Keep the per-line path if the
+job can change visible state before completion.
+
+Before a status poll, a rate or calendar change, or the next period, call
+`sr_gsu_credit(&timing, old_pace)`. This only reports work earned so far.
+Run up to that amount and pass the actual count and completion state to
+`sr_gsu_retire_run`. If the job finished, handle completion before issuing
+another grant. A poll budget alone omits the credit from skipped lines.
+
+With `SNESRECOMP_HDMA_CLOCKS`, `sr_hdma_clocks_hold(true)` reuses the
+previous scanout's timing estimate. HDMA transfers still run on each line.
+Measure a frame before holding its estimate. Call `sr_hdma_clocks_hold(false)`
+before the next scanout to refresh it. Leave this option off when changes
+to the timing of individual scanlines matter.
 
 ### Clock windows across branches
 

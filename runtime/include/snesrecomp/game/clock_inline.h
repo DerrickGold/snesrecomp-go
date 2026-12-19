@@ -74,15 +74,26 @@ static inline bool sr_clock_checkpoint_allowed(RtlGameExecutionCheckpointFunc *o
  * Before a flagged block settle may commit spent clocks and leave the rest
  * armed. It can be empty if every reader of the clock settles first.
  *
- * The short path tests nothing but the budget, so an armed budget is the
- * permission to skip the runtime. Disarm (budget zero) before yielding or
- * entering nested guest code, and arm only as the registered owner with no
- * execution-block subscriber. An owner may arm again inside its own nested
- * code, where it alone counts the time. The runtime gate still protects the
- * try function, which can be placed separately from the hot entry. */
+ * By default the runtime checks the gate before touching the budget.
+ * The internal try function can be placed separately from the hot entry. */
 void sr_clock_checkpoint_try(CpuState *cpu, uint32 token);
 #define SR_DEFINE_COARSE_CLOCK_CHECKPOINT(owner_fn, try_fn, pending_token, budget, blocked, same_state, settle) \
+    SR_DEFINE_COARSE_CLOCK_CHECKPOINT_IMPL(false, owner_fn, try_fn, pending_token, budget, blocked, (same_state), settle)
+
+/* Opt in only if the owner controls every budget transition. Disarm before
+ * yielding, changing owner, subscribing to block events or entering nested
+ * guest code. Only the registered owner may rearm inside its own nested code,
+ * where it alone counts the time. A miss still checks the runtime gate. */
+#define SR_DEFINE_OWNED_COARSE_CLOCK_CHECKPOINT(owner_fn, try_fn, pending_token, budget, blocked, same_state, settle) \
+    SR_DEFINE_COARSE_CLOCK_CHECKPOINT_IMPL(true, owner_fn, try_fn, pending_token, budget, blocked, (same_state), settle)
+
+/* The settlement statement may itself expand to a comma expression. */
+#define SR_DEFINE_COARSE_CLOCK_CHECKPOINT_IMPL(owned, owner_fn, try_fn, pending_token, budget, blocked, same_state, ...) \
     void cpu_trace_block_clocked(CpuState *sr_ck_cpu, uint32 sr_ck_token) {  \
+        if (!(owned) && !sr_clock_checkpoint_allowed(&(owner_fn))) {         \
+            sr_clock_checkpoint_fallback(sr_ck_cpu, sr_ck_token);            \
+            return;                                                          \
+        }                                                                    \
         const uint32 sr_ck_last = (pending_token), sr_ck_room = (budget);    \
         const uint32 sr_ck_clocks = (sr_ck_last & 0x7f000000u) >> 22;        \
         /* A missing cost wraps to a charge above any budget. */             \
@@ -91,14 +102,14 @@ void sr_clock_checkpoint_try(CpuState *cpu, uint32 token);
             (!(sr_ck_last >> 31) || (same_state))) {                         \
             (budget) = sr_ck_room - sr_ck_clocks;                            \
             (pending_token) = sr_ck_token;                                   \
-            if (sr_ck_token >> 31) { settle; }                               \
+            if (sr_ck_token >> 31) { __VA_ARGS__; }                         \
             sr_record_block_history(sr_ck_cpu, sr_ck_token);                 \
             return;                                                          \
         }                                                                    \
         sr_clock_checkpoint_try(sr_ck_cpu, sr_ck_token);                     \
     }                                                                        \
     void sr_clock_checkpoint_try(CpuState *sr_ck_cpu, uint32 sr_ck_token) {  \
-        if (sr_clock_checkpoint_allowed(&(owner_fn)) &&                      \
+        if ((!(owned) || sr_clock_checkpoint_allowed(&(owner_fn))) &&        \
             (try_fn)(sr_ck_cpu, sr_ck_token)) {                              \
             sr_record_block_history(sr_ck_cpu, sr_ck_token);                 \
             return;                                                          \

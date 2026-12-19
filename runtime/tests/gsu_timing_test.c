@@ -235,8 +235,69 @@ static void check_whole_run(unsigned pace, const uint16_t *hdma, unsigned step) 
     sr_gsu_retire_run(&t, pace, pace, false, false, t.start);
     sr_gsu_defer(&t, pace, 1000u * pace);
     CHECK(t.defer_for == sr_gsu_available(&t, period) - sr_gsu_available(&t, t.start));
+    sr_gsu_defer(&t, pace, UINT32_MAX);
+    CHECK(t.defer_for == sr_gsu_available(&t, period) - sr_gsu_available(&t, t.start));
     sr_gsu_defer(&t, 0, 1);
-    CHECK(!t.defer_for);
+    CHECK(!t.defer_for && !sr_gsu_credit(&t, 0));
+    sr_gsu_defer(&t, UINT32_MAX, 1);
+    CHECK(!t.defer_for && !sr_gsu_credit(&t, UINT32_MAX));
+}
+
+/* A poll only grants 'poll' more units. A whole-run adapter must issue the
+ * earlier lines first, while the pace that earned them is still in effect. */
+static void check_interrupted_run(unsigned pace) {
+    const unsigned total = poll + 2u * pace;
+    SrGsuTiming plain = fresh(), whole;
+    CHECK(!sr_gsu_credit(&plain, pace));
+    sr_gsu_begin_run(&plain);
+    sr_gsu_retire_run(&plain, pace, pace, false, false, plain.start);
+    memcpy(&whole, &plain, sizeof whole);
+    sr_gsu_defer(&whole, pace, total - pace);
+    for (unsigned i = 1; i <= 9; ++i) {
+        plain.concurrent = whole.concurrent = i * usable;
+        CHECK(sr_gsu_deferred(&whole, pace));
+        unsigned n = sr_gsu_line_budget(&plain, pace, i * line, 0);
+        sr_gsu_retire_run(&plain, pace, n, false, false, i * line);
+    }
+    CHECK(total - plain.charged <= poll && total - whole.charged > poll);
+    unsigned n = sr_gsu_credit(&whole, pace);
+    CHECK(n == 8u * pace && n == sr_gsu_credit(&whole, pace));
+    sr_gsu_retire_run(&whole, pace, n, false, false, sr_gsu_overlap_end(&whole));
+    CHECK(!sr_gsu_credit(&whole, pace));
+    CHECK(memcmp(&whole, &plain, sizeof whole) == 0);
+
+    /* A rate change invalidates the deadline. The next line must see
+     * exactly the same previously charged work as in the per-line run. */
+    unsigned changed = pace == 370 ? 925 : 370;
+    CHECK(!sr_gsu_deferred(&whole, changed));
+    plain.concurrent = 10 * usable;
+    unsigned expected = 10 * changed > 9 * pace ? 10 * changed - 9 * pace : 0;
+    CHECK(sr_gsu_credit(&plain, changed) == expected);
+    n = total - whole.charged;
+    CHECK(n <= sr_gsu_line_budget(&whole, pace, 9 * line, poll));
+    sr_gsu_retire_run(&whole, pace, n, true, true, 9 * line);
+    CHECK(!whole.running && whole.issued == total && !sr_gsu_credit(&whole, pace));
+}
+
+static void check_period_credit(unsigned pace) {
+    SrGsuTiming t = fresh();
+    t.cpu = (lines - 5) * usable;
+    sr_gsu_begin_run(&t);
+    sr_gsu_retire_run(&t, pace, pace, false, false, t.start);
+    sr_gsu_defer(&t, pace, 10 * pace);
+    CHECK(t.defer_for == 5 * usable);
+    /* Only grants strictly before the boundary belong to this period.
+     * Crossing it in one CPU block cannot issue next-period work. */
+    t.concurrent = t.defer_for - 1u;
+    CHECK(sr_gsu_deferred(&t, pace) && sr_gsu_credit(&t, pace) == 3 * pace);
+    t.concurrent += 1u + usable;
+    CHECK(!sr_gsu_deferred(&t, pace) && sr_gsu_credit(&t, pace) == 3 * pace);
+    sr_gsu_retire_run(&t, pace, sr_gsu_credit(&t, pace), false, true, 0);
+    CHECK(t.issued == 4 * pace && !sr_gsu_credit(&t, pace));
+    sr_gsu_next_period(&t, true);
+    CHECK(t.running && !t.launch && !sr_gsu_credit(&t, pace));
+    t.concurrent = usable;
+    CHECK(sr_gsu_credit(&t, pace) == pace);
 }
 
 static void check_fused_retirement(unsigned pace) {
@@ -434,6 +495,8 @@ int main(void) {
         check_defer(rates[i], heavy);
         check_whole_run(rates[i], heavy, 7);
         check_whole_run(rates[i], NULL, 400);
+        check_interrupted_run(rates[i]);
+        check_period_credit(rates[i]);
         check_fused_retirement(rates[i]);
         check_deadlines(rates[i], heavy);
         check_launch(rates[i]);
