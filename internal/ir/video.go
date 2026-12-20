@@ -3,14 +3,21 @@ package ir
 // byteLoad checks the SSA links, including the optional NZ update left by
 // liveness. A live-width accumulator write needs a runtime M=1 guard.
 func byteLoad(ops []Op) (Read, bool, bool) {
+	return byteLoadInto(ops, A)
+}
+
+func byteLoadInto(ops []Op, reg Reg) (Read, bool, bool) {
 	if len(ops) != 2 && len(ops) != 3 {
 		return Read{}, false, false
 	}
 	read, r := ops[0].(Read)
 	write, w := ops[1].(WriteReg)
+	// With X=1, width specialization can store the zero-extended byte
+	// into a full index register. A must always preserve its high byte.
 	if !r || !w || read.Width != 1 || read.SitePC != 0 || read.SiteParameter != nil ||
 		read.Seg.AddressParameter != nil || read.Seg.Bank != nil ||
-		write.Reg != A || (write.Width != 0 && write.Width != 1) || write.Src != read.Out {
+		write.Reg != reg || write.Src != read.Out || write.Width < 0 || write.Width > 2 ||
+		(reg == A && write.Width == 2) {
 		return Read{}, false, false
 	}
 	if len(ops) == 3 {
@@ -63,22 +70,28 @@ func BeamPoll(block [][]Op) bool {
 		return match && step.op.Kind == And && step.op.Width == 1 &&
 			step.write.Width != 2 && step.op.Omit == 0
 	}
-	// FuseSemantic can fold LDA / AND into one instruction. Check the
-	// forwarded operand and any retained packed status update as well.
-	if len(block) != 2 || (len(first) != 4 && len(first) != 5) {
-		return false
+	_, ok = fusedByteAnd(first, read)
+	return len(block) == 2 && ok
+}
+
+// FuseSemantic can fold LDA / AND into one instruction. Check the
+// forwarded operand and any retained packed status update as well.
+// The caller validates the leading byte read and its address.
+func fusedByteAnd(first []Op, read Read) (uint32, bool) {
+	if len(first) != 4 && len(first) != 5 {
+		return 0, false
 	}
 	if len(first) == 5 {
 		nz, ok := first[1].(SetNZ)
 		if !ok || nz.Width != 1 || nz.Src != read.Out {
-			return false
+			return 0, false
 		}
 	}
 	tail := first[len(first)-3:]
 	k, a := tail[0].(ConstI)
 	op, b := tail[1].(Alu)
 	wr, c := tail[2].(WriteReg)
-	return a && b && c && k.Width == 1 && op.Kind == And && op.Width == 1 && op.Omit == 0 &&
+	return k.Value, a && b && c && k.Width == 1 && op.Kind == And && op.Width == 1 && op.Omit == 0 &&
 		op.LHS == read.Out && op.RHS == k.Out && k.Out != read.Out && op.Out != nil &&
 		*op.Out != read.Out && *op.Out != k.Out && wr.Src == *op.Out && wr.Reg == A &&
 		(wr.Width == 0 || wr.Width == 1)

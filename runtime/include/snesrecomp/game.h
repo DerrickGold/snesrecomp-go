@@ -123,6 +123,15 @@ typedef void RtlGameExecutionCheckpointFunc(CpuState *cpu, uint32_t pc24);
 typedef void RtlGamePollWaitFunc(CpuState *cpu, uint32_t resume_pc24,
                                uint32_t read_address24, uint32_t read_width_bytes);
 
+/** Optional scheduler boundary for an execution_checkpoint owner. The CPU
+ * just took the backedge of an 8-bit LDA $2140..$2143 / BNE loop. The low
+ * byte of A is the nonzero value already read. The adapter can advance its
+ * devices to the next safe event, preserving the CPU, clock accounting and
+ * active continuation as for poll_wait. Return normally to retry the actual
+ * load. Never write a reply, synthesize a successful poll or skip an event.
+ * The address includes DB and read_width_bytes is always one. */
+typedef RtlGamePollWaitFunc RtlGameApuZeroWaitFunc;
+
 /** Recompiled execution policy. run_frame is the sole required callback and
  * denotes one host tick, not a universal SNES hardware phase. The game adapter
  * owns the recovered ordering of its body, NMI handling, and scanout within
@@ -138,6 +147,7 @@ typedef struct RtlGameExecutionApi {
     RtlGamePpuDisplayControlWriteFunc *ppu_display_control_write;
     RtlGameExecutionCheckpointFunc *execution_checkpoint;
     RtlGamePollWaitFunc *poll_wait;
+    RtlGameApuZeroWaitFunc *apu_zero_wait;
 } RtlGameExecutionApi;
 
 #define RTL_GAME_EXECUTION_API_V2_SIZE                                  \
@@ -152,6 +162,10 @@ typedef struct RtlGameExecutionApi {
 #define RTL_GAME_EXECUTION_API_V4_SIZE                                  \
     ((uint32_t)(offsetof(RtlGameExecutionApi, poll_wait) +              \
                 sizeof(((RtlGameExecutionApi *)0)->poll_wait)))
+
+#define RTL_GAME_EXECUTION_API_V5_SIZE                                  \
+    ((uint32_t)(offsetof(RtlGameExecutionApi, apu_zero_wait) +          \
+                sizeof(((RtlGameExecutionApi *)0)->apu_zero_wait)))
 
 typedef SrResult RtlGameCpuStateQueryFunc(
     void *user_data, SrCpuStateSnapshot *out_state);

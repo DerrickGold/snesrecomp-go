@@ -464,6 +464,12 @@ An eligible callback may retire private timing state directly. It must
 fall back without side effects whenever an interrupt, yield, device or
 other callback needs service.
 
+### Reporting hardware waits
+
+`--region-report` identifies `beam-counter-poll` loops that latch the beam through `$2137` and read `$213C` or `$213D`. Inspect `read` and `beam` for the counter, mask, loop head and an immediate target, a memory operand or a half-open range. Check the live mapping, latch enable, byte phase and deadlines before advancing a scheduler. The report leaves every read in place.
+
+A scheduler that owns the execution checkpoint can also opt into [APU zero waits](../runtime/docs/API_REFERENCE.md#apu-zero-waits). The callback runs on the taken edge. The next lap still reads the device.
+
 ### Clocked loop prefixes
 
 Combine `-floops`, compact shipping, `--clock-hints` and `--clock-header`

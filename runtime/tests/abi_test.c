@@ -1996,6 +1996,8 @@ int main(void) {
                     "execution checkpoint capability missing");
     failed |= check((api->capabilities & SR_RUNNER_CAP_POLL_WAIT) != 0u,
                     "poll-wait capability missing");
+    failed |= check((api->capabilities & SR_RUNNER_CAP_APU_ZERO_WAIT) != 0u,
+                    "APU zero-wait capability missing");
     failed |= check((api->capabilities & SR_RUNNER_CAP_CPU_MATH_STATE) != 0u,
                     "CPU math state capability missing");
     failed |= check((api->capabilities &

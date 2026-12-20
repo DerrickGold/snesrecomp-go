@@ -1,4 +1,4 @@
-# 3132 forms, 37 operation types, 133 functions with explicit IR type checks
+# 3132 forms, 37 operation types, 136 functions with explicit IR type checks
 # See docs/IR_OPERATION_AUDIT.md for the probes, operands and limitations.
 # All (+), some (~), or no (-) sampled instruction forms containing the operation.
 Operation                 Forms  EPHTDWCLSQABFXMNGR
@@ -503,13 +503,16 @@ ir/template.go canonicalFrom = Alu BitTest ConstI DSP1Projection DSP1ProjectionR
 ir/threaded_prefix.go threadedPrefixNode = Alu CondBranch IncMem Write
 ir/threaded_return.go ThreadedReturn = Write
 ir/threaded_return.go threadedRTS = Return
-ir/video.go BeamPoll = Alu BitTest CondBranch ConstI Read SetNZ WriteReg
-ir/video.go byteLoad = Read SetNZ WriteReg
+ir/video.go BeamPoll = BitTest CondBranch ConstI Read
+ir/video.go byteLoadInto = Read SetNZ WriteReg
+ir/video.go fusedByteAnd = Alu ConstI SetNZ WriteReg
 ir/video.go ppuStore = ConstI ReadReg Write
 ir/waits.go ClassifyWait = CondBranch Goto Nop Stop
 ir/waits.go countdownBody = IncReg Nop
 ir/waits.go pollBody = Alu BitTest ConstI Nop Read ReadReg SetNZ WriteReg
 ir/waits.go waitBackedge = Goto
+ir/waits_beam.go beamCompare = Alu ConstI Read ReadReg
+ir/waits_beam.go highBitTest = Read
 ir/whole_locals.go planWholeLocals = IncMem Read
 ir/whole_run.go runShape = Call CondBranch Goto IndirectGoto PullReg PushReg Return
 ir/wram.go ResolveLongWRAM = Read Write

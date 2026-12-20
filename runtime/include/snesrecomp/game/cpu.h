@@ -918,6 +918,7 @@ bool sr_try_ppu_writes(CpuState *cpu, unsigned base, const SrPpuWrite *writes,
 void cpu_poll_wait(CpuState *cpu, uint32 resume_pc24,
                    uint32 read_address24, uint32 read_width_bytes);
 /* Taken edge of an 8-bit LDA/BNE poll of a read-only APU output latch.
+ * Checkpoint owners may yield via apu_zero_wait and always retry the read.
  * True means a later native poll read zero and the branch now falls through. */
 bool cpu_poll_apu_port_zero(CpuState *cpu, uint32 resume_pc24, uint16 address);
 #if defined(SNESRECOMP_PLATFORM_HOOKS) && SNESRECOMP_REMOTE_APU_POLLS

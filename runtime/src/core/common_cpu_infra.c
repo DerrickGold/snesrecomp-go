@@ -110,6 +110,7 @@ static uint32 audio_voice_count(void) {
 static bool s_audio_extension_enabled;
 static RtlGameAudioExtensionSpcOpcodeFilterFunc *s_audio_opcode_filter;
 static RtlGamePollWaitFunc *s_poll_wait;
+static RtlGameApuZeroWaitFunc *s_apu_zero_wait;
 /* Only a guest block callback can opt in to replaying nested blocks.
  * A suspended host or poll callback also suppresses reentry. */
 typedef enum { kCheckpointIdle, kCheckpointHost, kCheckpointBlock } CheckpointState;
@@ -498,6 +499,9 @@ static void install_game_hooks(void) {
     s_poll_wait = g_rtl_game_execution != NULL &&
         g_rtl_game_execution->struct_size >= RTL_GAME_EXECUTION_API_V4_SIZE
         ? g_rtl_game_execution->poll_wait : NULL;
+    s_apu_zero_wait = g_rtl_game_execution != NULL &&
+        g_rtl_game_execution->struct_size >= RTL_GAME_EXECUTION_API_V5_SIZE
+        ? g_rtl_game_execution->apu_zero_wait : NULL;
     s_execution_checkpoint = g_rtl_game_execution != NULL &&
         g_rtl_game_execution->struct_size >= RTL_GAME_EXECUTION_API_V3_SIZE
         ? g_rtl_game_execution->execution_checkpoint : NULL;
@@ -657,10 +661,19 @@ void cpu_yield_execution(void (*yield_to_host)(void *), void *context) {
     g_last_recomp_func = interrupted_name;
 }
 
+/* Both polling seams enter only from idle and resume the same activation. */
+static void offer_poll_wait(RtlGamePollWaitFunc *callback, CpuState *cpu,
+                            uint32 resume_pc24, uint32 address, uint32 width) {
+    const char *interrupted_name = g_last_recomp_func;
+    s_execution_checkpoint_active = kCheckpointHost;
+    callback(cpu, resume_pc24 & 0xffffffu, address & 0xffffffu, width);
+    s_execution_checkpoint_active = kCheckpointIdle;
+    g_last_recomp_func = interrupted_name;
+}
+
 void cpu_poll_wait(CpuState *cpu, uint32 resume_pc24,
                    uint32 read_address24, uint32 read_width_bytes) {
     uint32 bank, address;
-    const char *interrupted_name;
     if (s_poll_wait == NULL || s_execution_checkpoint_active || cpu == NULL ||
         (read_width_bytes != 1u && read_width_bytes != 2u)) return;
     bank = (read_address24 >> 16) & 0xffu;
@@ -673,12 +686,7 @@ void cpu_poll_wait(CpuState *cpu, uint32 resume_pc24,
                  address + read_width_bytes <= 0x2000u)) {
         return;
     }
-    interrupted_name = g_last_recomp_func;
-    s_execution_checkpoint_active = kCheckpointHost;
-    s_poll_wait(cpu, resume_pc24 & 0xffffffu, read_address24 & 0xffffffu,
-                read_width_bytes);
-    s_execution_checkpoint_active = kCheckpointIdle;
-    g_last_recomp_func = interrupted_name;
+    offer_poll_wait(s_poll_wait, cpu, resume_pc24, read_address24, read_width_bytes);
 }
 
 bool sr_has_execution_checkpoint(void) { return s_execution_checkpoint != NULL; }
@@ -701,18 +709,24 @@ void cpu_poll_beam(CpuState *cpu) {
 }
 
 bool cpu_poll_apu_port_zero(CpuState *cpu, uint32 resume_pc24, uint16 address) {
-#if !SNESRECOMP_BATCH_APU_POLLS || SNESRECOMP_TRACE || SNESRECOMP_WATCHDOG || SNESRECOMP_TRACE_RECORDER
-    (void)cpu;
-    (void)resume_pc24;
-    (void)address;
-    return false;
-#else
     if (cpu == NULL || !cpu->m_flag || (cpu->DB & 0x7fu) >= 0x40u ||
         address < 0x2140u || address > 0x2143u ||
-        s_execution_checkpoint != NULL || s_execution_checkpoint_active ||
+        s_execution_checkpoint_active ||
         sr_runner_event_enabled(SR_EVENT_MASK_REGISTER_ACCESS |
                                 SR_EVENT_MASK_EXECUTION_BLOCK)) return false;
 
+    /* A checkpoint owner controls the timeline. Never batch on its behalf.
+     * Returning false keeps the original checkpoint, load and branch. */
+    if (s_execution_checkpoint) {
+        if (s_apu_zero_wait && !cpu->_flag_Z && (cpu->A & 0xffu) &&
+            !sr_runner_event_enabled(SR_EVENT_MASK_AUDIO))
+            offer_poll_wait(s_apu_zero_wait, cpu, resume_pc24,
+                            ((uint32)cpu->DB << 16) | address, 1u);
+        return false;
+    }
+#if !SNESRECOMP_BATCH_APU_POLLS || SNESRECOMP_TRACE || SNESRECOMP_WATCHDOG || SNESRECOMP_TRACE_RECORDER
+    return false;
+#else
     uint8 status;
     const unsigned polls = rtl_poll_apu_port_zero(address & 3u, &status);
     if (polls == 0u) return false;

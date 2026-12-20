@@ -9,17 +9,19 @@ const (
 	ReadPoll          WaitKind = "read-poll"
 	InterruptWait     WaitKind = "interrupt-wait"
 	IdleSpin          WaitKind = "idle-spin"
+	BeamCounterPoll   WaitKind = "beam-counter-poll"
 )
 
 // Wait describes a wait candidate identified in lowered instructions. The
 // countdown uses one of A, X or Y at its live guest width. A read poll keeps
 // the original bus address expression so callers can separate RAM and MMIO.
 type Wait struct {
-	Kind    WaitKind `json:"kind"`
-	Counter Reg      `json:"counter,omitempty"`
-	Delta   int      `json:"delta,omitempty"`
-	Read    *SegRef  `json:"read,omitempty"`
-	Width   int      `json:"read_width,omitempty"`
+	Kind    WaitKind  `json:"kind"`
+	Counter Reg       `json:"counter,omitempty"`
+	Delta   int       `json:"delta,omitempty"`
+	Read    *SegRef   `json:"read,omitempty"`
+	Width   int       `json:"read_width,omitempty"`
+	Beam    *BeamWait `json:"beam,omitempty"`
 }
 
 // ClassifyWait recognizes waits using their typed instructions and local
@@ -67,6 +69,9 @@ func ClassifyWait(flow RoutineFlow, index int) (Wait, bool) {
 		}
 		body := append(prefix, block.Instructions[:len(block.Instructions)-1]...)
 		if branch.Flag == ZF && branch.TakeIf == 0 {
+			if w, ok := beamCounterWait(flow, index, body); ok {
+				return w, true
+			}
 			if inc, ok := countdownBody(body); ok {
 				return Wait{Kind: RegisterCountdown, Counter: inc.Reg, Delta: inc.Delta}, true
 			}
@@ -85,7 +90,7 @@ func waitBackedge(flow RoutineFlow, latch, target int) ([][]Op, bool) {
 	var body [][]Op
 	branch := flow.Blocks[latch]
 	for steps := 0; target != latch; steps++ {
-		if target < 0 || target == branch.Exit.Edges[0].Target || steps == len(flow.Blocks) {
+		if target < 0 || target >= len(flow.Blocks) || target == branch.Exit.Edges[0].Target || steps == len(flow.Blocks) {
 			return nil, false
 		}
 		block := flow.Blocks[target]

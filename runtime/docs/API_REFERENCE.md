@@ -629,6 +629,31 @@ each callback as an unconditional successful frame. There is no automatic
 hardware-wait lowering, universal cycle-accurate scheduler, or interpreter
 fallback here.
 
+### APU zero waits
+
+Runners advertising `SR_RUNNER_CAP_APU_ZERO_WAIT` accept
+`RTL_GAME_EXECUTION_API_V5_SIZE`. Set both `execution_checkpoint` and
+`apu_zero_wait(cpu, resume_pc24, read_address24, read_width_bytes)` in the
+execution table to opt in. V2 through V4 keep their existing behavior,
+including the WRAM-only scope of `poll_wait`.
+
+The generated `cpu_poll_apu_port_zero` helper offers this callback on the
+taken edge of an 8-bit absolute `LDA $2140..$2143` followed by `BNE` back
+to the load. The low byte of A holds the nonzero read, the address includes
+live DB, and the width is one byte. Unmapped banks, nested scheduling and
+active register-access, execution-block or audio event observers suppress
+the offer.
+
+An adapter that knows the next safe device deadline can advance its clock
+and peripherals within that bound. Respect pending interrupts and the
+normal accounting for the next block. Preserve the interrupted CPU and
+return to this activation even if no progress is possible. The compiled
+loop will always retry the actual load. The callback cannot supply a reply
+or bypass the branch. This works with `SNESRECOMP_BATCH_APU_POLLS=0`.
+An execution checkpoint still prevents automatic batching.
+
+### Host frame timing
+
 `RtlGameExecutionApi.run_frame` is one host tick, not a declaration that the
 callback begins at a universal SNES hardware phase. `control_game_timing`
 provides two independent timing-latch operations:

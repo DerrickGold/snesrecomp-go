@@ -383,7 +383,9 @@ void dsp_writeHardwareVoiceMask(Dsp *dsp, uint8_t address, uint8_t value,
                                 uint8_t update_mask) {
     (void)dsp; (void)address; (void)value; (void)update_mask;
 }
+static unsigned apu_batch_calls;
 unsigned rtl_poll_apu_port_zero(unsigned port, uint8_t *status) {
+    ++apu_batch_calls;
     (void)port;
     (void)status;
     return 0u;
@@ -1086,12 +1088,26 @@ static void test_ancestor_skip(void) {
           "nearest paired frame remains a valid target");
 }
 
-static unsigned poll_calls, poll_block_calls;
+static unsigned poll_calls, poll_block_calls, apu_wait_calls;
 static uint32_t poll_expected_address, poll_expected_width;
 static void poll_checkpoint(CpuState *cpu, uint32_t pc24) {
     (void)pc24;
     ++poll_block_calls;
     cpu_poll_wait(cpu, 0x123456u, 0x000010u, 1u);
+    cpu_poll_apu_port_zero(cpu, 0x123456u, 0x2142u);
+}
+static void apu_zero_wait(CpuState *cpu, uint32_t pc24,
+                          uint32_t address, uint32_t width) {
+    if (++apu_wait_calls > 1u) return;
+    check(pc24 == 0x123456u && address == 0x812142u && width == 1u &&
+          cpu->A == 0x9876u && g_recomp_stack_top == 1,
+          "APU wait reports original byte, live DB and resume PC");
+    CpuState nested = *cpu;
+    cpu_trace_block(&nested, pc24);
+    cpu_poll_wait(&nested, pc24, 0x10u, 1u);
+    check(!cpu_poll_apu_port_zero(&nested, pc24, 0x2142u),
+          "nested APU poll must retry the load");
+    g_last_recomp_func = "apu-interrupt-exit";
 }
 static void poll_wait(CpuState *cpu, uint32_t pc24,
                       uint32_t address, uint32_t width) {
@@ -1119,6 +1135,7 @@ static void test_poll_wait(void) {
     static RtlGameExecutionApi execution = {
         .struct_size = RTL_GAME_EXECUTION_API_V3_SIZE, .run_frame = run_frame,
         .execution_checkpoint = poll_checkpoint, .poll_wait = poll_wait,
+        .apu_zero_wait = apu_zero_wait,
     };
     static const RtlGameModule module = {
         .abi_version = RTL_GAME_MODULE_ABI_VERSION, .struct_size = RTL_GAME_MODULE_V2_SIZE,
@@ -1154,8 +1171,51 @@ static void test_poll_wait(void) {
     cpu_trace_block(&cpu,0xabcdefu);
     check(poll_calls==count && poll_block_calls==1u,
           "MMIO/ROM/SRAM/wrap/bad widths rejected; checkpoint suppresses poll reentry");
+    check(RTL_GAME_EXECUTION_API_V4_SIZE == offsetof(RtlGameExecutionApi, apu_zero_wait),
+          "execution v4 prefix unchanged");
+    cpu.DB = 0x81u;
+    cpu.m_flag = 1u;
+    check(!cpu_poll_apu_port_zero(&cpu, 0x123456u, 0x2142u) && !apu_wait_calls,
+          "v4 extent ignores populated APU wait pointer");
+    execution.struct_size = RTL_GAME_EXECUTION_API_V5_SIZE;
+    check(RtlRegisterGame(&module) == SR_RESULT_OK, "register APU wait");
+    cpu_trace_block(&cpu, 0x123456u);
+    cpu_poll_apu_port_zero(NULL, 0x123456u, 0x2142u);
+    cpu_poll_apu_port_zero(&cpu, 0x123456u, 0x213fu);
+    cpu_poll_apu_port_zero(&cpu, 0x123456u, 0x2144u);
+    CpuState invalid = cpu;
+    invalid.DB = 0x40u;
+    cpu_poll_apu_port_zero(&invalid, 0x123456u, 0x2142u);
+    invalid = cpu; invalid.m_flag = 0;
+    cpu_poll_apu_port_zero(&invalid, 0x123456u, 0x2142u);
+    invalid = cpu; invalid._flag_Z = 1;
+    cpu_poll_apu_port_zero(&invalid, 0x123456u, 0x2142u);
+    invalid = cpu; invalid.A = 0x9800u;
+    cpu_poll_apu_port_zero(&invalid, 0x123456u, 0x2142u);
+    const SrEventMask observers[] = {SR_EVENT_MASK_EXECUTION_BLOCK,
+        SR_EVENT_MASK_REGISTER_ACCESS, SR_EVENT_MASK_AUDIO};
+    for (unsigned i = 0; i < sizeof(observers) / sizeof(observers[0]); ++i) {
+        g_sr_runner_event_mask = observers[i];
+        cpu_poll_apu_port_zero(&cpu, 0x123456u, 0x2142u);
+    }
+    g_sr_runner_event_mask = 0;
+    check(!apu_wait_calls, "reject nested, unmapped, wide, zero or observed APU waits");
+    CpuState before;
+    memcpy(&before, &cpu, sizeof(cpu));
+    check(!cpu_poll_apu_port_zero(&cpu, 0xff123456u, 0x2142u) &&
+          !memcmp(&before, &cpu, sizeof(cpu)) && !strcmp(g_last_recomp_func, "poll-mainline"),
+          "APU wait keeps the activation, CPU and real load");
+    check(apu_wait_calls == 1u && poll_calls == count && poll_block_calls == 2u &&
+          !apu_batch_calls, "APU wait cannot reenter or batch under checkpoint ownership");
+    execution.apu_zero_wait = NULL;
+    check(RtlRegisterGame(&module) == SR_RESULT_OK, "disable APU wait");
+    check(!cpu_poll_apu_port_zero(&cpu, 0x123456u, 0x2142u) &&
+          apu_wait_calls == 1u && !apu_batch_calls, "null APU wait preserves scalar retry");
     RecompStackPop(); execution.poll_wait=NULL; execution.execution_checkpoint=NULL;
+    execution.apu_zero_wait = apu_zero_wait;
     check(RtlRegisterGame(&module)==SR_RESULT_OK,"disable poll hook");
+    cpu_poll_apu_port_zero(&cpu, 0x123456u, 0x2142u);
+    check(apu_wait_calls == 1u, "APU scheduler hook requires a checkpoint owner");
     cpu_poll_wait(&cpu,0x123456u,0x10,1);
     check(poll_calls==count,"null poll hook no-op");
 }
