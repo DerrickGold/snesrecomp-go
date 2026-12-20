@@ -87,8 +87,70 @@ static bool capture_span(const Ppu *ppu, int line, unsigned count,
     return true;
 }
 
+static void test_window_lines(Snes *snes, Ppu *actual, Ppu *expected) {
+    for (unsigned indirect = 0; indirect < 2; ++indirect) {
+        for (unsigned stop = 0; stop <= 7; ++stop) {
+            PpuScanoutHdma state[4] = {0}, ref[4];
+            HdmaMatrixPlan plan = {0};
+            ppu_reset(actual);
+            ppu_reset(expected);
+            for (unsigned i = 0; i < 4; ++i) {
+                const unsigned addr = 0x401 + 128 * i;
+                DmaChannel dma = {.hdmaActive = true, .aBank = 0x7e, .indBank = 0x7e,
+                    .mode = i == 1 ? 4 : 2, .indirect = indirect,
+                    .bAdr = i == 1 ? 0x26 : 0x1b};
+                scanout_hdma_init(snes, &state[i], &dma);
+                state[i].repeat_count = i == 3 ? 9 : 0x8a;
+                state[i].table.offset = addr;
+                state[i].indirect = scanout_hdma_cursor(snes, 0x7e0000 + addr);
+                if (i < 3) state[i].next = &state[i+1];
+                ref[i] = state[i];
+                for (unsigned k = 0; k < 40; ++k) ram[addr + k] = (uint8_t)(k / 6 + i);
+            }
+            captured_rows = 0;
+            snes->ppu = actual;
+            if (scanout_matrix_span(snes, state, &plan, 21, 7) ||
+                captured_rows || plan.remaining != 7) abort();
+            for (unsigned row = 0; row < stop; ++row) {
+                /* The sink observes every row. Repeated values must still
+                 * advance generation, and later matrix writes must win. */
+                uint32_t gen = g_sr_ppu_window_gen, repeated = g_sr_ppu_repeated_window_writes;
+                if (!scanout_matrix_line(snes, state, &plan)) abort();
+                if (g_sr_ppu_window_gen != gen + 4) abort();
+                uint32_t same = g_sr_ppu_repeated_window_writes - repeated;
+                snes->ppu = expected;
+                for (unsigned i = 0; i < 4; ++i) scanout_hdma_line(snes, &ref[i]);
+                if (g_sr_ppu_repeated_window_writes != repeated + 2 * same ||
+                    actual->m7prev != expected->m7prev ||
+                    memcmp(actual->m7matrix, expected->m7matrix, sizeof actual->m7matrix) ||
+                    actual->window1left != expected->window1left ||
+                    actual->window1right != expected->window1right ||
+                    actual->window2left != expected->window2left ||
+                    actual->window2right != expected->window2right) abort();
+                snes->ppu = actual;
+            }
+            if (stop < 7) {
+                g_sr_runner_event_mask = SR_EVENT_MASK_REGISTER_ACCESS;
+                if (scanout_matrix_line(snes, state, &plan)) abort();
+                g_sr_runner_event_mask = 0;
+            }
+            if (plan.remaining) abort();
+            for (unsigned i = 0; i < 4; ++i)
+                if (state[i].table.offset != ref[i].table.offset ||
+                    state[i].indirect.offset != ref[i].indirect.offset ||
+                    state[i].repeat_count != ref[i].repeat_count) abort();
+            HdmaCursor *src = indirect ? &state[1].indirect : &state[1].table;
+            src->offset = sizeof ram - 7;
+            if (scanout_matrix_plan(state, &plan, snes)) abort();
+            *src = scanout_hdma_source(HDMA_ROM, 7, image, sizeof image);
+            if (scanout_matrix_plan(state, &plan, snes)) abort();
+        }
+    }
+}
+
 static void test_matrix_span(Snes *snes, Ppu *actual, Ppu *expected) {
     g_sr_ppu_scanout_span = capture_span;
+    test_window_lines(snes, actual, expected);
     for (unsigned n = 2; n <= 127; ++n) {
         for (unsigned kind = 0; kind < 8; ++kind) {
             PpuScanoutHdma state[5] = {0}, ref[5];

@@ -590,16 +590,28 @@ typedef struct {
         uint8_t matrix, bytes;
     } channel[SR_DMA_CHANNEL_COUNT];
     unsigned channels, remaining, consumed;
+    HdmaCursor *windows;  /* optional four consecutive window bounds */
 } HdmaMatrixPlan;
 
 static bool scanout_matrix_plan(PpuScanoutHdma *head, HdmaMatrixPlan *plan,
                                 const Snes *span_snes) {
     unsigned rows = 127, channels = 0;
+    HdmaCursor *windows = NULL;
     for (PpuScanoutHdma *p = head; p; p = p->next) {
         const unsigned left = p->repeat_count & 127u;
         if (left < 2u) return false;
         if (left < rows) rows = left;
         if (p->repeat_count < 128u) continue;
+        /* A Mode 4 write to WH0..WH3 is independent of the matrix
+         * latch, but each row needs its own window state at capture.
+         * Keep the line sink and amortize only descriptor validation. */
+        if (span_snes && (p->mode & 7u) == 4u && p->b_address == 0x26u) {
+            if (windows) return false;
+            windows = p->mode & kHdmaIndirect ? &p->indirect : &p->table;
+            if (windows->space != HDMA_WRAM || windows->offset > kSnesWramSize - 4u * rows)
+                return false;
+            continue;
+        }
         const unsigned second = p->mode & 1u;
         if (!(p->mode & kHdmaMode7Pairs) || p->b_address < 0x1bu ||
             p->b_address + second > 0x1eu) return false;
@@ -631,6 +643,14 @@ static bool scanout_matrix_plan(PpuScanoutHdma *head, HdmaMatrixPlan *plan,
 #if !SNESRECOMP_HDMA_MATRIX_SPANS
     if (!channels) return false;
 #endif
+    if (windows) {
+        /* The line path reads live WRAM, one matrix word per channel.
+         * The span path alone owns scratch for ROM or paired words. */
+        for (unsigned i = 0; i < channels; ++i)
+            if (plan->channel[i].bytes != 2u || plan->channel[i].src->space != HDMA_WRAM)
+                return false;
+    }
+    plan->windows = windows;
     plan->consumed = 0;
     plan->remaining = rows;
     plan->channels = channels;
@@ -640,6 +660,7 @@ static bool scanout_matrix_plan(PpuScanoutHdma *head, HdmaMatrixPlan *plan,
 static void scanout_matrix_finish(PpuScanoutHdma *head, HdmaMatrixPlan *plan) {
     for (unsigned i = 0; i < plan->channels; ++i)
         plan->channel[i].src->offset += plan->channel[i].bytes * plan->consumed;
+    if (plan->windows) plan->windows->offset += 4u * plan->consumed;
     for (PpuScanoutHdma *p = head; p; p = p->next)
         p->repeat_count -= plan->consumed;
     plan->remaining = 0;
@@ -657,6 +678,12 @@ static unsigned scanout_matrix_span(Snes *snes, PpuScanoutHdma *head,
         !scanout_matrix_plan(head, plan, snes)) return 0;
     const uint8_t *streams[4] = {0};
     const unsigned rows = plan->remaining < limit ? plan->remaining : limit;
+    if (plan->windows) {
+        /* No rows captured yet. Leave a bounded plan for the line sink
+         * and stop before the caller's next IRQ or final scanline. */
+        plan->remaining = rows;
+        return 0;
+    }
     /* A page may be evicted as soon as another stream is fetched. Own
      * the paged bytes until the capture and final latch update complete. */
     uint16_t scratch[4][kHdmaScratchRows];
@@ -739,6 +766,13 @@ static inline bool scanout_matrix_line(Snes *snes, PpuScanoutHdma *head,
     for (unsigned i = 0; i < plan->channels; ++i) {
         const uint8_t *v = ram + plan->channel[i].src->offset;
         ppu_writeMode7Pair(ppu, plan->channel[i].matrix, v[0], v[1]);
+    }
+    if (plan->windows) {
+        const uint8_t *v = snes->ram + plan->windows->offset + 4u * plan->consumed;
+        ppu_writeLineRegister(ppu, 0x26, v[0]);
+        ppu_writeLineRegister(ppu, 0x27, v[1]);
+        ppu_writeLineRegister(ppu, 0x28, v[2]);
+        ppu_writeLineRegister(ppu, 0x29, v[3]);
     }
     ++plan->consumed;
     if (--plan->remaining == 0) scanout_matrix_finish(head, plan);

@@ -350,14 +350,15 @@ static SrResult run_ppu_scanout(
                         ? trigger : (int)SR_PPU_NATIVE_HEIGHT;
                     unsigned n = 0;
 #if SR_HDMA_HAS_STABLE_SPANS
-#if SR_HDMA_HAS_MATRIX_PLAN && !SNESRECOMP_HDMA_MATRIX_SPANS
+#if SR_HDMA_HAS_MATRIX_PLAN
                     if (!plan.remaining)
 #endif
                         n = scanout_stable_span(snes, active_hdma, line, (unsigned)(end - line));
 #endif
 #if SR_HDMA_HAS_MATRIX_PLAN && SNESRECOMP_HDMA_MATRIX_SPANS
-                    if (!n) n = scanout_matrix_span(snes, active_hdma, &plan, line,
-                                                    (unsigned)(end - line));
+                    if (!n && !plan.remaining)
+                        n = scanout_matrix_span(snes, active_hdma, &plan, line,
+                                                (unsigned)(end - line));
 #endif
                     if (n) {
                         line += (int)n - 1;
@@ -371,8 +372,12 @@ static SrResult run_ppu_scanout(
                                              SR_EVENT_MASK_MEMORY_WRITE)))
                     snes_setBeamPosition(snes, 0u, (uint16_t)line);
                 g_sr_ppu_scanout_line(ppu, line);
-#if SR_HDMA_HAS_MATRIX_PLAN && !SNESRECOMP_HDMA_MATRIX_SPANS
-                if (active_hdma && scanout_matrix_line(snes, active_hdma, &plan)) {
+#if SR_HDMA_HAS_MATRIX_PLAN
+                if (active_hdma &&
+#if SNESRECOMP_HDMA_MATRIX_SPANS
+                    plan.remaining &&
+#endif
+                    scanout_matrix_line(snes, active_hdma, &plan)) {
                     if (plan.remaining &&
                         (line == trigger || line == (int)SR_PPU_NATIVE_HEIGHT))
                         scanout_matrix_finish(active_hdma, &plan);
