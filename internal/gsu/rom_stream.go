@@ -115,6 +115,9 @@ func (p *Program) EnableROMStreams() {
 	if len(p.Report.ROMStreams) > 0 {
 		return
 	}
+	if p.removeRAMParity() {
+		defer p.EnableRAMParity()
+	}
 	var candidates []*romStream
 	for _, i := range p.code {
 		r := p.regions[i.pc]

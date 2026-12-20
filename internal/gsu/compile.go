@@ -17,6 +17,10 @@ type Report struct {
 	LayoutCutsBefore      int         `json:"layout_cuts_before,omitempty"`
 	LayoutCutsAfter       int         `json:"layout_cuts_after,omitempty"`
 	MaskLoops             []uint32    `json:"mask_loops,omitempty"`
+	DeadPixelReads        []uint32    `json:"dead_pixel_reads,omitempty"`
+	EvenWordGuards        []uint32    `json:"even_word_guards,omitempty"`
+	EvenWordAccesses      int         `json:"even_word_accesses,omitempty"`
+	EvenWordChecks        int         `json:"even_word_checks,omitempty"`
 	PairedBranches        int         `json:"paired_branches,omitempty"`
 	LoopComponents        int         `json:"loop_components,omitempty"`
 	LoopComponentRegions  int         `json:"loop_component_regions,omitempty"`

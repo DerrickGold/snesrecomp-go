@@ -90,6 +90,9 @@ func TestGSURejectsInvalidRequests(t *testing.T) {
 		{[]string{"--out", out, "--entry", "00:8000", "--hook", "00:8002"}, "not a decoded instruction"},
 		{[]string{"--out", out}, "header"},
 		{[]string{"--out", out, "--entry", "8000"}, "bank"},
+		{[]string{"--out", out, "--entry", "00:8000", "--exclude-entry", "60:8000"}, "outside executable ROM"},
+		{[]string{"--out", out, "--entry", "00:8000", "--exclude-entry", "00:8001"}, "not a selected launch root"},
+		{[]string{"--out", out, "--entry", "00:8000", "--exclude-entry", "00:8000"}, "all launch roots"},
 		{[]string{"--out", out, "--entry", "00:8000", "--max-instructions", "0"}, "positive"},
 		{[]string{"--out", out, "--entry", "00:8000", "--max-instructions", "1"}, "exceeds"},
 		{[]string{"--out", out, "--report", out}, "distinct"},
@@ -197,6 +200,94 @@ func TestGSUStreamOptIn(t *testing.T) {
 		if err != nil || strings.Contains(string(b), "sr_gsu_linear_rom_stream(") != enable ||
 			!strings.Contains(string(b), "sr_gsu_linear_rom_pair(") {
 			t.Fatalf("stream selection %t: %v", enable, err)
+		}
+	}
+}
+
+func TestGSUExcludeEntry(t *testing.T) {
+	dir := t.TempDir()
+	rom, report := filepath.Join(dir, "test.sfc"), filepath.Join(dir, "coverage.json")
+	image := make([]byte, 0x8000)
+	header := image[0x7fc0:]
+	header[0x15], header[0x16], header[0x1c], header[0x1d] = 0x20, 0x13, 0xff, 0xff
+	for i, lo := range []byte{0x30, 0x31, 0x40} {
+		copy(image[0x200+i*0x200:], []byte{0xa9, 0, 0xa2, lo, 0x80, 0x8d, 0x34, 0x30, 0x8e, 0x1e, 0x30})
+	}
+	image[0x30] = 1 // NOP followed by the STOP shared with the excluded root.
+	if err := os.WriteFile(rom, image, 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"gsu", "--rom", rom, "--report", report, "--hook", "00:8031",
+		"--exclude-entry", "00:8040", "--exclude-entry", "00:8031", "--exclude-entry", "00:8040"}
+	for _, candidates := range []int{3, 0} {
+		if candidates == 0 {
+			args = append(args, "--entry", "00:8030", "--entry", "00:8031", "--entry", "00:8040")
+		}
+		if err := run(args); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(report)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			Entries  []uint32
+			Excluded []uint32 `json:"excluded_entries"`
+			Launches []launch.Candidate
+			Program  struct {
+				Instructions int
+				Hooks        []uint32
+			}
+		}
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got.Entries, []uint32{0x8030}) || !slices.Equal(got.Excluded, []uint32{0x8031, 0x8040}) ||
+			len(got.Launches) != candidates || got.Program.Instructions != 2 || !slices.Equal(got.Program.Hooks, []uint32{0x8031}) {
+			t.Errorf("incorrect root filtering or launch evidence: %+v", got)
+		}
+	}
+}
+
+func TestGSUOptionalLoopPasses(t *testing.T) {
+	dir := t.TempDir()
+	rom, report := filepath.Join(dir, "test.sfc"), filepath.Join(dir, "coverage.json")
+	image := make([]byte, 0x8000)
+	copy(image, []byte{0xac, 4, 0x2f, 0x1d, 0x45, 0xd5, 0xd5, 0x3c, 1, 0x3d, 0x4c, 0xa0, 7, 0xd3, 0})
+	if err := os.WriteFile(rom, image, 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"gsu", "--rom", rom, "--report", report, "--out", filepath.Join(dir, "program.c"),
+		"--entry", "00:8000", "--experimental-loop-components", "--experimental-edge-locals", "--experimental-paired-branches",
+		"--experimental-mask-loops", "--experimental-guarded-loops", "--experimental-region-layout", "--experimental-math"}
+	for _, tc := range []struct{ even, dead bool }{
+		{false, false}, {true, false}, {false, true}, {true, true},
+	} {
+		flags := slices.Clone(args)
+		if tc.even {
+			flags = append(flags, "--experimental-even-ram")
+		}
+		if tc.dead {
+			flags = append(flags, "--experimental-dead-pixel-reads")
+		}
+		if err := run(flags); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(report)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			Program struct {
+				Even int      `json:"even_word_accesses"`
+				Dead []uint32 `json:"dead_pixel_reads"`
+			}
+		}
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatal(err)
+		}
+		if (got.Program.Even > 0) != tc.even || (len(got.Program.Dead) > 0) != tc.dead {
+			t.Errorf("options=%+v report=%+v", tc, got)
 		}
 	}
 }

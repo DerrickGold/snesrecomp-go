@@ -956,6 +956,14 @@ small scheduling slices. The two chips retain separate control state.
    root list with repeated `--entry` if needed. The report and generated
    C are local build outputs.
 
+For launches fully replaced by the host, repeat `--exclude-entry BB:AAAA`
+to remove just those roots after discovery or explicit `--entry` selection.
+The report retains the discovery evidence in `launches`, lists removals
+in `excluded_entries` and shows the final roots in `entries`. Unknown
+roots and empty final sets are errors. Other roots can still reach an
+excluded address. Keep every entry that needs a compiled fallback, such
+as an optional region hook that may decline.
+
 GSU code must be immutable ROM. The model covers word and byte operations,
 banked RAM, buffered ROM data, two-slot pixel writes, RPIX synchronization
 and bus ownership. The bus rejects unsafe direct spans across mirrors or
@@ -1344,6 +1352,22 @@ Each switch below is independent and defaults to off. Use the JSON
 report for static coverage and the work counters for executed coverage.
 None of the passes use observed hot addresses.
 
+- `--experimental-even-ram` tracks the low address bit through register
+  moves and arithmetic in loops. For example, adding a register to
+  itself always yields an even value. At a proven even address the GSU's
+  two RAM byte lanes are consecutive and in guest order. A loop can use
+  this path conditionally, with parity checks at entry and on any incoming
+  edges that cannot prove the required facts. A failed check preserves
+  the ordinary execution path and the remaining grant. The report lists
+  guarded entry PCs in `even_word_guards`, static edge checks in
+  `even_word_checks` and selected accesses in `even_word_accesses`.
+  `SNESRECOMP_GSU_ALIGNED_RAM` is optional. Measure linked code size
+  and guard cost on the target, especially for odd pointers.
+- `--experimental-dead-pixel-reads` keeps the RPIX cache flush and
+  instruction cost when its output register and sign/zero flags are
+  overwritten before they can be observed. The proof runs separately
+  for full regions and restart slices. It never assumes that a register
+  is dead at STOP. The report lists eligible PCs in `dead_pixel_reads`.
 - `--experimental-region-layout` tries a finer partition of an indexed
   program. The compiler groups up to eight 256-byte slots in the same
   bank into one page function, spanning at most two contiguous ranges.

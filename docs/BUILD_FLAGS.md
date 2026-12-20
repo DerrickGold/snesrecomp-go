@@ -374,6 +374,9 @@ v2regen gsu --rom game.sfc --out build/program.c --report build/gsu.json
 | `--out FILE` | Write C11 defining `g_sr_gsu_program`. Use `-` for stdout. |
 | `--report FILE` | Write a JSON inventory with CPU launch evidence, deduplicated entries, normalized SHA-256, translated instructions, 256-byte code pages, [native regions, RAM groups and direct edges](PROJECT_INTEGRATION.md#compiled-gsu-regions), counted loop tails, fill, pixel and restoring division loops, Q15 fusion sites, selected indirect transfers and [static per-routine cost hints](PROJECT_INTEGRATION.md#compiled-gsu-regions) (`routines`). At least one output is required. |
 | `--entry BB:AAAA` | Select a hexadecimal entry in ROM banks 00–5F. Repeat for multiple roots. An explicit list replaces automatic discovery. |
+| `--exclude-entry BB:AAAA` | Remove a discovered or explicit launch root replaced by the host. Repeatable. Code reachable from retained roots is still translated. |
+| `--experimental-even-ram` | Off. Use guarded [even-addressed RAM words](PROJECT_INTEGRATION.md#super-fx-graph-experiments) in loops. Unproven accesses keep the two byte lanes. |
+| `--experimental-dead-pixel-reads` | Off. Keep the pixel-cache flush but omit a pixel read if its destination and flags are provably dead before any observer. |
 | `--hook BB:AAAA` | Offer an existing decoded label to a [host region hook](PROJECT_INTEGRATION.md#optional-gsu-region-hooks). Repeat for multiple labels. Preserves launch discovery and records the chosen addresses under `program.hooks`. |
 | `--max-instructions N` | Limit graph growth to N unique instruction addresses, default 65536. Overflow fails the translation. |
 | `--experimental-guarded-loops` | Off. Combine [counted Super FX memory loops](PROJECT_INTEGRATION.md#compiled-gsu-regions) across blocks, including arithmetic, paired transfers and conditional exits. Sequential ROM inputs need a resident image or a side-effect-free pager peek. |

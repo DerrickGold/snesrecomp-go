@@ -49,6 +49,9 @@ func (r *region) emitPairedBranch(w io.Writer, f prefetchPlan) {
 	if r.ops[len(r.ops)-1].changesROMBank() {
 		fmt.Fprint(w, "g->rombr < 0x60 && ")
 	}
+	if x, y := r.evenCheck(taken.target), r.evenCheck(fall.target); x != "" || y != "" {
+		fmt.Fprintf(w, "(taken ? %s1 : %s1) && ", x, y)
+	}
 	if a == b {
 		fmt.Fprintf(w, "left >= %d", r.count+a)
 	} else {

@@ -121,6 +121,9 @@ func (p *Program) EnableGuardedLoops() {
 	if len(p.Report.GuardedLoops) != 0 {
 		return
 	}
+	if p.removeRAMParity() {
+		defer p.EnableRAMParity()
+	}
 	// A LOOP may link back to a head or fall through to the next case.
 	// Only the backward edge (never the fallthrough) names a candidate.
 	heads := make(map[uint32]bool)

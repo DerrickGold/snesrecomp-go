@@ -16,6 +16,7 @@ type ramAccess struct {
 	publish          bool
 	fixed            bool
 	offset           uint16
+	even             bool // register address proven even on every entry
 }
 
 func (o nativeOp) touchesRAM() bool {
@@ -181,7 +182,7 @@ func (o nativeOp) load(w io.Writer, addr string, narrow bool, reg func(byte) str
 	if narrow {
 		return fmt.Sprintf("ram_bank[%s]", i)
 	}
-	if a.evenLiteral() {
+	if a.even || a.evenLiteral() {
 		return fmt.Sprintf("fx_ram_even_word(ram_bank + %s)", i)
 	}
 	if a.lowLiteral() {
@@ -198,7 +199,7 @@ func (o nativeOp) store(w io.Writer, addr, src string, narrow bool) {
 	}
 	if narrow {
 		fmt.Fprintf(w, "            ram_bank[%s] = (uint8_t)%s;\n", i, src)
-	} else if a.evenLiteral() {
+	} else if a.even || a.evenLiteral() {
 		fmt.Fprintf(w, "            fx_ram_store_even_word(ram_bank + %s, %s);\n", i, src)
 	} else if a.lowLiteral() {
 		// Snapshot the source before either byte is stored, even for SBK.

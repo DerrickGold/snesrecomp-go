@@ -46,7 +46,7 @@ func (r *region) killBudget(regions map[uint32]*region, bits flagSet, depth int)
 	}
 	// Links to a dynamic target (including LOOP's R13), an indirect
 	// transfer, or a prefix join may fail even with sufficient credit.
-	if len(r.edges) == 0 || r.exit != (operands{}) || len(r.joins) != 0 {
+	if len(r.edges) == 0 || r.exit != (operands{}) || len(r.joins) != 0 || len(r.evenChecks) != 0 {
 		return 0
 	}
 	if r.delayed {

@@ -33,24 +33,26 @@ func translateGSU(args []string) error {
 	streams := flags.Bool("experimental-rom-streams", false, "batch sequential ROM latches in proven counted loops (extra native code)")
 	layout := flags.Bool("experimental-region-layout", false, "place bounded Super FX groups by graph affinity and link guarded returns")
 	cluster := flags.Bool("experimental-page-clusters", false, "group linked Super FX dispatch pages in one C function")
+	evenRAM := flags.Bool("experimental-even-ram", false, "use one halfword access for Super FX RAM words at provably even register addresses")
+	deadPixels := flags.Bool("experimental-dead-pixel-reads", false, "lower RPIX to the pixel cache flush where its result is provably overwritten unread")
 	limit := flags.Int("max-instructions", 65536, "maximum number of statically decoded instructions")
-	var entries, hooks []uint32
-	flags.Func("entry", "GSU entry BB:AAAA in hex (repeatable, replaces automatic Super FX launch discovery)", func(text string) error {
-		pc, err := tooling.ParseProgramAddress(text)
-		if err != nil {
-			return err
+	var entries, excluded, hooks []uint32
+	address := func(dest *[]uint32) func(string) error {
+		return func(text string) error {
+			pc, err := tooling.ParseProgramAddress(text)
+			if err != nil {
+				return err
+			}
+			if pc >= 0x600000 {
+				return fmt.Errorf("GSU address %06x outside executable ROM banks 00-5f", pc)
+			}
+			*dest = append(*dest, pc)
+			return nil
 		}
-		entries = append(entries, pc)
-		return nil
-	})
-	flags.Func("hook", "offer a compiled GSU region at BB:AAAA to the host (repeatable, does not add a root)", func(text string) error {
-		pc, err := tooling.ParseProgramAddress(text)
-		if err != nil {
-			return err
-		}
-		hooks = append(hooks, pc)
-		return nil
-	})
+	}
+	flags.Func("entry", "GSU entry BB:AAAA in hex (repeatable, replaces automatic Super FX launch discovery)", address(&entries))
+	flags.Func("exclude-entry", "remove a GSU launch root BB:AAAA (repeatable, preserves code reached by other roots)", address(&excluded))
+	flags.Func("hook", "offer a compiled GSU region at BB:AAAA to the host (repeatable, does not add a root)", address(&hooks))
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -83,6 +85,24 @@ func translateGSU(args []string) error {
 	}
 	slices.Sort(entries)
 	entries = slices.Compact(entries)
+	// Filter launch roots before decoding. A shared target can still be
+	// entered from a retained root, so never filter the decoded graph.
+	if len(excluded) != 0 {
+		slices.Sort(excluded)
+		excluded = slices.Compact(excluded)
+		for _, pc := range excluded {
+			if _, found := slices.BinarySearch(entries, pc); !found {
+				return fmt.Errorf("GSU --exclude-entry %06x is not a selected launch root", pc)
+			}
+		}
+		entries = slices.DeleteFunc(entries, func(pc uint32) bool {
+			_, skip := slices.BinarySearch(excluded, pc)
+			return skip
+		})
+		if len(entries) == 0 {
+			return errors.New("GSU --exclude-entry would remove all launch roots")
+		}
+	}
 	program, err := (gsu.CompileOptions{ClusterPages: *cluster, RegionLayout: *layout, Math: *math}).Compile(image, entries, *limit, hooks...)
 	if err != nil {
 		return err
@@ -105,6 +125,12 @@ func translateGSU(args []string) error {
 	if *edgeLocals {
 		program.EnableEdgeLocals()
 	}
+	if *deadPixels {
+		program.EnableDeadPixelReads()
+	}
+	if *evenRAM {
+		program.EnableRAMParity()
+	}
 	if *out != "" {
 		if err := writeGSU(*out, program.Emit); err != nil {
 			return err
@@ -118,9 +144,10 @@ func translateGSU(args []string) error {
 			return enc.Encode(struct {
 				Version  int                `json:"version"`
 				Entries  []uint32           `json:"entries"`
+				Excluded []uint32           `json:"excluded_entries,omitempty"`
 				Launches []launch.Candidate `json:"launches,omitempty"`
 				Program  gsu.Report         `json:"program"`
-			}{1, entries, launches, program.Report})
+			}{1, entries, excluded, launches, program.Report})
 		})
 	}
 	return nil

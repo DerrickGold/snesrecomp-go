@@ -29,6 +29,7 @@ type nativeOp struct {
 	q15                   bool
 	ram                   ramAccess
 	live                  flagSet // flags this op must materialize
+	deadPixel             bool    // RPIX: flush only, value proven unread
 }
 
 type regionEdge struct {
@@ -56,7 +57,9 @@ type region struct {
 	joins           []prefixLink
 	joinAt          int
 	division        *divisionLoop
-	plotResumeCount int // credit needed to enter the body following a completed span
+	plotResumeCount int                    // credit needed to enter the body following a completed span
+	evenGuard       paritySpace            // entry facts the dispatch entry checks
+	evenChecks      map[uint32]paritySpace // successor facts a direct edge checks
 	linked          bool
 	edges           []regionEdge
 	ops             []nativeOp
@@ -533,7 +536,7 @@ func (p *Program) visitSuccessors(loopHeads map[uint32]bool, visit func(from, to
 }
 
 func (r *region) emit(w io.Writer) {
-	fmt.Fprintf(w, "        if (left >= %d && fx_linear(g)) {\n", r.count)
+	fmt.Fprintf(w, "        if (left >= %d && fx_linear(g)%s) {\n", r.count, r.evenCondition())
 	r.emitBody(w)
 	fmt.Fprintln(w, "        }")
 }
@@ -686,7 +689,7 @@ func (r *region) emitEdges(w io.Writer, skip bool, fetch prefetchPlan) {
 		} else if e.skipFlags && e.killCredit == e.count {
 			continue
 		}
-		fmt.Fprint(w, "            if (", fetch.guard(e.target))
+		fmt.Fprint(w, "            if (", fetch.guard(e.target), r.evenCheck(e.target))
 		// ROMB (including in a delay slot) invalidates only the ROMBR
 		// part of fx_linear. Recheck it before any direct continuation.
 		// An invalid bank is legal until a latch consumes it, so let
@@ -976,7 +979,9 @@ func (o nativeOp) emitValue(w io.Writer, slotPC string, action mathAction, chain
 	case op < 0x4c:
 		put(o.dst, o.load(w, reg(n), a, reg), false)
 	case op == 0x4c:
-		if a {
+		if a && o.deadPixel {
+			line("sr_gsu_flush_pixels(g);")
+		} else if a {
 			put(o.dst, "sr_gsu_rpix(g)", true)
 		} else {
 			line("sr_gsu_plot(g); ++g->r[1];")

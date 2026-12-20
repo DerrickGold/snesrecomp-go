@@ -79,6 +79,9 @@ func maskAt(regions map[uint32]*region, pc uint32) *maskLoop {
 // Ordinary entries, including carried values and prefix joins,
 // remain available when control enters in the middle of the operation.
 func (p *Program) EnableMaskLoops() {
+	if p.removeRAMParity() {
+		defer p.EnableRAMParity()
+	}
 	for _, i := range p.code {
 		if i.op != 0x50 && i.op != 3 {
 			continue

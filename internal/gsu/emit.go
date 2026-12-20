@@ -328,7 +328,7 @@ static void missing(SrGsu *g) {
 			}
 			if r := p.regions[i.pc]; r != nil {
 				if e, ok := p.cycleEntries[i.pc]; ok {
-					fmt.Fprintf(w, "        if (left >= %d && fx_linear(g)) { entry = %d; goto invoke_%06x; }\n", r.count, e.index, e.owner)
+					fmt.Fprintf(w, "        if (left >= %d && fx_linear(g)%s) { entry = %d; goto invoke_%06x; }\n", r.count, r.evenCondition(), e.index, e.owner)
 				} else {
 					r.emit(w)
 				}
