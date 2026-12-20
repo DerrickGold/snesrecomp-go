@@ -33,9 +33,9 @@ func addressOperation(op ir.Op, form uint8) ([]string, compactOperand) {
 	return parts, a
 }
 
-// Keep the most common templates specialized. Only pay for a selector
-// when two or more distinct templates collapse to the same lowered body.
-// Rank physical records once, never by replay observations.
+// Only pay for a selector when two or more distinct templates collapse to
+// the same lowered body. Group before ranking for the dispatcher so changing
+// its cutoff on a subsequent generation cannot change which handlers exist.
 func (c *CompactCatalog) groupAddressForms(names []string, runs map[string]compactRun, h, src *strings.Builder) (map[string]compactRun, int) {
 	// Take the same representative of each lowered body on every run.
 	// Its typed operands can carry information absent from the body key.
@@ -58,7 +58,12 @@ func (c *CompactCatalog) groupAddressForms(names []string, runs map[string]compa
 	})
 	alt := map[string]string{}
 	groups := map[string]int{}
-	for _, k := range keys[min(len(keys), c.PackedFastCount/2):] {
+	// Explicit placement plans retain their specialized prefix. Their
+	// handler swaps are tied to a particular cutoff and cannot be retried.
+	if c.Placement != nil {
+		keys = keys[min(len(keys), c.PackedFastCount/2):]
+	}
+	for _, k := range keys {
 		if op, ok := c.addressForm(bodies[k]); ok {
 			alt[k] = op.key
 			groups[op.key]++

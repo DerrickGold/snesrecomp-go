@@ -1940,12 +1940,15 @@ Use `-fno-NAME` to disable individual passes during comparisons.
   do not participate in pair fusion or whole-run promotion.
 - A smaller list of optional hot PCs trades native bodies for packed data.
   Keep mandatory roots separate. A nonempty list enables record selection.
-- `-fpacked-families` shares less common direct-page and
+- `-fpacked-families` shares direct-page and
   data-bank addressing variants of the same typed operation. It keeps
-  widths and bus access order, and samples registers at the access. It
-  protects the first half of the configured fast handler count by static
-  record frequency. Indirect, site-tagged and direct work RAM accesses are
-  ineligible.
+  widths and bus access order, and samples registers at the access.
+  Grouping normally precedes the executor split, so changing the cutoff
+  preserves ranks and records even with narrow operands and literal helpers.
+  An explicit placement file instead protects the first half of the
+  configured fast handler count by static record frequency and disables
+  automatic splitting. Indirect, site-tagged and direct work RAM accesses
+  are ineligible.
 - `-fpacked-literals` asks GCC or Clang to construct small
   16-bit helper arguments from two pieces and to share 256-byte bases for
   constant block pointers. Relocatable pointers and unsupported compilers

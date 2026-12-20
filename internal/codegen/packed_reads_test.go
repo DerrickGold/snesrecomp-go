@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -75,8 +76,7 @@ func TestPackedNarrowAddressExecution(t *testing.T) {
 	for _, paired := range []bool{false, true} {
 		c := NewCompactCatalog()
 		c.PackedNarrow, c.PackedFamilies, c.PackedRunPairs = true, true, paired
-		c.PackedFastCount = 1
-		c.PackedSecondaryCalls = true
+		c.PackedLiterals = true
 		x := ir.X
 		val := ir.Value{ID: 1}
 		var calls strings.Builder
@@ -97,7 +97,34 @@ func TestPackedNarrowAddressExecution(t *testing.T) {
 			pc := uint32(i)
 			fmt.Fprintf(&calls, "direct=%d; offset=%d; %s\n", map[bool]int{true: 1}[seg.Kind == ir.Direct], offset, c.CompactRun([]CompactRunOp{read, write}, &pc))
 		}
+		// Even after all read/write pairs fuse, retain enough distinct
+		// handlers to split the executor and run the slow path.
+		var tail []CompactRunOp
+		for _, reg := range []ir.Reg{ir.X, ir.Y} {
+			op, ok := c.BuildCompactRunOp([]ir.Op{ir.IncReg{Reg: reg, Delta: 1}})
+			if !ok {
+				t.Fatal("increment rejected")
+			}
+			tail = append(tail, op)
+		}
+		calls.WriteString(c.CompactRun(tail, nil))
+		c.Sources(nil)
+		before := c.PackedExecutor()
+		// Without fusion, put one of the variable-length address handlers
+		// itself in secondary code. With fusion, exercise a larger cutoff.
+		c.PackedFastCount = 1
+		want := []int{36, 36, 1, 1}
+		if paired {
+			c.PackedFastCount = 2
+			want = []int{36, 1, 1}
+		}
+		c.PackedSecondaryCalls = true
 		h, body := c.Sources(nil)
+		after := c.PackedExecutor()
+		if before == nil || !before.AutoSplit || !slices.Equal(before.HandlerUses, want) ||
+			after == nil || !after.SecondaryCalls || after.PrimaryHandlers != c.PackedFastCount || !slices.Equal(after.HandlerUses, want) {
+			t.Fatalf("inconsistent split (paired=%t): %+v -> %+v", paired, before, after)
+		}
 		if !strings.Contains(h, "PACKED_FAMILIES 2\n") || !strings.Contains(body, "const uint8 *_operand") {
 			t.Fatal("no shared variable address")
 		}
@@ -121,7 +148,7 @@ int main(void){
     CpuState state={0}, *cpu=&state;
     cpu->D=0xff80;cpu->DB=0xff;cpu->X=0xfffc;
     `+calls.String()+`
-    return count!=72;
+    return count!=72 || cpu->X!=0xfffd || cpu->Y!=1;
 }
 `, paired)
 	}

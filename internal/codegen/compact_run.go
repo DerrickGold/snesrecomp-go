@@ -376,13 +376,12 @@ static inline uint32 sr_compact_read_operand(const uint8 *p, unsigned bytes) {
 	cutoff := catalog.PackedFastCount + 2 // 0 stops, 1 is reserved
 	split := catalog.PackedFastCount > 0 && len(keys) > catalog.PackedFastCount
 	// Capture only once it is certain that an executor will be emitted.
-	// Address families use the requested cutoff when grouping templates,
-	// so their ranks need not survive a change to that cutoff.
+	// Families and pairs have already been ranked. Only explicit placement
+	// may specialize or swap those handlers based on the requested cutoff.
 	executor = &PackedExecutor{
 		HandlerUses: uses, PrimaryHandlers: len(keys),
 		SecondaryCalls: split && catalog.PackedSecondaryCalls,
-		AutoSplit: len(keys) > 1 && catalog.PackedFastCount == 0 &&
-			catalog.Placement == nil && !catalog.PackedFamilies,
+		AutoSplit:      len(keys) > 1 && catalog.PackedFastCount == 0 && catalog.Placement == nil,
 	}
 	if split {
 		executor.PrimaryHandlers = catalog.PackedFastCount

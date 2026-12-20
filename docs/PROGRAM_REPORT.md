@@ -76,9 +76,13 @@ often the game executes them.
 unsplit. `secondary_calls` is true only for a split with a separate function
 for each secondary handler. A placement tool may choose a new cutoff only
 when `auto_split` is true. Use 1 through `min(253, len(handler_uses) - 1)`.
-A positive requested cutoff, a placement file, fewer than two handlers or
-packed address families disable automatic splitting. Family grouping itself
-depends on the requested cutoff.
+A positive requested cutoff, a placement file or fewer than two handlers
+disable automatic splitting. Without a placement file, `-fpacked-families`
+groups templates before applying the cutoff. Regenerate with the same
+options plus `--experimental-packed-fast-count=N` and
+`--experimental-packed-secondary-calls`. Check that `handler_uses` is
+unchanged, `primary_handlers` equals N and `secondary_calls` is true.
+Measure the new executor before accepting a split.
 
 **A routine**
 

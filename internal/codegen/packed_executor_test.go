@@ -59,7 +59,8 @@ func TestPackedExecutorRespectsPolicy(t *testing.T) {
 		calls     bool
 	}{
 		{1, nil, false, false}, {2, nil, false, true}, {253, nil, false, true},
-		{0, &PackedPlacement{}, false, false}, {0, nil, true, false},
+		{0, &PackedPlacement{}, false, false}, {0, &PackedPlacement{}, true, false},
+		{0, nil, true, false}, {253, nil, true, true},
 	} {
 		c.PackedFastCount, c.Placement, c.PackedFamilies, c.PackedSecondaryCalls = tc.fast, tc.placement, tc.family, tc.calls
 		c.Sources(nil)
@@ -68,7 +69,8 @@ func TestPackedExecutorRespectsPolicy(t *testing.T) {
 		if tc.fast == 1 {
 			want = 1
 		}
-		if r == nil || !slices.Equal(r.HandlerUses, []int{2, 1}) || r.PrimaryHandlers != want || r.SecondaryCalls || r.AutoSplit {
+		wantAuto := tc.fast == 0 && tc.placement == nil
+		if r == nil || !slices.Equal(r.HandlerUses, []int{2, 1}) || r.PrimaryHandlers != want || r.SecondaryCalls || r.AutoSplit != wantAuto {
 			t.Errorf("settings %+v gave %+v", tc, r)
 		}
 	}

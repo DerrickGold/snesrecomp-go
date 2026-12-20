@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -12,8 +13,9 @@ func TestPackedAddressFamilyExecution(t *testing.T) {
 	for _, threaded := range []bool{true, false} {
 		c := NewCompactCatalog()
 		c.PackedFamilies = true
+		c.PackedLiterals = true
 		c.PackedSecondaryCalls = true
-		c.PackedFastCount = 1
+		c.PackedFastCount = 2
 		v := ir.Value{ID: 1}
 		x, y := ir.X, ir.Y
 		var calls strings.Builder
@@ -72,5 +74,13 @@ int main(void){
  return n!=24;
 }
 `, threaded)
+		// An explicit placement plan still protects the first N/2 templates
+		// before grouping. Here the specialized variant has one static use.
+		c.Placement = &PackedPlacement{}
+		c.Sources(nil)
+		if r := c.PackedExecutor(); r == nil || r.AutoSplit || !r.SecondaryCalls ||
+			r.PrimaryHandlers != 2 || !slices.Equal(r.HandlerUses, []int{6, 6, 6, 5, 1}) {
+			t.Fatalf("lost explicit placement policy: %+v", r)
+		}
 	}
 }
