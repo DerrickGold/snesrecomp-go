@@ -109,6 +109,7 @@ func resolvedTable(i *cpu65816.Instruction) *promote.Table {
 	}
 	t := &promote.Table{UseY: i.DispatchIndexReg == "Y", Divisor: 2, Tail: i.Mnemonic == "JMP"}
 	if i.DispatchKind == "long" {
+		t.Long = true
 		t.Divisor = 3
 	}
 	if len(i.DispatchTableBase) >= 2 {

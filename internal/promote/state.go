@@ -177,7 +177,7 @@ func (r *routine) summarize() {
 			r.needPB = r.needPB || c.op.Long || t.needPB
 			r.low = max(r.low, f.depth+bytes+t.low)
 			r.above = max(r.above, t.above-bytes-f.depth)
-			if c.kind == callOpen {
+			if c.kind == callOpen || (c.kind == callTable && t == c.target) {
 				continue // it can change anything, and stops on its own
 			}
 			r.writes |= t.writes

@@ -99,6 +99,7 @@ type Table struct {
 	Entries []uint32
 	UseY    bool
 	Divisor uint32
+	Long    bool // entries select a bank, even if stored as parallel byte tables
 	Tail    bool
 }
 

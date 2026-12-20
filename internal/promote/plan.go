@@ -26,7 +26,8 @@ const (
 	// routine that needs an activation, or returns in an unusual way.
 	callOpen
 	// callTable calls through a resolved table. Entries with a closed target
-	// are entered directly. The rest use the ordinary dispatch helper.
+	// are entered directly. A repeated open target may use a light
+	// activation. Other entries keep the ordinary dispatch helper.
 	callTable
 )
 
@@ -129,7 +130,7 @@ const (
 
 type call struct {
 	kind   callKind
-	target *routine
+	target *routine // for a mixed table, the repeated open target
 	op     *ir.Call
 	// For callTable, the closed target of each entry or nil.
 	targets []*routine
@@ -430,6 +431,7 @@ func (p *Program) plan(r *routine, active map[*routine]bool) {
 					c.targets[n] = t
 				}
 			}
+			c.target = p.tableOpen(r, b, &c)
 		} else if op.Indirect {
 			c.kind = callIndexed
 		} else if t := p.lookup(op); t != nil {
@@ -457,6 +459,31 @@ func (p *Program) plan(r *routine, active map[*routine]bool) {
 	r.summarize()
 	r.solveDirty()
 	r.solveLive()
+}
+
+// tableOpen recognizes a repeated destination in a mixed near-call table.
+// The majority threshold is a size heuristic: replacing the sparse direct
+// records with byte selectors pays for the extra call and its descriptor.
+// It is never a prediction about which index the guest will use.
+func (p *Program) tableOpen(r *routine, b *Block, c *call) *routine {
+	entries := b.Table.Entries
+	if len(entries) < 16 || len(entries) > 255 || b.Banked || b.Table.Long || c.op.Long ||
+		!slices.ContainsFunc(c.targets, func(t *routine) bool { return t != nil }) {
+		return nil
+	}
+	counts := make(map[uint32]int)
+	for _, address := range entries {
+		counts[address]++
+		if counts[address] <= len(entries)/2 || address == 0 || address>>16 != b.PC>>16 {
+			continue
+		}
+		t := p.at(ir.HandlerKey{Address: address, M: b.M, X: b.X})
+		if t != nil && t.Key.Address == address && t.done && t.open && t.enterable(r.bank()) {
+			return t
+		}
+		return nil
+	}
+	return nil
 }
 
 // maxStack bounds what a routine asks of the stack on behalf of the routines
@@ -772,6 +799,9 @@ func (r *routine) walk(i int, visit visitor, out func(edge int, f facts)) {
 			c.kind, c.target = callOrdinary, nil
 		}
 	} else if c.kind == callTable {
+		if c.target != nil && !c.target.holds(&f) {
+			c.target = nil
+		}
 		for n, t := range c.targets {
 			if t != nil && !t.holds(&f) {
 				c.targets[n] = nil

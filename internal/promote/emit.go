@@ -1075,8 +1075,40 @@ func (w *writer) tableName(i int) string {
 	return fmt.Sprintf("%s_table%d", w.symbol(), i)
 }
 
-// tableCall enters the closed targets of a resolved table as C functions.
-// Both routes leave everything in CpuState, so they share one continuation.
+// A strict majority of at most 255 slots share one open target, so the
+// dense list of closed targets never needs either reserved selector.
+const (
+	tableOpenSlot     = 254
+	tableFallbackSlot = 255
+)
+
+// compactTable gives each distinct closed target one body/site pair.
+// The open target and ordinary dispatch have distinct out-of-range tags.
+// Bounds checking must precede any lookup, including a hole in the table.
+func (c *call) compactTable(t *Table) ([]*routine, []uint8) {
+	var targets []*routine
+	slots := make([]uint8, len(t.Entries))
+	for j, address := range t.Entries {
+		callee := c.targets[j]
+		switch {
+		case callee != nil:
+			slot := slices.Index(targets, callee)
+			if slot < 0 {
+				slot = len(targets)
+				targets = append(targets, callee)
+			}
+			slots[j] = uint8(slot)
+		case address == c.target.Key.Address:
+			slots[j] = tableOpenSlot
+		default:
+			slots[j] = tableFallbackSlot
+		}
+	}
+	return targets, slots
+}
+
+// tableCall enters closed targets as C functions. The light activation
+// checks its own return. All routes share the same continuation.
 func (w *writer) tableCall(i int, f *facts, c *call, m, x uint8) {
 	b := &w.Blocks[i]
 	all := c.direct(b.Table)
@@ -1091,8 +1123,27 @@ func (w *writer) tableCall(i int, f *facts, c *call, m, x uint8) {
 		maps.Copy(exits, t.exits)
 	}
 	w.line("{")
+	index, targets := b.Table.index(), c.targets
+	var behind string
+	if c.target != nil && some {
+		name := w.tableName(i)
+		compact, slots := c.compactTable(b.Table)
+		fmt.Fprintf(&w.sites, "static const uint8 %s_choices[] = {", name)
+		for _, slot := range slots {
+			fmt.Fprintf(&w.sites, "%d,", slot)
+		}
+		fmt.Fprintln(&w.sites, "};")
+		fmt.Fprintf(&w.sites, "static const SrPromotedOpen %s_open = {&%s_entry, 0x%08xu};\n",
+			name, c.target.symbol(), siteFlags(0, *c.op.SourcePC, c.target.Key.Address, false))
+		behind = w.behind(name+"_open", f, b)
+		w.line("const unsigned choice = %s < %du ? %s_choices[%s] : %du;", index, len(slots), name, index, tableFallbackSlot)
+		w.line("if (choice == %du) {", tableOpenSlot)
+		w.left(i, fmt.Sprintf("sr_promoted_call_open(cpu, sp - %d, &%s)", f.depth, behind))
+		w.line("} else {")
+		index, targets = "choice", compact
+	}
 	if some {
-		w.directTable(i, f, c)
+		w.directTable(i, f, c, targets, index)
 	}
 	if !all {
 		if some {
@@ -1107,12 +1158,19 @@ func (w *writer) tableCall(i int, f *facts, c *call, m, x uint8) {
 	if some {
 		w.line("}")
 	}
-	w.line("}")
 	if !all {
-		w.left(i, fmt.Sprintf("sr_promoted_check(cpu, sp - %d, &%s)", f.depth, w.behind("", f, b)))
+		if behind == "" {
+			behind = w.behind("", f, b)
+		}
+		w.left(i, fmt.Sprintf("sr_promoted_check(cpu, sp - %d, &%s)", f.depth, behind))
+		if c.target != nil && some {
+			w.line("}")
+		}
+		w.line("}")
 		w.resumed(i, f)
 		return
 	}
+	w.line("}")
 	w.exitsTo(b.Next, exits, func(e int) {
 		to := b.Next[e]
 		w.bases(f, writesDB, writesD, 0, m, to)
@@ -1120,11 +1178,11 @@ func (w *writer) tableCall(i int, f *facts, c *call, m, x uint8) {
 	})
 }
 
-func (w *writer) directTable(i int, f *facts, c *call) {
+func (w *writer) directTable(i int, f *facts, c *call, targets []*routine, index string) {
 	b := &w.Blocks[i]
 	name := w.tableName(i)
 	var bodies, sites strings.Builder
-	for _, t := range c.targets {
+	for _, t := range targets {
 		if t == nil {
 			bodies.WriteString("    0,\n")
 			sites.WriteString("    {0, 0u},\n")
@@ -1138,10 +1196,9 @@ func (w *writer) directTable(i int, f *facts, c *call) {
 	}
 	fmt.Fprintf(&w.sites, "static const SrPromotedBody %s[] = {\n%s};\n", name, bodies.String())
 	fmt.Fprintf(&w.sites, "static const SrPromotedSite %s_sites[] = {\n%s};\n", name, sites.String())
-	index := b.Table.index()
 	guard := fmt.Sprintf("%s[%s]", name, index)
 	if !c.direct(b.Table) {
-		w.line("const SrPromotedBody body = %s < %du ? %s : 0;", index, len(c.targets), guard)
+		w.line("const SrPromotedBody body = %s < %du ? %s : 0;", index, len(targets), guard)
 		w.line("if (body) {")
 	} else {
 		w.line("const SrPromotedBody body = %s;", guard)
