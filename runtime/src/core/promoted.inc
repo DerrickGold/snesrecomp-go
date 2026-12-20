@@ -165,17 +165,18 @@ void sr_promoted_pull_status(CpuState *cpu, uint32 status) {
  * give that back after a wait: where a port suspends the game by its own means,
  * the next tick clears the stack, and its interrupt handlers fill it again. */
 typedef struct Running {
-    struct Running *outer;
-    uint32 context;         /* S at the entry, and the paired-caller bit from bit 16 */
     const SrPromoted *last; /* the body that ran last */
     uint16 stack;           /* S and PB as it found them */
     uint8 pb;
     bool driving;
     PairedTailDriver driver;
 } Running;
-static Running *g_owner; /* of the activation whose body is running */
+/* Nested calls need only the entry S and paired-caller bit. Keep the
+ * previous word in the C activation, independent of the guest depth.
+ * A wait may clear or reuse the guest stack while this body is suspended. */
+static SNESRECOMP_HOT_DISPATCH_BSS uint32 g_owner_context;
 
-static inline uint32 own_context(void) { return g_owner->context; }
+static inline uint32 own_context(void) { return g_owner_context; }
 uint32 sr_promoted_context(void) { return own_context(); }
 
 int sr_promoted_abandon(int result) {
@@ -450,9 +451,8 @@ static NOINLINE RecompReturn settle(CpuState *cpu, Running *run, RecompReturn le
 
 /* Run a body and then whatever it jumps to. */
 CALL_INLINE int run_bodies(CpuState *cpu, Running *run, uint32 context) {
-    run->context = context;
-    run->outer = g_owner;
-    g_owner = run;
+    const uint32 outer = g_owner_context;
+    g_owner_context = context;
     for (;;) {
 #ifdef SNESRECOMP_PROMOTED_STATS
         if (!g_sr_promoted_stats.entered && !g_sr_promoted_stats.refused) g_sr_promoted_stats.first_ran = 1;
@@ -462,7 +462,7 @@ CALL_INLINE int run_bodies(CpuState *cpu, Running *run, uint32 context) {
         run->pb = cpu->PB;
         const int result = run->last->body(cpu, cpu->ram + run->stack);
         if (result != kJumped) {
-            g_owner = run->outer;
+            g_owner_context = outer;
             return result;
         }
         drive(cpu, run, context);
@@ -691,20 +691,22 @@ int sr_promoted_call_open(CpuState *cpu, uint8 *sp, const SrPromotedCall *call) 
     if (SR_PROMOTED_UNLIKELY(!room_for_activation())) return call_open_slow(cpu, sp, call);
     /* A callee can consume inline parameters by moving the stacked
      * return address. Only the continuation skips those bytes. */
+    const uint32 pc_flags = site->pc_flags;
+    const SrPromoted *entry = site->entry;
     unsigned bytes = 2u;
-    if (site->pc_flags & SR_CALL_SITE_LONG) {
+    if (pc_flags & SR_CALL_SITE_LONG) {
         *sp = cpu->PB;
         --sp;
         bytes = 3u;
     }
-    const uint16 ret = (uint16)(site->pc_flags + bytes);
+    const uint16 ret = (uint16)(pc_flags + bytes);
     sp[0] = (uint8)(ret >> 8);
     sp[-1] = (uint8)ret;
     sp += bytes - 2u;
     cpu->S = (uint16)(sp - cpu->ram - bytes);
     cpu->host_return_valid = 1;
-    SR_PROMOTED_TRANSFER('o', site->entry->pc_flags);
-    return light_call(cpu, sp, call, site->entry, site->pc_flags);
+    SR_PROMOTED_TRANSFER('o', entry->pc_flags);
+    return light_call(cpu, sp, call, entry, pc_flags);
 }
 
 SNESRECOMP_HOT_CODE(sr_promoted_call_index)
