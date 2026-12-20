@@ -750,6 +750,8 @@ func Run(options Options) (Report, error) {
 		}
 		if len(repo.compactHotBlocks) > 0 {
 			logf("compact code: preserving %d profiled block PCs as native", len(repo.compactHotBlocks))
+		} else if repo.compactHotBlocks != nil {
+			logf("warning: packed-runs without compact-hot-pcs.txt can pack frequently executed blocks; see v2regen hot-blocks")
 		}
 	}
 	repo.shareReturnBlocks = options.ShareReturnBlocks

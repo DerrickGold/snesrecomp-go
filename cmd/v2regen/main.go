@@ -64,6 +64,8 @@ func run(args []string) error {
 	case "version", "--version":
 		fmt.Println(buildinfo.String("v2regen", version, revision))
 		return nil
+	case "hot-blocks":
+		return hotBlocks(args[1:])
 	case "cache-plan":
 		return cachePlan(args[1:])
 	case "regen":
@@ -133,6 +135,7 @@ func usage() {
 Commands:
   version            Print the version, revision and target platform (also --version)
   regen              Regenerate all C banks with the concurrent Go pipeline
+  hot-blocks         Merge execution counts into compact-hot-pcs.txt on stdout
   cache-plan         Rank optional native blocks using a region report and cache geometry
   analyze            Compare independent static facts with authored cfg (no-write)
   materialize        Write an isolated reduced cfg/DB/C bundle after equivalence checks

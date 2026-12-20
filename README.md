@@ -419,7 +419,8 @@ and [operation coverage](docs/IR_OPERATION_AUDIT.md).
 The next group additionally requires the **shipping profile**. Packed
 overrides such as `-fpacked-flow` require `-Oz`, `-fpacked-runs` or a
 `compact-hot-pcs.txt` selection. Use `-fno-packed-runs` to compare with
-native output.
+native output. [Collect hot PCs](docs/HOT_BLOCKS.md) to keep busy blocks native.
+Packing without a list produces a warning.
 
 | Shipping experiment | Use |
 | --- | --- |
@@ -570,6 +571,7 @@ SDK staging, installation and benchmarking. Use `v2regen regen -h` and
 | Export verified configuration or generated declarations | `materialize`, `sync-funcs`, `metadata` |
 | Investigate audio and coprocessors | `spc-disasm`, `apu-audit`, `dsp1`, `gsu` |
 | Check execution and state | `trace-inspect`, `trace-diff`, `wram`, `mx-diff`, `opcode-diff` |
+| Merge [hot block counts](docs/HOT_BLOCKS.md) into a sorted list of guest PCs. Set the minimum peak executions per tick with `--rate` and omit individual PCs or ranges with repeatable `--exclude`. | `hot-blocks` |
 | Compare generation and performance | `baseline capture`, `baseline verify`, `cache-plan`, `replay-bench` |
 
 [Command examples](docs/WORKFLOWS.md) cover tracing, audio capture, replay
