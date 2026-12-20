@@ -930,6 +930,7 @@ func regenerate(args []string) error {
 	romReadHints := flags.String("rom-read-hints", "", "write indexed ROM read candidates from the discovered graphs to JSON")
 	romReadHintsOnly := flags.Bool("rom-read-hints-only", false, "stop before C emission after writing --rom-read-hints")
 	optimizationReport := flags.String("optimization-report", "", "write compact sites, proof decisions, hook contexts and locality hints to JSON")
+	effectReport := flags.String("effect-report", "", "write conservative routine, loop and interrupt effects to JSON")
 	clockWindows := flags.Bool("clock-windows", false, "compile resumable WRAM loops with precise block deadlines (requires --clock-hints, compact code and -floops)")
 	clockHints := flags.Bool("clock-hints", false, "embed clock table hints in literal block checkpoints (requires --clock-header)")
 	clockCoarse := flags.Bool("clock-coarse", false, "embed a constant block cost and an exact-checkpoint bit in the hints instead of timing rows (requires --clock-hints)")
@@ -1123,6 +1124,7 @@ func regenerate(args []string) error {
 		ClockHeader:                   *clockHeader,
 		ClockHints:                    *clockHints,
 		ClockWindows:                  *clockWindows,
+		EffectReport:                  *effectReport,
 		ClockCoarse:                   *clockCoarse,
 		PromotedReport:                promotion.PromotedReport,
 		ProgramReport:                 promotion.ProgramReport,

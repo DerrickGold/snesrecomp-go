@@ -119,6 +119,7 @@ type Options struct {
 	OptimizationReport          string
 	RegionReport                string
 	LoopRegionReport            string
+	EffectReport                string
 	ClockReport                 string
 	ClockHeader                 string
 	ClockHints                  bool
@@ -369,6 +370,9 @@ func Run(options Options) (Report, error) {
 	}
 	if options.ROMReadHints != "" && options.OnlyBanks != nil {
 		return Report{}, fmt.Errorf("--rom-read-hints requires whole-ROM discovery")
+	}
+	if options.EffectReport != "" && (options.OnlyBanks != nil || options.ROMReadHintsOnly) {
+		return Report{}, fmt.Errorf("--effect-report requires full regeneration")
 	}
 	if options.ClockWindows && (!options.ClockHints || !options.CompactCode) {
 		return Report{}, fmt.Errorf("--clock-windows requires --clock-hints and compact code")
@@ -1233,6 +1237,11 @@ func Run(options Options) (Report, error) {
 	}
 	if options.ClockReport != "" {
 		if err := writeClockReport(options.ClockReport, report.SemanticSourceSHA256, results); err != nil {
+			return report, err
+		}
+	}
+	if options.EffectReport != "" {
+		if err := repo.writeEffectReport(options.EffectReport, report.SemanticSourceSHA256, results); err != nil {
 			return report, err
 		}
 	}

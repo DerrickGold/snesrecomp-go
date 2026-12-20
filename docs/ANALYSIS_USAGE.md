@@ -464,6 +464,15 @@ An eligible callback may retire private timing state directly. It must
 fall back without side effects whenever an interrupt, yield, device or
 other callback needs service.
 
+### Routine, loop and interrupt effects
+
+`v2regen regen --effect-report effects.json` adds a diagnostic to a full generation. It inspects the original typed operations before packing and sharing. Reports use decimal guest PCs and the M and X status bits. The source digest identifies the generation.
+
+- `routines` summarizes each variant, including direct callees. `reads` and `writes` are half-open ranges. WRAM uses physical byte offsets. Unresolved D, DB and cartridge mappings retain their own address spaces and an unknown reason. Stack accesses, recognized waits, device accesses and interrupt-mask changes are separate.
+- `interrupt_entries` and `interrupts` cover native IRQ and NMI variants, including the automatic stack frame. `interrupt_memory_if_stack_in_low_wram` reports `unknown`, `possible-overlap` or `disjoint` for a routine or loop. Even a disjoint result requires separate register, mapper, observer and event-order proofs before time can move across an interrupt.
+- `terms` lists block costs, successors and calls. Add the cost of a referenced callee once per visit. `fixed` already includes fixed callees on a single path. For a simple loop multiply `per_lap.base` by the lap count and add the taken penalty once per backedge, or once on the exit when `taken_on_exit` is set. For the D and DB adjustments, apply the same predicates as the clock estimator. Use the individual terms if those predicates vary. `uncertain` flags limits of the instruction model.
+- A term's `straight_from` names a candidate predecessor by index within the routine. The analysis excludes cycle members, other owners, joins, hooks, calls and visible effects. The compiler retains both checkpoints. A scheduler still needs to prove that a deadline cannot fall between them and preserve block history.
+
 ### Reporting hardware waits
 
 `--region-report` identifies `beam-counter-poll` loops that latch the beam through `$2137` and read `$213C` or `$213D`. Inspect `read` and `beam` for the counter, mask, loop head and an immediate target, a memory operand or a half-open range. Check the live mapping, latch enable, byte phase and deadlines before advancing a scheduler. The report leaves every read in place.
