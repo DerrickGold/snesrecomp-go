@@ -256,7 +256,7 @@ func buildClockHeader(source string, rows []clockBlock, tags map[uint32]uint8) (
 		for n < len(rows) && rows[n].PC == pc {
 			r := rows[n]
 			n++
-			if r.MX > 3 || r.ExitMX > 3 || ids[r.MX] != 0 || r.End <= pc || r.End > (pc|65535)+1 ||
+			if r.MX > 3 || r.ExitMX > 3 || ids[r.MX] != 0 || !r.validExtent() ||
 				r.Ops == 0 || r.Ops > r.End-pc || r.Base == 0 || r.Base > 128*r.Ops ||
 				r.DirectPage > 6*r.Ops || r.IORebate > r.Base || r.Taken != 0 && (!r.Stop || r.Taken != 6) {
 				return "", fmt.Errorf("--clock-header invalid timing at $%06X MX=%d", pc, r.MX)
@@ -463,6 +463,12 @@ func buildClockHeader(source string, rows []clockBlock, tags map[uint32]uint8) (
 }
 
 const clockLookupC = `
+/* Keep byte counts linear, but compare successors with the original
+ * program bank and a 16-bit PC. The high byte of token is not a bank. */
+static inline uint32_t sr_clock_fallthrough(uint32_t token, uint32_t end) {
+    return (token & 0xff0000u) | (end & 65535u);
+}
+
 /* A generated token carries a 24-bit PC and an optional timing hint.
  * Only use tokens from the matching generated program. No hint changes
  * the width, successor, penalties or continuation rules. */
@@ -537,7 +543,7 @@ static inline bool sr_clock_lookup(uint32_t token, uint32_t next, unsigned mx,
         count += r->ops;
 #endif
         if (step >= 4u || pc == next) {
-            if (step == 5u && pc != next) cost += 6u;
+            if (step == 5u && sr_clock_fallthrough(token, pc) != next) cost += 6u;
             break;
         }
         mx = step;
@@ -581,12 +587,11 @@ static inline bool sr_clock_try_span(uint32_t token, uint32_t next, unsigned mx,
         const uint32_t step = word >> 29;
         const uint32_t end = pc + ((word >> 13) & 511u);
         cost += sr_clock_word_cost(word, dp, db);
-        if (end == next) break;
         if (step == 5u) {
-            cost += 6u;
+            if (sr_clock_fallthrough(pc, end) != next) cost += 6u;
             break;
         }
-        if (step == 4u || ((end ^ pc) >> 16)) break;
+        if (end == next || step == 4u || ((end ^ pc) >> 16)) break;
 #ifdef SR_CLOCK_CONTINUATIONS
         hint = sr_clock_next_tags[((end ^ (end >> 8)) & 4095u) ^ sr_clock_next_offsets[end & 1023u]];
         if (!hint) return false;

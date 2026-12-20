@@ -343,7 +343,7 @@ func (c *commandStream) initializes(pc uint32, rtl decoder.DecodeKey, fields []d
 		if err != nil {
 			return false
 		}
-		i, err := cpu65816.Decode(c.repo.image, at, uint16(k.PC), b, k.M, k.X)
+		i, err := cpu65816.DecodeMapped(c.repo.image, c.repo.code, at, uint16(k.PC), b, k.M, k.X)
 		if err != nil || i == nil || !c.repo.code.Contiguous(c.repo.image, b, uint16(k.PC), at, int(i.Length)) ||
 			c.repo.autorouteWindowBlocked(b, uint16(k.PC), int(i.Length), c.repo.nativeReturnBarriers) {
 			return false

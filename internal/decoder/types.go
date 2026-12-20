@@ -58,6 +58,8 @@ type Graph struct {
 	Entry        DecodeKey
 	Instructions map[DecodeKey]*DecodedInstruction
 	Order        []DecodeKey
+	// UnmappedFetches retain speculative edges whose operands wrap into unmapped memory.
+	UnmappedFetches []DecodeKey `json:",omitempty"`
 	// BoundaryExits retain the exact instruction-aligned continuations cut by
 	// an authored End. Another operand width can fall past End rather than at
 	// it; that live PC/M/X still needs its own body, not a different-width alias.

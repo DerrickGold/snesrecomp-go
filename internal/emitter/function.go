@@ -362,6 +362,29 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 		}
 		return nil, err
 	}
+	if len(graph.UnmappedFetches) != 0 && options.HLEFunction == "" {
+		if !options.UnresolvedAllowed {
+			return nil, fmt.Errorf("%s: instruction at $%06X wraps into unmapped code", name, graph.UnmappedFetches[0].PC)
+		}
+		if len(graph.Instructions) == 0 {
+			// Never lower a partial instruction or let an empty root return
+			// normally. A user-provided conditional replacement still gets
+			// first refusal before the unresolved path.
+			var src []string
+			if options.HLEFunctionIf.Function != "" {
+				src = emitFunctionEntry(name, entryPC, entryM, entryX, options, nil, false)
+				src = append(src, "  RecompStackPop();")
+			} else {
+				src = []string{fmt.Sprintf("RecompReturn %s(CpuState *cpu) {", name)}
+			}
+			src = append(src, fmt.Sprintf("  return cpu_trace_unresolved_stub_trap(cpu, 0x%06Xu, \"%s: unmapped wrapped operand\");", entryPC, name))
+			if options.HLEFunctionIf.Family != "" {
+				src = append(src, familyShimClose)
+			}
+			src = append(src, "}")
+			return &FunctionResult{Graph: graph, CFG: cfg.Build(graph), Source: strings.Join(src, "\n") + "\n"}, nil
+		}
+	}
 	controlFlow := cfg.Build(graph)
 	garbageEvidence := findGarbageEvidence(image, bank, start, entryM, entryX, graph, options.End)
 	var equivalences []VariantEquivalence
@@ -863,7 +886,8 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 							}
 						}
 						apuPoll := apuPortZeroPoll(block, *taken) + xPoll
-						lines = append(lines, fmt.Sprintf("if (%s == %d%s) { %s%s }", flagExpression(op.Flag), op.TakeIf, apuPoll, poll, gotoOrTail(context, name, bank, key, *taken, local, options)))
+						transfer := gotoOrTail(context, name, bank, key, *taken, local, options)
+						lines = append(lines, fmt.Sprintf("if (%s == %d%s) { %s%s }", flagExpression(op.Flag), op.TakeIf, apuPoll, poll, nestedTransfer(transfer)))
 					}
 					if fall != nil {
 						lines = append(lines, gotoOrTail(context, name, bank, key, *fall, local, options)+" /* fall-through */")
@@ -1047,7 +1071,7 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 						return result, fmt.Errorf("%s ambiguous fall-through successors at $%06X", name, key.PC)
 					}
 					seenModes[mode] = transfer
-					lines = append(lines, fmt.Sprintf("case %d: %s", mode, transfer))
+					lines = append(lines, fmt.Sprintf("case %d: %s", mode, nestedTransfer(transfer)))
 				}
 				lines = append(lines, fmt.Sprintf("default: RecompStackPop(); return sr_missing_mx_variant_warn(cpu, 0x%06xu, cpu->m_flag, cpu->x_flag, %q);", block.Successors[0].PC, name), "}")
 			}
@@ -1720,6 +1744,16 @@ func successor(successors []decoder.DecodeKey, index int) *decoder.DecodeKey {
 		return nil
 	}
 	return &successors[index]
+}
+
+// emitBlockStatements handles a bare return at the start of a line.
+// When it is embedded in a branch or a live-width case, only the taken
+// arm owns that pop. Gotos and compound tail transfers already handle it.
+func nestedTransfer(s string) string {
+	if strings.HasPrefix(s, "return ") {
+		return "RecompStackPop(); " + s
+	}
+	return s
 }
 
 func gotoOrTail(context *codegen.Context, functionName string, bank byte, source, target decoder.DecodeKey, local map[decoder.DecodeKey]struct{}, options FunctionOptions) string {

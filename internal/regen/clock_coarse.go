@@ -120,7 +120,7 @@ func coarseWalk(r *clockBlock, byKey map[clockKey]*clockBlock, sites map[uint32]
 			cost += r.Taken / 2
 			break
 		}
-		if r.End&65535 == 0 || sites[r.End] {
+		if r.wrapsBank() || sites[r.End] {
 			break
 		}
 		r = byKey[clockKey{r.End, r.ExitMX}]

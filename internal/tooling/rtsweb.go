@@ -271,6 +271,9 @@ func detectYieldHelper(window rom.BankWindow, target, fieldMax uint16) (yieldHel
 				x = 0
 			}
 		}
+		if int(pc)+int(instruction.Length) >= 0x10000 {
+			break
+		}
 		pc += uint16(instruction.Length)
 	}
 	pushBalance := 0
@@ -349,6 +352,9 @@ func plausibilityScore(window rom.BankWindow, pc uint16, m, x uint8, limit int) 
 		switch instruction.Mnemonic {
 		case "RTS", "RTL", "JMP", "BRA", "BRL", "JML":
 			return count
+		}
+		if int(pc)+int(instruction.Length) >= 0x10000 {
+			break
 		}
 		pc += uint16(instruction.Length)
 	}

@@ -187,12 +187,12 @@ func applyConstantZFold(graph *Graph) {
 		if _, seen := reachable[key]; seen {
 			continue
 		}
-		decoded := graph.Instructions[key]
-		if decoded == nil {
-			continue
-		}
+		// Keep the unresolved endpoints too. A folded branch may have
+		// removed the only live edge to a wrapped operand.
 		reachable[key] = struct{}{}
-		stack = append(stack, decoded.Successors...)
+		if decoded := graph.Instructions[key]; decoded != nil {
+			stack = append(stack, decoded.Successors...)
+		}
 	}
 	keptOrder := make([]DecodeKey, 0, len(graph.Order))
 	for _, key := range graph.Order {
@@ -203,4 +203,12 @@ func applyConstantZFold(graph *Graph) {
 		keptOrder = append(keptOrder, key)
 	}
 	graph.Order = keptOrder
+	live := graph.UnmappedFetches[:0]
+	for _, key := range graph.UnmappedFetches {
+		if _, ok := reachable[key]; ok {
+			live = append(live, key)
+			delete(reachable, key) // multiple incoming edges need one diagnostic
+		}
+	}
+	graph.UnmappedFetches = live
 }

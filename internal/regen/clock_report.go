@@ -20,6 +20,9 @@ type clockKey struct {
 
 func clockAt(k decoder.DecodeKey) clockKey { return clockKey{k.PC, k.M<<1 | k.X} }
 
+// Keep the exclusive end linear for lengths and iteration, including
+// operands fetched at the bottom of the program bank. A row always stops
+// at the first wrap. Only comparisons with live PCs restore the bank.
 func clockFallthrough(k clockKey, i *cpu65816.Instruction) clockKey {
 	k.PC += uint32(i.Length)
 	switch i.Opcode {
@@ -33,17 +36,36 @@ func clockFallthrough(k clockKey, i *cpu65816.Instruction) clockKey {
 
 type clockBlock struct {
 	clockKey
-	End        uint32 `json:"end"`
-	ExitMX     uint8  `json:"exit_mx"`
-	Ops        uint32 `json:"ops"`
-	Base       uint32 `json:"base"`
-	DirectPage uint32 `json:"direct_page"`
-	IORebate   uint32 `json:"io_rebate"`
-	Taken      uint32 `json:"taken"`
-	Stop       bool   `json:"stop"`
-	Alternate  bool   `json:"alternate,omitempty"`
-	Uncertain  bool   `json:"uncertain"`
-	device     bool   // cpu65816.NeedsExactClock for an instruction (--clock-coarse only)
+	End          uint32 `json:"end"`
+	ExitMX       uint8  `json:"exit_mx"`
+	Ops          uint32 `json:"ops"`
+	Base         uint32 `json:"base"`
+	DirectPage   uint32 `json:"direct_page"`
+	IORebate     uint32 `json:"io_rebate"`
+	Taken        uint32 `json:"taken"`
+	Stop         bool   `json:"stop"`
+	Alternate    bool   `json:"alternate,omitempty"`
+	Uncertain    bool   `json:"uncertain"`
+	WrappedFetch bool   `json:"wrapped_fetch,omitempty"`
+	device       bool   // cpu65816.NeedsExactClock for an instruction (--clock-coarse only)
+}
+
+func (r clockBlock) wrapsBank() bool { return r.End>>16 != r.PC>>16 }
+
+func (r clockBlock) fallthroughPC() uint32 { return r.PC&0xff0000 | r.End&0xffff }
+
+func (r clockBlock) validExtent() bool {
+	if r.PC > 0xffffff || r.End <= r.PC {
+		return false
+	}
+	limit := (r.PC | 0xffff) + 1
+	if r.End <= limit {
+		return !r.WrappedFetch
+	}
+	// Only the final instruction can fetch up to three wrapped operands.
+	// All opcode bytes still belong to the original bank.
+	return r.WrappedFetch && r.End <= limit+3 && r.Ops <= limit-r.PC &&
+		(r.End-r.PC+3)/4 <= r.Ops
 }
 
 type clockReport struct {
@@ -68,7 +90,9 @@ func clockBlocks(results map[byte][]*emitter.FunctionResult) ([]clockBlock, erro
 					continue
 				}
 				k, i := clockAt(dk), d.Instruction
-				if i.Length == 0 || i.Length > 4 || uint32(i.Length)+(k.PC&65535) > 65536 || dk.M > 1 || dk.X > 1 {
+				crosses := (k.PC&0xffff)+uint32(i.Length) > 0x10000
+				if i.Length == 0 || i.Length > 4 || k.PC > 0xffffff || dk.M > 1 || dk.X > 1 ||
+					crosses != i.WrappedFetch || crosses && i.Address != k.PC {
 					return nil, fmt.Errorf("invalid clock estimate input for $%06X M%d X%d", dk.PC, dk.M, dk.X)
 				}
 				if prev := ops[k]; prev != nil && (prev.Length != i.Length || prev.Opcode != i.Opcode || prev.Operand != i.Operand) {
@@ -85,6 +109,10 @@ func clockBlocks(results map[byte][]*emitter.FunctionResult) ([]clockBlock, erro
 	for k, i := range ops {
 		keys = append(keys, k)
 		end := clockFallthrough(k, i)
+		if end.PC>>16 != k.PC>>16 {
+			starts[k.PC&0xff0000|end.PC&0xffff] = true
+			continue
+		}
 		if incoming[end] {
 			starts[end.PC] = true
 		}
@@ -112,7 +140,7 @@ func clockBlocks(results map[byte][]*emitter.FunctionResult) ([]clockBlock, erro
 			}
 			emitted[k] = true
 			row.add(i)
-			if row.Stop || row.End&65535 == 0 || starts[row.End] {
+			if row.Stop || row.wrapsBank() || starts[row.End] {
 				break
 			}
 		}
@@ -156,6 +184,7 @@ func (row *clockBlock) add(i *cpu65816.Instruction) {
 	row.IORebate += c.IORebate
 	row.Taken = c.Taken
 	row.Stop = c.Stop
+	row.WrappedFetch = i.WrappedFetch
 	row.Uncertain = row.Uncertain || c.Uncertain
 	row.device = row.device || cpu65816.NeedsExactClock(i, k.MX>>1, k.MX&1)
 	end := clockFallthrough(k, i)

@@ -230,15 +230,23 @@ the C, enable runtime tracing, or change device scheduling.
 
 The version 1 JSON includes `semantic_source_sha256` and sorted `blocks`.
 A row begins at a 24-bit `pc` with `mx = 2*M + X`. Its `end` is the
-exclusive sequential byte address. Shared code is split at the union
-of entry points. `ops` counts guest instructions. A row can end early
-at a control transfer or a program-bank boundary.
+exclusive linear byte extent, so `end - pc` counts bytes. Shared code is
+split at the union of entry points. `ops` counts guest instructions.
+A row ends at a control transfer or the first program-bank boundary.
+
+The 65816 wraps its 16-bit PC within the program bank. A final instruction
+can extend one to three bytes past the bank limit in this linear count.
+Only rows marked `wrapped_fetch` have such an extent. The decoder resolved
+those operands at the bottom of the same bank. An unmapped wrapped operand
+leaves an unresolved transfer and has no timing row. A one-byte instruction
+at `$FFFF` ends exactly at the limit and needs no wrapped operand.
 
 To reproduce the estimate, start with `base` master clocks. Add
 `direct_page` if D's low byte is nonzero. Subtract `io_rebate` if
 `(DB & 0x7f) < 0x40`. Add `taken` for a conditional transfer when
-the actual successor differs from `end`. Follow `end` with `exit_mx`
-only for a known straight continuation in the same bank. Stop on
+the actual successor differs from `(pc & 0xff0000) | (end & 0xffff)`.
+Follow `end` with `exit_mx` only for a known straight continuation
+strictly below the current bank limit. Stop on
 `stop`, on arrival at the observed successor, or when coverage ends.
 A missing row is unknown. Never charge it as zero.
 

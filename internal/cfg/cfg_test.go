@@ -86,3 +86,33 @@ func TestDiamondDominanceFrontier(t *testing.T) {
 		t.Errorf("entry frontier = %v, want empty", graph.DominanceFrontier[decoded.Entry])
 	}
 }
+
+func TestProgramBankWrapStartsBlock(t *testing.T) {
+	// NOP ends exactly at the boundary. LDA #imm fetches its operand
+	// across it. In both cases the low PC is a natural leader in PB.
+	for _, tc := range []struct {
+		op   byte
+		next uint32
+	}{{0xea, 0x7e0000}, {0xa9, 0x7e0001}} {
+		image := make(rom.Image, 0x8000)
+		image[0], image[16], image[17] = tc.op, 0x60, 0x60
+		code, err := rom.NewCodeMap(image, false, []rom.Relocation{
+			{Source: 0x8000, Destination: 0x7effff, Length: 1},
+			{Source: 0x8010, Destination: 0x7e0000, Length: 2},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := decoder.DecodeFunction(image, 0x7e, 0xffff, 1, 1, decoder.Options{Code: code})
+		if err != nil {
+			t.Fatal(err)
+		}
+		g := Build(decoded)
+		head, tail := g.Blocks[g.Entry], g.Blocks[keyAt(g, tc.next)]
+		if len(g.Blocks) != 2 || head == nil || tail == nil || len(head.Instructions) != 1 || head.Ends() ||
+			len(head.Successors) != 1 || head.Successors[0] != tail.Entry || tail.Lead != tc.next ||
+			len(tail.Predecessors) != 1 || tail.Predecessors[0] != head.Entry || tail.Last().Instruction.Mnemonic != "RTS" {
+			t.Fatalf("opcode %02x: bad split at bank wrap: head=%+v tail=%+v", tc.op, head, tail)
+		}
+	}
+}

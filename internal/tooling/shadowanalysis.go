@@ -1525,8 +1525,8 @@ func shadowStraightLineReturn(image romimage.Image, bank byte, start, limit uint
 		if err != nil || offset < 0 || offset >= len(image) {
 			return 0, false
 		}
-		instruction, err := cpu65816.Decode(image, offset, pc, bank, m&1, x&1)
-		if err != nil || instruction.Length == 0 || uint32(pc)+uint32(instruction.Length) > uint32(limit) {
+		instruction, err := cpu65816.DecodeMapped(image, nil, offset, pc, bank, m&1, x&1)
+		if err != nil || instruction == nil || instruction.Length == 0 || uint32(pc)+uint32(instruction.Length) > uint32(limit) {
 			return 0, false
 		}
 		next := pc + uint16(instruction.Length)
@@ -2948,7 +2948,7 @@ func decodeShadowInstruction(image romimage.Image, bank byte, pc uint16, m, x ui
 		}
 		return nil, err
 	}
-	instruction, err := cpu65816.Decode(image, offset, pc, bank, m&1, x&1)
+	instruction, err := cpu65816.DecodeMapped(image, nil, offset, pc, bank, m&1, x&1)
 	if err != nil {
 		return nil, err
 	}
@@ -2959,13 +2959,14 @@ func decodeShadowInstruction(image romimage.Image, bank byte, pc uint16, m, x ui
 }
 
 func shadowInstructionBytes(image romimage.Image, bank byte, pc uint16, length uint8) string {
-	bytes, err := image.Slice(bank, pc, int(length))
-	if err != nil {
-		return ""
-	}
-	parts := make([]string, len(bytes))
-	for index, value := range bytes {
-		parts[index] = fmt.Sprintf("%02X", value)
+	// Match instruction fetches, including the operand after a PC wrap.
+	parts := make([]string, length)
+	for index := range parts {
+		offset, err := image.Offset(bank, pc+uint16(index))
+		if err != nil || offset < 0 || offset >= len(image) {
+			return ""
+		}
+		parts[index] = fmt.Sprintf("%02X", image[offset])
 	}
 	return strings.Join(parts, " ")
 }

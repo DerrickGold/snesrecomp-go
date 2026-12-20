@@ -50,6 +50,8 @@ type Instruction struct {
 	Mode     AddressingMode
 	Operand  uint32
 	Length   uint8
+	// WrappedFetch records that the bytes beyond $ffff were mapped in the same bank.
+	WrappedFetch bool `json:",omitempty"`
 
 	// NativeReturnTable keeps the real JSL/helper execution, but replaces its
 	// lexical continuation with the handler returned in A. Targets are an open

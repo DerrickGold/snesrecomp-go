@@ -19,22 +19,24 @@ func targetIsPadding(image rom.Image, bank byte, pc uint16) bool {
 }
 
 func mappedPadding(code *rom.CodeMap, image rom.Image, bank byte, pc uint16) bool {
-	offset, err := code.Offset(image, bank, pc)
-	if err != nil || offset >= len(image) || (code == nil && offset+16 > len(image)) {
-		return true
-	}
-	allZero, allFF := true, true
-	for i, value := range image[offset:min(offset+16, len(image))] {
-		if code != nil && i > 0 {
-			at, err := code.Offset(image, bank, pc+uint16(i))
-			if int(pc)+i > 0xffff || err != nil || at != offset+i {
-				break
-			}
+	// Inspect logical neighbors. A short physical tail can contain a
+	// complete return instruction or wrap to a non-padding operand.
+	var first byte
+	for i := uint16(0); i < 16; i++ {
+		at, err := code.Offset(image, bank, pc+i)
+		if err != nil || at < 0 || at >= len(image) {
+			break
 		}
-		allZero = allZero && value == 0
-		allFF = allFF && value == 0xff
+		if i == 0 {
+			first = image[at]
+			if first != 0 && first != 0xff {
+				return false
+			}
+		} else if image[at] != first {
+			return false
+		}
 	}
-	return allZero || allFF
+	return true
 }
 
 // decodeCandidate is for speculative scans. The ordinary decoding path
@@ -44,8 +46,8 @@ func decodeCandidate(code *rom.CodeMap, image rom.Image, bank byte, pc uint16, m
 	if err != nil || offset >= len(image) {
 		return nil
 	}
-	ins, err := cpu65816.Decode(image, offset, pc, bank, m, x)
-	if err != nil || ins == nil || !code.Contiguous(image, bank, pc, offset, int(ins.Length)) {
+	ins, err := cpu65816.DecodeMapped(image, code, offset, pc, bank, m, x)
+	if err != nil || ins == nil {
 		return nil
 	}
 	return ins
@@ -53,11 +55,6 @@ func decodeCandidate(code *rom.CodeMap, image rom.Image, bank byte, pc uint16, m
 
 func brkContinuationLooksValid(code *rom.CodeMap, image rom.Image, bank byte, pc uint16, m, x uint8) bool {
 	for count := 0; count < 8; count++ {
-		if code == nil {
-			if offset, err := image.Offset(bank, pc); err != nil || offset+3 >= len(image) {
-				return false
-			}
-		}
 		instruction := decodeCandidate(code, image, bank, pc, m, x)
 		if instruction == nil {
 			return false

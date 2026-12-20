@@ -231,13 +231,16 @@ func (repo *repository) validateFactInstruction(bank byte, fact analysis.Dispatc
 	if len(fact.LiveMX) > 0 {
 		m, x = fact.LiveMX[0].M&1, fact.LiveMX[0].X&1
 	}
-	offset, err := repo.image.Offset(bank, uint16(fact.SitePC))
+	offset, err := repo.code.Offset(repo.image, bank, uint16(fact.SitePC))
 	if err != nil || offset < 0 || offset >= len(repo.image) {
 		return fmt.Errorf("site is outside the ROM mapping")
 	}
-	instruction, err := cpu65816.Decode(repo.image, offset, uint16(fact.SitePC), bank, m, x)
+	instruction, err := cpu65816.DecodeMapped(repo.image, repo.code, offset, uint16(fact.SitePC), bank, m, x)
 	if err != nil {
 		return fmt.Errorf("decode site: %w", err)
+	}
+	if instruction == nil {
+		return fmt.Errorf("unknown opcode at dispatch site")
 	}
 	if instruction.Mnemonic != fact.Mnemonic {
 		return fmt.Errorf("ROM instruction is %s, analysis says %s", instruction.Mnemonic, fact.Mnemonic)
@@ -285,8 +288,8 @@ func (repo *repository) provenIndirectDirective(bank byte, fact analysis.Dispatc
 	if len(fact.LiveMX) > 0 {
 		m, x = fact.LiveMX[0].M&1, fact.LiveMX[0].X&1
 	}
-	offset, _ := repo.image.Offset(bank, uint16(fact.SitePC))
-	instruction, err := cpu65816.Decode(repo.image, offset, uint16(fact.SitePC), bank, m, x)
+	offset, _ := repo.code.Offset(repo.image, bank, uint16(fact.SitePC))
+	instruction, err := cpu65816.DecodeMapped(repo.image, repo.code, offset, uint16(fact.SitePC), bank, m, x)
 	if err != nil {
 		return config.IndirectDispatch{}, fmt.Errorf("decode site: %w", err)
 	}

@@ -80,8 +80,11 @@ func identifyLeaders(graph *decoder.Graph, predecessors map[decoder.DecodeKey][]
 		if at.Before {
 			leaders[key] = struct{}{}
 		}
+		// The PC wraps in the program bank. Keep the successor edge, but
+		// give the low address its own block and timing checkpoint.
+		wraps := (key.PC&0xffff)+uint32(instruction.Instruction.Length) >= 0x10000
 		if !blockEnders[instruction.Instruction.Mnemonic] && len(instruction.Successors) == 1 &&
-			!at.After {
+			!wraps && !at.After {
 			continue
 		}
 		for _, successor := range instruction.Successors {

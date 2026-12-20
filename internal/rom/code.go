@@ -129,14 +129,11 @@ func (m *CodeMap) Contains(image Image, bank byte, pc uint16) bool {
 // Contiguous rejects a partially declared instruction or table word. Never
 // read bytes beyond the last byte actually copied into the execution bank.
 func (m *CodeMap) Contiguous(image Image, bank byte, pc uint16, offset, n int) bool {
-	if offset < 0 || n < 1 || n > len(image)-offset {
+	if offset < 0 || n < 1 || n > len(image)-offset || n > 65536-int(pc) {
 		return false
 	}
 	if m == nil || n == 1 {
 		return true
-	}
-	if n > 65536-int(pc) {
-		return false
 	}
 	for i := 1; i < n; i++ {
 		at, err := m.Offset(image, bank, pc+uint16(i))

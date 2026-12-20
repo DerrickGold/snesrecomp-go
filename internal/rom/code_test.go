@@ -74,3 +74,15 @@ func TestCodeRelocationBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestContiguousProgramBankEnd(t *testing.T) {
+	image := make(Image, 0x10000)
+	var code *CodeMap
+	// The image has a physical neighbor, but the CPU wraps to $00:0000.
+	if !code.Contiguous(image, 0, 0xfffe, 0x7ffe, 2) || !code.Contiguous(image, 0, 0xffff, 0x7fff, 1) {
+		t.Fatal("lost bytes ending exactly at the bank limit")
+	}
+	if code.Contiguous(image, 0, 0xffff, 0x7fff, 2) || code.Contiguous(image, 0, 0xfffe, 0x7ffe, 3) {
+		t.Fatal("physical adjacency cannot cross a program bank")
+	}
+}

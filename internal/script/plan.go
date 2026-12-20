@@ -143,7 +143,7 @@ func (p *planner) decode(pc uint16, m uint8) *instruction {
 	if err != nil {
 		return nil
 	}
-	i, err := cpu65816.Decode(p.image, off, pc, p.Bank, m, 0)
+	i, err := cpu65816.DecodeMapped(p.image, nil, off, pc, p.Bank, m, 0)
 	if err != nil || i == nil || int(pc)+int(i.Length) > 65536 {
 		return nil
 	}

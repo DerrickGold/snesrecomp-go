@@ -39,7 +39,7 @@ func SoftwareInterrupts(image rom.Image) Software {
 			if err != nil || offset >= len(image) {
 				return false
 			}
-			i, err := cpu65816.Decode(image, offset, pc, 0, m, x)
+			i, err := cpu65816.DecodeMapped(image, nil, offset, pc, 0, m, x)
 			if err != nil || i == nil {
 				return false
 			}

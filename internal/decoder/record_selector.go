@@ -171,7 +171,7 @@ func (w *scriptWalker) recordCallbackTail(pc uint32, m, x uint8, entries map[thr
 		if err != nil {
 			return false
 		}
-		i, err := cpu65816.Decode(w.image, offset, address, bank, m, x)
+		i, err := cpu65816.DecodeMapped(w.image, nil, offset, address, bank, m, x)
 		if err != nil || i == nil {
 			return false
 		}

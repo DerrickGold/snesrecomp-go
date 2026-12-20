@@ -71,15 +71,18 @@ func DecodeFunction(image rom.Image, bank byte, start uint16, entryM, entryX uin
 		if err != nil || offset >= len(image) {
 			continue
 		}
-		instruction, err := cpu65816.Decode(image, offset, pc, bank, item.Key.M, item.Key.X)
+		instruction, err := cpu65816.DecodeMapped(image, options.Code, offset, pc, bank, item.Key.M, item.Key.X)
+		if err == cpu65816.ErrUnmappedOperand {
+			// The predecessor keeps its edge to the unresolved target. An
+			// entry with no predecessor must itself become a guarded stub.
+			graph.UnmappedFetches = append(graph.UnmappedFetches, item.Key)
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
 		if instruction == nil {
 			return nil, fmt.Errorf("v2 decoder: unknown opcode $%02X at $%02X:%04X entry_mx=(%d,%d)", image[offset], bank, pc, item.Key.M, item.Key.X)
-		}
-		if !options.Code.Contiguous(image, bank, pc, offset, int(instruction.Length)) {
-			return nil, fmt.Errorf("instruction at $%02X:%04X crosses mapped code boundary", bank, pc)
 		}
 		instruction.M, instruction.X = item.Key.M, item.Key.X
 		if instruction.Mnemonic == "COP" && options.CopDispatch != "" {
