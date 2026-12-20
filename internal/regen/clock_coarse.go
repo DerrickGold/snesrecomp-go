@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/DerrickGold/snesrecomp-go/internal/ir"
 )
 
 // --clock-coarse replaces the timing-row hint in a literal checkpoint token
@@ -62,15 +64,24 @@ func coarseClockHeader(header string) string {
 // coarseClockTags derives one byte per PC from the validated rows. sites holds
 // every PC that has a checkpoint statement of its own.
 func coarseClockTags(rows []clockBlock, sites map[uint32]bool, tags map[uint32]uint8) {
+	priceCoarse(rows, sites, tags, nil, nil)
+}
+
+// priceCoarse resolves the final checkpoint graph. A conditional token
+// travels with the exact bit SET. Only the generated guard at an actual
+// entry may clear that bit. Shared PCs must satisfy every applicable width.
+func priceCoarse(rows []clockBlock, sites map[uint32]bool, tags map[uint32]uint8, guards map[uint32]ir.ClockGuard, long map[uint32]uint32) {
 	byKey := make(map[clockKey]*clockBlock, len(rows))
 	for i := range rows {
 		byKey[rows[i].clockKey] = &rows[i]
 	}
 	type summary struct {
-		cost    uint32
-		exact   bool
-		decoded bool // a non-alternate row was seen
-		seen    bool
+		cost       uint32
+		exact      bool
+		safety     ir.ClockSafety
+		incomplete bool
+		decoded    bool // a non-alternate row was seen
+		seen       bool
 	}
 	pcs := make(map[uint32]*summary)
 	for i := range rows {
@@ -83,7 +94,10 @@ func coarseClockTags(rows []clockBlock, sites map[uint32]bool, tags map[uint32]u
 		// One token covers every width at this PC. Even a length-compatible
 		// alternate may reach a device, but only decoded widths set the
 		// price when available.
-		cost, exact := coarseWalk(r, byKey, sites)
+		cost, exact, proof, complete := coarseWalk(r, byKey, sites)
+		s.incomplete = s.incomplete || !complete
+		s.safety.Exact = s.safety.Exact || proof.Exact
+		s.safety.Guard.Require(proof.Guard.Inputs, proof.Guard.Limit)
 		s.exact = s.exact || exact
 		if r.Alternate && s.decoded {
 			continue
@@ -98,11 +112,26 @@ func coarseClockTags(rows []clockBlock, sites map[uint32]bool, tags map[uint32]u
 		if !s.seen {
 			continue
 		}
+		// A missing continuation invalidates the safety proof for every
+		// width. Preserve the original coarse time charge: substituting
+		// the estimator here could move a deadline on a decoded path.
+		if guards != nil && s.incomplete {
+			s.exact = true
+		}
 		code := (s.cost + 2) / 4
 		if code > coarseMaxCode {
+			if long != nil && sites[pc] && !s.incomplete {
+				long[pc] = s.cost
+			}
 			continue
 		}
 		tag := uint8(max(code, 1))
+		if guards != nil && s.exact && !s.safety.Exact && !s.incomplete {
+			s.exact = s.safety.Guard.Inputs != 0
+			if s.exact {
+				guards[pc] = s.safety.Guard
+			}
+		}
 		if s.exact {
 			tag |= coarseExact
 		}
@@ -110,26 +139,47 @@ func coarseClockTags(rows []clockBlock, sites map[uint32]bool, tags map[uint32]u
 	}
 }
 
-func coarseWalk(r *clockBlock, byKey map[clockKey]*clockBlock, sites map[uint32]bool) (uint32, bool) {
+func coarseWalk(r *clockBlock, byKey map[clockKey]*clockBlock, sites map[uint32]bool) (uint32, bool, ir.ClockSafety, bool) {
+	var proof ir.ClockSafety
 	var cost uint32
 	exact := false
 	for step := 0; r != nil && step < coarseMaxSteps; step++ {
 		cost += r.Base - r.IORebate
 		exact = exact || r.device
+		proof.Append(r.safety)
 		if r.Stop {
 			cost += r.Taken / 2
-			break
+			return cost, exact, proof, true
 		}
 		if r.wrapsBank() || sites[r.End] {
-			break
+			return cost, exact, proof, true
 		}
 		r = byKey[clockKey{r.End, r.ExitMX}]
 	}
-	return cost, exact
+	return cost, exact, proof, false
 }
 
 // A literal checkpoint statement, before ClockPositions decorates it.
 var clockSite = regexp.MustCompile(`(?:cpu_trace_block|sr_compact_run_block)\(cpu, (?:\w+, )?0x([0-9A-Fa-f]{6})u?\)`)
+
+// Shared checkpoints previously took the exact estimator. Their price
+// must be independent of the branch, alignment, data bank and live width.
+// Never introduce one as a new stop when pricing its predecessors.
+func fixedSharedTags(rows []clockBlock, sites map[uint32]bool, tags map[uint32]uint8) map[uint32]uint8 {
+	fixed := make(map[uint32]uint8)
+	for _, r := range rows {
+		tag := tags[r.PC]
+		if last, seen := fixed[r.PC]; seen && last == 0 {
+			continue
+		}
+		if tag == 0 || tag&coarseExact != 0 || !r.Stop && !sites[r.fallthroughPC()] || r.Uncertain ||
+			r.DirectPage != 0 || r.IORebate != 0 || r.Taken != 0 || r.Base != uint32(tag)*4 {
+			tag = 0
+		}
+		fixed[r.PC] = tag
+	}
+	return fixed
+}
 
 func collectClockSites(source string, sites map[uint32]bool) {
 	for _, m := range clockSite.FindAllStringSubmatch(source, -1) {

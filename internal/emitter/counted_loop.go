@@ -16,7 +16,7 @@ type counterPlan struct {
 
 // Check the real transfer lines in addition to the typed path. A polling
 // suffix or an intervening hook must still run once per guest iteration.
-func planCounters(f ir.RoutineFlow, order []decoder.DecodeKey, lines map[decoder.DecodeKey][]string, blocked []bool) []counterPlan {
+func planCounters(f ir.RoutineFlow, order []decoder.DecodeKey, lines map[decoder.DecodeKey][]string, blocked []bool, clockCounters bool) []counterPlan {
 	var out []counterPlan
 next:
 	for root, b := range f.Blocks {
@@ -24,6 +24,9 @@ next:
 			continue
 		}
 		p := f.CountedLoopAt(root)
+		if p == nil && clockCounters {
+			p = f.ClockCounterAt(root)
+		}
 		if p == nil {
 			continue
 		}
@@ -70,6 +73,16 @@ func emitCounters(c *codegen.CompactCatalog, clocked bool, plans []counterPlan, 
 			kind = "LOOP_PACKABLE"
 		}
 		c.NoteSemantic(kind, plan.root.PC)
+		if action := plan.p.Clock; action != nil {
+			switch {
+			case action.VRAM:
+				c.NoteSemantic("CLOCK_VRAM", plan.root.PC)
+			case action.Shift.Count > 0:
+				c.NoteSemantic("CLOCK_SHIFT", plan.root.PC)
+			default:
+				c.NoteSemantic("CLOCK_COUNTER", plan.root.PC)
+			}
+		}
 		if plan.p.Fill != nil {
 			c.NoteSemantic("FILL", plan.root.PC)
 		}

@@ -13,6 +13,7 @@ import (
 	"github.com/DerrickGold/snesrecomp-go/internal/codegen"
 	"github.com/DerrickGold/snesrecomp-go/internal/config"
 	"github.com/DerrickGold/snesrecomp-go/internal/emitter"
+	"github.com/DerrickGold/snesrecomp-go/internal/ir"
 )
 
 var (
@@ -97,6 +98,14 @@ func (repo *repository) writeOutputs(options Options, results map[byte][]*emitte
 		generated[name] = share(generated[name])
 	}
 
+	var shared emitter.SharedClockSites
+	if options.ClockShared {
+		shared = make(emitter.SharedClockSites)
+	}
+	var guards map[uint32]ir.ClockGuard
+	if options.ClockGuards {
+		guards = make(map[uint32]ir.ClockGuard)
+	}
 	var linkedSites []uint32 // blocks entered inside a packed stream (--clock-coarse)
 	var dispatchRows []codegen.DispatchRow
 	if options.OnlyBanks == nil {
@@ -114,7 +123,7 @@ func (repo *repository) writeOutputs(options Options, results map[byte][]*emitte
 					options.Progress("shared continuations: %d candidates, %d repeated groups, %d helpers, %d sites, %d blocks, %d exits, %d extra entries, %d relocated helpers, %d mixed widths", counts.Candidates, counts.Repeated, counts.Helpers, counts.Sites, counts.Blocks, counts.Exits, counts.ExtraEntries, counts.Relocated, counts.Mixed)
 				}
 			}
-			blockDeclarations, blocks := known.ShareBlocks(generated, options.compactShipping)
+			blockDeclarations, blocks := known.ShareBlocksWithClocks(generated, options.compactShipping, shared)
 			regionDeclarations, regions := known.ShareFlowRegions(generated, flowIndex, options.compactShipping)
 			regionDeclarations += pathDecls
 			regions += paths
@@ -136,7 +145,7 @@ func (repo *repository) writeOutputs(options Options, results map[byte][]*emitte
 			const intermediate = "compact_helpers"
 			generated[intermediate] = blocks + functions + regions
 			moreFunctionDecls, moreFunctions, extra := known.ShareIRFunctions(generated, options.compactShipping, routineShapes)
-			moreBlockDecls, moreBlocks := known.ShareBlocks(generated, options.compactShipping)
+			moreBlockDecls, moreBlocks := known.ShareBlocksWithClocks(generated, options.compactShipping, shared)
 			moreRegionDecls, moreRegions := known.ShareFlowRegions(generated, flowIndex, options.compactShipping)
 			functionDeclarations += moreFunctionDecls + moreBlockDecls + moreRegionDecls
 			repo.sharedIRRoutineStats.Bodies += extra.Bodies
@@ -169,6 +178,7 @@ func (repo *repository) writeOutputs(options Options, results map[byte][]*emitte
 			generated[intermediate] = functions
 			repo.compactCatalog.SparseDispatch = options.ExperimentalSparseDispatch
 			if options.clockCoarse != nil {
+				repo.compactCatalog.LinkedGuards = guards
 				repo.compactCatalog.LinkedTags = func(source string, linked []uint32) map[uint32]uint8 {
 					linkedSites = linked
 					sites := make(map[uint32]bool)
@@ -182,7 +192,7 @@ func (repo *repository) writeOutputs(options Options, results map[byte][]*emitte
 						sites[pc] = true
 					}
 					tags := make(map[uint32]uint8)
-					coarseClockTags(options.clockCoarse, sites, tags)
+					priceCoarse(options.clockCoarse, sites, tags, guards, nil)
 					return tags
 				}
 			}
@@ -298,12 +308,27 @@ func (repo *repository) writeOutputs(options Options, results map[byte][]*emitte
 		for _, pc := range linkedSites {
 			sites[pc] = true
 		}
-		coarseClockTags(options.clockCoarse, sites, options.clockTags)
+		clear(guards)
+		priceCoarse(options.clockCoarse, sites, options.clockTags, guards, options.clockWide)
+		// Linked records already share their guard code. Don't duplicate
+		// inline tests at cold literal checkpoints in a profiled build.
+		// Removing only the predicate keeps the conservative exact bit.
+		if len(repo.compactHotBlocks) != 0 {
+			for pc := range guards {
+				if _, hot := repo.compactHotBlocks[pc]; !hot {
+					delete(guards, pc)
+				}
+			}
+		}
+		if len(shared) != 0 {
+			fixed := fixedSharedTags(options.clockCoarse, sites, options.clockTags)
+			generated[codegen.CompactSource] = shared.Price(generated[codegen.CompactSource], fixed)
+		}
 	}
 	if len(options.clockTags) != 0 {
 		for name, content := range generated {
 			if strings.HasSuffix(name, ".c") {
-				generated[name] = emitter.ClockPositions(content, options.clockTags)
+				generated[name] = emitter.GuardedClockPositions(content, options.clockTags, guards)
 			}
 		}
 	}
@@ -406,7 +431,7 @@ var (
 	definitionStartRE = regexp.MustCompile(`^[A-Za-z_][^;]*?\b([A-Za-z_]\w*)\(.*\) \{$`)
 	// For a clocked head capture only its original six PC digits. Keep
 	// the old grammar for ordinary trace positions.
-	traceBlockRE = regexp.MustCompile(`cpu_trace_block(?:\(cpu, 0x([0-9A-Fa-f]+)\)|_clocked\(cpu, 0x[0-9A-F]{2}([0-9A-F]{6})u\))`)
+	traceBlockRE = regexp.MustCompile(`cpu_trace_block(?:\(cpu, 0x([0-9A-Fa-f]+)\)|_clocked\(cpu, 0x[0-9A-F]{2}([0-9A-F]{6})u(?: & \(\(.*?\) \? 0x7fffffffu : 0xffffffffu\))?\))`)
 )
 
 // nativeFamiliesSource builds the sidecar. It fails, naming the entry, when a

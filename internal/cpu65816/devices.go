@@ -17,12 +17,23 @@ package cpu65816
 // The consumer must keep D and S below $1F00 and exclude board-specific
 // data bank mappings outside the normal I/O window for absolute operands.
 func NeedsExactClock(i *Instruction, m, x uint8) bool {
+	return needsExactClock(i, m, x, x == 0)
+}
+
+// NeedsExactClockLiveIndex uses the true operand width but allows all 16
+// bits of the incoming X and Y values to participate in address formation.
+// A block move may have advanced either beyond 255 in narrow index mode.
+func NeedsExactClockLiveIndex(i *Instruction, m, x uint8) bool {
+	return needsExactClock(i, m, x, true)
+}
+
+func needsExactClock(i *Instruction, m, x uint8, fullIndex bool) bool {
 	if i == nil || m > 1 || x > 1 {
 		return true
 	}
 	s := opcodeTable[i.Opcode]
 	index := uint32(0xff)
-	if x == 0 {
+	if fullIndex {
 		index = 0xffff
 	}
 	last := uint32(1 - m) // offset of the last byte of the operand

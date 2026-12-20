@@ -8,6 +8,8 @@ import (
 	"github.com/DerrickGold/snesrecomp-go/internal/cpu65816"
 	"github.com/DerrickGold/snesrecomp-go/internal/decoder"
 	"github.com/DerrickGold/snesrecomp-go/internal/emitter"
+	"github.com/DerrickGold/snesrecomp-go/internal/ir"
+	"github.com/DerrickGold/snesrecomp-go/internal/lowering"
 )
 
 // The observer sees PC and M/X but cannot distinguish PHP contexts or
@@ -47,7 +49,8 @@ type clockBlock struct {
 	Alternate    bool   `json:"alternate,omitempty"`
 	Uncertain    bool   `json:"uncertain"`
 	WrappedFetch bool   `json:"wrapped_fetch,omitempty"`
-	device       bool   // cpu65816.NeedsExactClock for an instruction (--clock-coarse only)
+	safety       ir.ClockSafety
+	device       bool // cpu65816.NeedsExactClock for an instruction (--clock-coarse only)
 }
 
 func (r clockBlock) wrapsBank() bool { return r.End>>16 != r.PC>>16 }
@@ -75,6 +78,10 @@ type clockReport struct {
 }
 
 func clockBlocks(results map[byte][]*emitter.FunctionResult) ([]clockBlock, error) {
+	return clockBlocksWithProofs(results, false)
+}
+
+func clockBlocksWithProofs(results map[byte][]*emitter.FunctionResult, guards bool) ([]clockBlock, error) {
 	starts := map[uint32]bool{}
 	ops := map[clockKey]*cpu65816.Instruction{}
 	for _, bank := range results {
@@ -131,6 +138,7 @@ func clockBlocks(results map[byte][]*emitter.FunctionResult) ([]clockBlock, erro
 		if emitted[root] {
 			continue
 		}
+		proof := ir.NewClockProof()
 		row := clockBlock{clockKey: root, End: root.PC, ExitMX: root.MX}
 		for {
 			k := clockKey{row.End, row.ExitMX}
@@ -139,7 +147,7 @@ func clockBlocks(results map[byte][]*emitter.FunctionResult) ([]clockBlock, erro
 				break
 			}
 			emitted[k] = true
-			row.add(i)
+			row.add(i, guards, &proof)
 			if row.Stop || row.wrapsBank() || starts[row.End] {
 				break
 			}
@@ -156,13 +164,14 @@ func clockBlocks(results map[byte][]*emitter.FunctionResult) ([]clockBlock, erro
 			if emitted[root] {
 				continue
 			}
+			proof := ir.NewClockProof()
 			alt := clockBlock{clockKey: root, End: row.PC, ExitMX: mx, Alternate: true}
 			for k := row.clockKey; k.PC < row.End; {
 				i := ops[k]
 				if !i.MatchesWidth(alt.ExitMX>>1, alt.ExitMX&1) {
 					break
 				}
-				alt.add(i)
+				alt.add(i, guards, &proof)
 				k = clockFallthrough(k, i)
 			}
 			if alt.End == row.End {
@@ -175,7 +184,7 @@ func clockBlocks(results map[byte][]*emitter.FunctionResult) ([]clockBlock, erro
 	return rows, nil
 }
 
-func (row *clockBlock) add(i *cpu65816.Instruction) {
+func (row *clockBlock) add(i *cpu65816.Instruction, guards bool, proof *ir.ClockProof) {
 	k := clockKey{row.End, row.ExitMX}
 	c := cpu65816.EstimateClocks(i, k.MX>>1, k.MX&1)
 	row.Ops++
@@ -186,7 +195,23 @@ func (row *clockBlock) add(i *cpu65816.Instruction) {
 	row.Stop = c.Stop
 	row.WrappedFetch = i.WrappedFetch
 	row.Uncertain = row.Uncertain || c.Uncertain
-	row.device = row.device || cpu65816.NeedsExactClock(i, k.MX>>1, k.MX&1)
+	possible := cpu65816.NeedsExactClock(i, k.MX>>1, k.MX&1)
+	if guards && k.MX&1 != 0 && !possible {
+		possible = cpu65816.NeedsExactClockLiveIndex(i, k.MX>>1, k.MX&1)
+	}
+	row.device = row.device || possible
+	if !guards {
+		row.safety.Exact = row.device
+	} else if !row.safety.Exact {
+		// Alternate rows use their own live widths, never those of the
+		// instruction instance borrowed from a different decode.
+		in := *i
+		in.M, in.X = k.MX>>1, k.MX&1
+		id := 0
+		ops := lowering.Lower(&in, func() ir.Value { id++; return ir.Value{ID: id} })
+		proof.Observe(ops, in.M, in.X, possible)
+		row.safety = proof.ClockSafety
+	}
 	end := clockFallthrough(k, i)
 	row.End, row.ExitMX = end.PC, end.MX
 }

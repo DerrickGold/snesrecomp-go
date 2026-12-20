@@ -16,12 +16,14 @@ import (
 // CompactCatalog is shared by the emit workers in one regeneration pass.
 // Names depend on their definitions, independently of worker ordering.
 type CompactCatalog struct {
-	ClockWindows bool // Compile resumable loops on clock-aware runtimes.
-	ClockHints   bool // Enable the optional literal checkpoint macro during final emission.
+	ClockCounters bool // Reserve clocked countdown, shift and VRAM loops.
+	ClockWindows  bool // Compile resumable loops on clock-aware runtimes.
+	ClockHints    bool // Enable the optional literal checkpoint macro during final emission.
 	// LinkedTags prices the blocks that a linked run enters by itself. It gets
 	// their PCs and the text written so far, and returns the high byte of each
 	// checkpoint token. Nil leaves plain PCs in the stream.
 	LinkedTags          func(source string, linked []uint32) map[uint32]uint8
+	LinkedGuards        map[uint32]ir.ClockGuard // populated alongside the linked cost tokens
 	IndexedReturns      map[uint32][]*ir.ThreadedReturn
 	AutoScriptCalls     bool            // Preserve the automatic public-hook return ABI during every pass.
 	ScriptPublicEntries map[uint32]bool // selected opaque roots with a possible entered guest arm

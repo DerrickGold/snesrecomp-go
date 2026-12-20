@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/DerrickGold/snesrecomp-go/internal/optimization"
@@ -57,6 +58,12 @@ func TestPresetDriverParity(t *testing.T) {
 			if err := json.Unmarshal(data, &m); err != nil || m.Level != test[0][1:] || len(m.Generated) != 64 {
 				t.Fatalf("%v: malformed manifest %s", err, data)
 			}
+			// Only an explicit request from a port may enable clock optimizations.
+			for name := range m.Settings {
+				if strings.HasPrefix(name, "clock-") {
+					t.Errorf("%s %v enabled %s without an explicit clock flag", tool, test, name)
+				}
+			}
 			if previous != nil && !bytes.Equal(data, previous) {
 				t.Fatalf("drivers resolved %v differently:\n%s\n%s", test, previous, data)
 			}
@@ -97,6 +104,23 @@ func TestPresetDriverParity(t *testing.T) {
 		}
 		return m
 	}
+	// Each refinement can be selected without enabling the others.
+	refinements := []string{"clock-guards", "clock-shared", "clock-wide", "clock-counters"}
+	for _, selected := range refinements {
+		args := []string{"-O2", "--clock-header", selected + "/clocks.h", "--clock-hints"}
+		if selected == "clock-counters" {
+			args = append(args, "-floops", "-fno-entries")
+		} else {
+			args = append(args, "--clock-coarse")
+		}
+		m := generate(selected, append(args, "--"+selected)...)
+		for _, name := range refinements {
+			if (m.Settings[name] == true) != (name == selected) {
+				t.Errorf("--%s resolved %s to %v", selected, name, m.Settings[name])
+			}
+		}
+	}
+
 	for _, backend := range []string{"native", "packed"} {
 		old := []string{"--prefix", "unused", "--experimental-direct-routes", "--experimental-composed-ir", "--experimental-semantic-ir=calls,graph-state,region-memory"}
 		current := []string{"-fdirect-routes", "-fcomposed-ir", "-fcalls", "-fgraph-state", "-fregion-memory"}

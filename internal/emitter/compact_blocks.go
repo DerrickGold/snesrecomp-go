@@ -61,6 +61,36 @@ func (definitions CompactDefinitions) add(name string) bool {
 }
 
 func (known CompactDefinitions) ShareBlocks(units map[string]string, stripEntryNames bool) (declarations, definitions string) {
+	return known.ShareBlocksWithClocks(units, stripEntryNames, nil)
+}
+
+// SharedClockSites records all callers of a shared checkpoint, including
+// callers added after another sharing pass. Never put a tag in a record
+// field itself. It may be narrow or double as a data address or return PC.
+type SharedClockSites map[string][]uint32
+
+const sharedTrace = "cpu_trace_block(cpu, args->v0);"
+
+// Price keeps ordinary checkpoints if any caller needs an estimator, or
+// the block changed shape in a subsequent transformation.
+func (sites SharedClockSites) Price(source string, tags map[uint32]uint8) string {
+	for prefix, pcs := range sites {
+		tag := tags[pcs[0]]
+		for _, pc := range pcs[1:] {
+			if tags[pc] != tag {
+				tag = 0
+				break
+			}
+		}
+		if tag != 0 {
+			call := fmt.Sprintf("cpu_trace_block_clocked(cpu, args->v0 | 0x%02X000000u);", tag)
+			source = strings.Replace(source, prefix+sharedTrace, prefix+call, 1)
+		}
+	}
+	return source
+}
+
+func (known CompactDefinitions) ShareBlocksWithClocks(units map[string]string, stripEntryNames bool, clocks SharedClockSites) (declarations, definitions string) {
 	files := make([]string, 0, len(units))
 	for file := range units {
 		files = append(files, file)
@@ -109,6 +139,16 @@ func (known CompactDefinitions) ShareBlocks(units map[string]string, stripEntryN
 			modeArgument = ", _compact_mode"
 		}
 		fn := strings.Replace(record, "args", "block", 1)
+		if clocks != nil && strings.Contains(body, sharedTrace) {
+			prefix := fmt.Sprintf("NOINLINE %s %s(%s) {\n%s", result, fn, params, strings.SplitN(body, sharedTrace, 2)[0])
+			for _, site := range group.sites {
+				pc, err := strconv.ParseUint(strings.TrimSuffix(site.operands[0], "u"), 0, 24)
+				if err != nil {
+					pc = 1 << 24
+				}
+				clocks[prefix] = append(clocks[prefix], uint32(pc))
+			}
+		}
 		if known.add(fn) {
 			fmt.Fprintf(&header, "typedef struct %s {\n", record)
 			for _, field := range fields {

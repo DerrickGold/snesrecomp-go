@@ -111,6 +111,14 @@ func (c *CompactCatalog) linkedTokens(names []string, h, source *strings.Builder
 	for _, name := range names {
 		run := runs[name]
 		cloned := false
+		// Keep the original displacement proof valid even on a path just
+		// below the signed 16-bit branch limit. A missing guard leaves bit 7 set.
+		room := 32767
+		if len(c.LinkedGuards) != 0 {
+			for _, op := range run.ops {
+				room -= 6 + 4*len(op.args)
+			}
+		}
 		for i, op := range run.ops {
 			if op.enters == 0 {
 				continue
@@ -124,6 +132,10 @@ func (c *CompactCatalog) linkedTokens(names []string, h, source *strings.Builder
 			}
 			op.args = slices.Clone(op.args)
 			op.args[op.enters-1].value = pc | uint32(tags[pc])<<24
+			if g := c.LinkedGuards[pc]; g.Inputs != 0 && room >= 4 && tags[pc]&0x80 != 0 {
+				op = guardPackedEdge(op, g)
+				room -= 4
+			}
 			run.ops[i] = op
 		}
 		runs[name] = run

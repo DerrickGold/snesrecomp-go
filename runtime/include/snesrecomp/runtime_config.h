@@ -172,6 +172,12 @@
 #define SNESRECOMP_BLOCK_CLOCK_LOOPS 0
 #endif
 
+/* A clock owner may also authorize ordered VRAM stores when its
+ * reservation stops before every scanout, HDMA and other observer. */
+#ifndef SNESRECOMP_BLOCK_CLOCK_VRAM
+#define SNESRECOMP_BLOCK_CLOCK_VRAM 0
+#endif
+
 /* Allow proved CPU-only paths to advance between scheduler deadlines. */
 #ifndef SNESRECOMP_BLOCK_CLOCK_WINDOWS
 #define SNESRECOMP_BLOCK_CLOCK_WINDOWS 0

@@ -1172,7 +1172,8 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 				blocked = barriers
 			}
 			if passes.Loops {
-				loops = planCounters(flow, order, blockLines, barriers)
+				loops = planCounters(flow, order, blockLines, barriers,
+					context.Compact.ClockCounters && context.Compact.ClockHints && options.Promoted == nil)
 				if context.Compact.ClockWindows && context.Compact.ClockHints && options.Promoted == nil {
 					added, err := result.emitClockWindows(context.Compact, flow, controlFlow, order, blockLines, barriers, loops)
 					if err != nil {

@@ -43,8 +43,8 @@ func compileLocality(t *testing.T, c *CompactCatalog, program string, threaded b
 }
 
 func TestPackedGraphExecution(t *testing.T) {
-	for mode := range 8 {
-		narrow, threaded, tagged := mode&1 != 0, mode&2 != 0, mode&4 != 0
+	for mode := range 12 {
+		narrow, threaded, tagged := mode&1 != 0, mode&2 != 0, mode >= 4
 		{
 			c := NewCompactCatalog()
 			events := "1,0,3,0,1,0,2,0,3,0"
@@ -52,6 +52,12 @@ func TestPackedGraphExecution(t *testing.T) {
 				// Only the blocks entered by the stream: the literal head
 				// at the call site is decorated with the final C text.
 				events = "1,0,0x83000003,0,0x81000001,0,2,0,0x83000003,0"
+				if mode >= 8 {
+					// X wraps to zero for the first entry into block 3, then
+					// increments past the threshold on the second entry.
+					events = "1,0,0x03000003,0,0x01000001,0,2,0,0x83000003,0"
+					c.LinkedGuards = map[uint32]ir.ClockGuard{1: {Inputs: ir.ClockDB}, 3: {Inputs: ir.ClockD | ir.ClockX, Limit: 0}}
+				}
 				c.LinkedTags = func(source string, linked []uint32) map[uint32]uint8 {
 					if !strings.Contains(source, "compact_v2.h") || !slices.Equal(linked, []uint32{1, 2, 3}) {
 						t.Errorf("linked blocks %v", linked)

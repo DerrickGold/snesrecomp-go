@@ -464,6 +464,41 @@ An eligible callback may retire private timing state directly. It must
 fall back without side effects whenever an interrupt, yield, device or
 other callback needs service.
 
+#### Guarded and shared checkpoints
+
+Clock hints and the following refinements stay off at every optimization level.
+For example, a port with a coarse-clock scheduler can request just the index
+guards alongside its usual compact build.
+
+```sh
+v2regen regen --rom game.sfc --cfg-dir recomp --out-dir build/gen \
+  -O2 --compact-code --profile=shipping --clock-header build/gen/clocks.h \
+  --clock-hints --clock-coarse --clock-guards
+```
+
+These opt-in switches require `--clock-coarse`. A port can select them independently. Keep the usual coarse-clock mapping and event exclusions. Compare the same replay with each option off and on, including guest memory and device state at identical guest ticks.
+
+| Switch | What changes | What stays on the original path |
+| --- | --- | --- |
+| `--clock-guards` | The IR tracks immediate values, masks, transfers and index widths. A static bound can remove the device bit. Otherwise native checkpoints and linked packed entries test live input registers against an inclusive limit. | An unknown value, indirect access, bank crossing, interrupt operation or failed test keeps the exact checkpoint. The price and guest PC stay intact. |
+| `--clock-shared` | A compact helper can attach the same cost at every call site. The PC field itself stays unchanged even when a data address shares it. | A branch-dependent price, rounding, alignment penalty, bank rebate, incomplete continuation or disagreement among widths or callers keeps the original estimator. |
+| `--clock-wide` | The header adds `SR_CLOCK_WIDE` and an optional time-only lookup for PCs whose coarse costs exceed 508 clocks. | The original untagged entry still runs. The owner must call the lookup explicitly. A miss or a request for operation counts uses the original estimator. |
+
+The guard checks all 16 bits of an incoming index even in narrow mode, because a block move can leave the high byte set. A proven narrow write restores the byte bound. Missing fallthrough rows force the device bit on without changing the original time charge. For an indexed access below the I/O window the guard includes the last byte of a word and adds D for a direct-page operand. A ROM read must stay within its bank. The stock CPU performs multiplication and division synchronously. Only writes wholly inside `$4202–$4206` and reads wholly inside `$4214–$4217` in a system bank get that exemption. Leave guards off where a cartridge, observer or delayed math implementation needs to synchronize those accesses. An owner that changes a tested register while servicing a checkpoint must settle and disarm its budget before resuming.
+
+At retirement, use the width, D low byte and DB captured on entry. The wide lookup accepts a complete timing row, preserves the taken-branch penalty and leaves the output untouched on failure.
+
+```c
+uint32_t clocks, ops;
+if (!sr_clock_wide_cost(token, next, mx, dp, db, &clocks) &&
+    !sr_clock_estimate_token(token, next, mx, dp, db, &clocks, &ops))
+    return false;
+```
+
+When the compact build has a nonempty hot set, only that set gets inline tests at literal checkpoints. Other literal checkpoints retain the exact bit if a dynamic check would be necessary. Static proofs and shared packed tests still apply everywhere.
+
+Keep an eye on linked size and cache pressure. The guard expressions, packed handler variants and optional wide table have a cost. Fewer exact tags do not by themselves establish a speedup.
+
 ### Routine, loop and interrupt effects
 
 `v2regen regen --effect-report effects.json` adds a diagnostic to a full generation. It inspects the original typed operations before packing and sharing. Reports use decimal guest PCs and the M and X status bits. The source digest identifies the generation.
@@ -480,6 +515,10 @@ other callback needs service.
 A scheduler that owns the execution checkpoint can also opt into [APU zero waits](../runtime/docs/API_REFERENCE.md#apu-zero-waits). The callback runs on the taken edge. The next lap still reads the device.
 
 ### Clocked loop prefixes
+
+Use compact code with `--clock-hints -floops -fno-entries` and a runtime with full block history. Eliding intermediate entries would conflict with the scheduling contract. Add `--clock-counters` for empty count loops, repeated accumulator shifts and paired video-port stores ending in a unit step and a nonzero backedge. The owner must charge the elapsed guest time even for an empty delay. Shifts preserve carry, the narrow accumulator's high byte and the counter's final flags. A refused reservation follows the original native or packed path.
+
+The video path also requires `SNESRECOMP_BLOCK_CLOCK_VRAM=1` and a reservation that ends before any video observation. It checks the mapping, observers, increment mode and remapping before reserving time. A byte fill can use the platform transfer helper. Word stores preserve the extra write to `$211A`. In a nested countdown only the proven inner loop is batched.
 
 Combine `-floops`, compact shipping, `--clock-hints` and `--clock-header`
 with the [runtime reservation contract](../runtime/docs/API_REFERENCE.md#clocked-loop-reservations).

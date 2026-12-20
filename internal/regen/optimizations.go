@@ -228,11 +228,15 @@ func writeOptimizationManifest(path string, p optimization.Plan, r Report, c *co
 // can be distinguished. Keep local paths and observed game data out.
 func (o Options) additionalSettings() map[string]any {
 	values := map[string]any{
-		"clock-hints":   o.ClockHints,
-		"clock-windows": o.ClockWindows,
-		"clock-coarse":  o.ClockCoarse,
-		"no-hle-hooks":  o.NoHLEHooks,
-		"ship-hooks":    o.ShipHooks, "rdnmi-read-sites": o.RdnmiReadSites,
+		"clock-hints":    o.ClockHints,
+		"clock-windows":  o.ClockWindows,
+		"clock-coarse":   o.ClockCoarse,
+		"clock-guards":   o.ClockGuards,
+		"clock-shared":   o.ClockShared,
+		"clock-wide":     o.ClockWide,
+		"clock-counters": o.ClockCounters,
+		"no-hle-hooks":   o.NoHLEHooks,
+		"ship-hooks":     o.ShipHooks, "rdnmi-read-sites": o.RdnmiReadSites,
 		"experimental-native-hotpaths":        o.ExperimentalNativeHotPaths,
 		"experimental-native-regions":         o.ExperimentalNativeRegions,
 		"experimental-native-short-runs":      o.ExperimentalNativeShortRuns,

@@ -7,6 +7,7 @@
 #include "recomp_hw.h"
 #include "snes/ppu.h"
 #include "snes/snes.h"
+#include "clock_vram_internal.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -240,6 +241,75 @@ static void irq_registers(CpuState cpu) {
 #endif
 }
 
+static unsigned grant, reservations;
+static unsigned reserve_test_laps(CpuState *cpu, const uint32 *heads,
+                                  unsigned length, unsigned trips) {
+    CHECK(cpu && length == 1u && heads[0] == 0x813000u && trips == 256u);
+    ++reservations;
+    return grant;
+}
+
+/* Compare the entire PPU, including latch and dirty-bit state. An
+ * incorrect second word write can pass when VRAM starts out zero. */
+static void clock_vram(CpuState cpu) {
+    static const uint32 heads[] = {0x813000u};
+    Ppu *start = malloc(sizeof(Ppu)), *ref = malloc(sizeof(Ppu));
+    CHECK(start && ref);
+    memset(g_ppu->vram, 0x93, sizeof g_ppu->vram);
+    g_ppu->vramIncrement = 1u;
+    g_ppu->vramIncrementOnHigh = true;
+    g_ppu->vramRemapMode = 0;
+    g_ppu->vramPointer = 0xfffcu;
+    *start = *g_ppu;
+    cpu.DB = 0x80u;
+    for (unsigned m = 0; m < 2; ++m) {
+        cpu.m_flag = (uint8)m;
+        for (unsigned k = 0; k < 4; ++k) {
+            cpu.A = k == 0 ? 0 : 0xa735u;
+            grant = k == 1 ? 0 : k == 2 ? 3 : 256;
+            *g_ppu = *start;
+            g_main_cpu_cycles_estimate = 0;
+            for (unsigned i = 0; i < grant; ++i) {
+                if (m) {
+                    cpu_write8(&cpu, cpu.DB, 0x2118, (uint8)cpu.A);
+                    cpu_write8(&cpu, cpu.DB, 0x2119, (uint8)cpu.A);
+                } else {
+                    cpu_write16(&cpu, cpu.DB, 0x2118, cpu.A);
+                    cpu_write16(&cpu, cpu.DB, 0x2119, cpu.A);
+                }
+            }
+            *ref = *g_ppu;
+            const uint64 cycles = g_main_cpu_cycles_estimate;
+            *g_ppu = *start;
+            g_main_cpu_cycles_estimate = reservations = 0;
+            CHECK(sr_reserve_vram_stores(&cpu, heads, 1, 256, reserve_test_laps) == grant);
+            CHECK(reservations == 1 && cycles == g_main_cpu_cycles_estimate);
+            CHECK(!memcmp(g_ppu, ref, sizeof *ref));
+        }
+    }
+    for (unsigned i = 0; i < 8; ++i) {
+        *g_ppu = *start;
+        switch (i) {
+        case 0: g_ppu->vramIncrementOnHigh = false; break;
+        case 1: g_ppu->vramIncrement = 32; break;
+        case 2: g_ppu->vramRemapMode = 1; break;
+        case 3: g_snes_register_write_hook = observe; break;
+        case 4: g_sr_runner_event_mask = SR_EVENT_MASK_REGISTER_ACCESS; break;
+        case 5: g_sr_runner_event_mask = SR_EVENT_MASK_MEMORY_WRITE; break;
+        case 6: cpu.DB = 0x7e; break;
+        case 7: cpu.DB = 0; cpu.emulation = 1; break;
+        }
+        *ref = *g_ppu;
+        g_main_cpu_cycles_estimate = reservations = 0;
+        CHECK(!sr_reserve_vram_stores(&cpu, heads, 1, 256, reserve_test_laps));
+        CHECK(!reservations && !g_main_cpu_cycles_estimate && !memcmp(g_ppu, ref, sizeof *ref));
+        g_snes_register_write_hook = NULL;
+        g_sr_runner_event_mask = 0;
+    }
+    free(ref);
+    free(start);
+}
+
 int main(void) {
     uint8 *ram = calloc(1, 0x20000);
     CHECK(ram);
@@ -255,6 +325,7 @@ int main(void) {
     poll(&cpu);
     transfers(&cpu);
     irq_registers(cpu);
+    clock_vram(cpu);
     snes_free(g_snes);
     free(ram);
     return 0;

@@ -512,12 +512,12 @@ SR_DEFINE_CLOCK_LOOP(checkpoint, reserve_loop)
 
 The callback receives the ordered block PCs for one lap, before the first
 marker fires. All laps have the same path, M/X, D and DB. Return zero
-without effects when the path needs a device, interrupt, wait or another
-observer. The wrapper already rejects an inactive owner, nested execution
+without effects when an interrupt, wait or other device observation needs
+to run first. The wrapper already rejects an inactive owner, nested execution
 and block, register or memory-write subscriptions. On success return
 a count between two and `trips` inclusive. The wrapper publishes the
 corresponding PC history. No guest instruction in the accepted prefix
-may call out, suspend or fail. The owner must account for every head
+may invoke an observer, suspend or fail. Account for every head
 including any adapter-specific position tracking.
 
 For a scheduler retiring the previous block, price the incoming block
@@ -530,6 +530,24 @@ Clear the limit to invalidate it. `sr_gsu_try_deadline` charges a single
 span. `sr_gsu_try_repeats` admits only whole laps strictly before the
 deadline. Both update the live counter immediately and leave it unchanged
 on refusal.
+
+With `--clock-counters` the same callback also handles register delays
+and counted accumulator shifts. A counter starting at zero wraps through
+256 or 65,536 laps. Charge all accepted laps, even if no result survives.
+The helper preserves the final carry from a shift and sets N and Z from
+the counter. A partial grant resumes at the ordinary loop head so the
+next event can interrupt the remaining work.
+
+Leave `SNESRECOMP_BLOCK_CLOCK_VRAM` at zero unless the owner can reserve
+whole laps strictly before **every** video observation, including scanout,
+HDMA, interrupts and port callbacks. Setting it to one also permits
+`--clock-counters` to group repeated stores to `$2118` then `$2119`.
+The runtime checks the data bank, observers, increment on the high port,
+unit increment and no remapping before asking for time. Byte stores can
+use the platform's fixed-source VRAM path. Word stores still write
+`$2118, $2119, $2119, $211A` in order, preserving the second word's low
+byte and the Mode 7 control register effect. Any refusal leaves the
+ordinary instructions and checkpoints in place.
 
 ### Deferred Super FX work and HDMA estimates
 

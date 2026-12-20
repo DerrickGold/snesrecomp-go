@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/DerrickGold/snesrecomp-go/internal/cfg"
+	"github.com/DerrickGold/snesrecomp-go/internal/codegen"
+	"github.com/DerrickGold/snesrecomp-go/internal/ir"
 )
 
 // Host callbacks ask for the guest's position, which is the PC of the block
@@ -65,6 +67,12 @@ var literalWindowPosition = regexp.MustCompile(literalClockPosition.String() +
 // the block identities used for outlining, sharing or dispatch. Dynamic
 // positions, packed interiors and PCs without a hint keep the normal hook.
 func ClockPositions(source string, tags map[uint32]uint8) string {
+	return GuardedClockPositions(source, tags, nil)
+}
+
+// GuardedClockPositions uses the live state before the first access. Never
+// apply an entry-state predicate to a window that has private CPU locals.
+func GuardedClockPositions(source string, tags map[uint32]uint8, guards map[uint32]ir.ClockGuard) string {
 	if len(tags) == 0 {
 		return source
 	}
@@ -87,6 +95,10 @@ func ClockPositions(source string, tags map[uint32]uint8) string {
 			return line[:at] + fmt.Sprintf("0x%08X", token) + line[at+8:]
 		}
 		open := strings.IndexByte(line, '(')
-		return line[:open] + "_clocked" + line[open:at] + fmt.Sprintf("0x%08Xu);", token)
+		operand := fmt.Sprintf("0x%08Xu", token)
+		if g := guards[uint32(pc)]; g.Inputs != 0 && token>>31 != 0 {
+			operand = codegen.GuardedClockToken(g.Inputs, operand, fmt.Sprintf("%du", g.Limit))
+		}
+		return line[:open] + "_clocked" + line[open:at] + operand + ");"
 	})
 }

@@ -15,6 +15,9 @@ func (c *CompactCatalog) CountedLoopHelper(p *ir.CountedLoop, lastPC uint32, hea
 	if clocked && (len(heads) != len(p.Nodes) || len(heads) > 8 || heads[len(heads)-1] != lastPC) {
 		return ""
 	}
+	if p.Clock != nil {
+		return c.clockCounterHelper(p, heads)
+	}
 	mode := "SNESRECOMP_BLOCK_TRACE_MODE == SNESRECOMP_BLOCK_TRACE_LATEST"
 	if clocked {
 		mode = "(" + mode + " || (SNESRECOMP_BLOCK_CLOCK_LOOPS && SNESRECOMP_BLOCK_CLOCK_INLINE && SNESRECOMP_BLOCK_CLOCK_HINTS && SNESRECOMP_BLOCK_TRACE_MODE == SNESRECOMP_BLOCK_TRACE_FULL && !SNESRECOMP_BLOCK_TRACE_AUX && !SNESRECOMP_REVERSE_DEBUG))"

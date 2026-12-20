@@ -697,6 +697,13 @@ bool sr_interrupt_stack_ready(const CpuState *cpu) {
 #endif
 }
 
+#if SNESRECOMP_BLOCK_CLOCK_LOOPS && SNESRECOMP_BLOCK_CLOCK_VRAM
+#include "clock_vram_internal.h"
+unsigned sr_clock_try_vram(CpuState *cpu, const uint32 *heads, unsigned length, unsigned trips) {
+    return sr_reserve_vram_stores(cpu, heads, length, trips, sr_clock_try_loop);
+}
+#endif
+
 /* Only pure register setup is grouped. Do not enter this path for
  * $2100, APU, WRAM ports or DMA/HDMA start. No callback can see a
  * partially updated CPU or a precharged transfer. */

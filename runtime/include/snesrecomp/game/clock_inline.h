@@ -149,12 +149,14 @@ void sr_clock_checkpoint_try(CpuState *cpu, uint32 token);
 #endif
 
 #if SNESRECOMP_BLOCK_CLOCK_LOOPS
-/* Only for proved, synchronous, observer-free WRAM loops. The caller
- * supplies one exact lap in execution order, with stable M/X, D and DB.
+/* Only for proved, synchronous, observer-free register or WRAM loops.
+ * BLOCK_CLOCK_VRAM additionally requires stopping before every video
+ * observation. The caller supplies one exact lap in execution order,
+ * with stable M/X, D and DB.
  * reserve_fn validates the whole path, including the incoming charge,
  * authorizes a prefix of 2..trips laps and leaves the last head pending.
  * On refusal it returns zero with no effects. Nothing in a successful
- * prefix can suspend, invoke the runtime or fail after authorization.
+ * prefix can suspend, invoke an observer or fail after authorization.
  * Only the last ring's worth of PCs survives. Skip whole overwritten
  * laps but advance the cursor by exactly the same unsigned distance. */
 #define SR_DEFINE_CLOCK_LOOP(owner_fn, reserve_fn)                            \

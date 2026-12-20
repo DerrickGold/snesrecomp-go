@@ -362,6 +362,10 @@ These flags are available in `v2regen regen`. The project driver also accepts
 `--promote-budget` and `--promote-list` on `snesbuild regen` and `snesbuild all`.
 The project driver resolves these paths relative to `--root`.
 
+Clock optimizations are opt-in. No optimization level or compact profile
+enables them. Ports with a scheduler can start with [clock hints](docs/ANALYSIS_USAGE.md#checkpoint-clock-hints)
+and select individual refinements below. The reporting flags work independently.
+
 | Flags | Use |
 | --- | --- |
 | `--banks LIST` | Limit regular generation to comma-separated hexadecimal banks. Incompatible with compact generation. |
@@ -370,6 +374,10 @@ The project driver resolves these paths relative to `--root`.
 | `--clock-windows` | Experimentally lower branching WRAM loops into [resumable clock windows](docs/ANALYSIS_USAGE.md#resumable-clock-windows). Requires compact shipping, `-floops`, `--clock-hints`, a matching clock header and an adapter that can grant a bounded interval. |
 | `--clock-hints` | Add [checkpoint clock hints](docs/ANALYSIS_USAGE.md#checkpoint-clock-hints) to literal native and packed block entries. Requires `--clock-header`. Enable `SNESRECOMP_BLOCK_CLOCK_HINTS=1` in the runtime and port to consume them. |
 | `--clock-coarse` | Experimental. Make the clock hints [a constant block cost and an exact-checkpoint bit](docs/ANALYSIS_USAGE.md#coarse-clock-hints) instead of a timing row. Requires `--clock-hints`; not with `--clock-windows`. |
+| `--clock-guards` | Refine [coarse device checks](docs/ANALYSIS_USAGE.md#guarded-and-shared-checkpoints) with IR bounds and live register guards on native and packed entries. Requires `--clock-coarse`. |
+| `--clock-shared` | Use a constant checkpoint cost in a shared compact helper only when all callers agree with the full estimator. Requires compact code and `--clock-coarse`. |
+| `--clock-wide` | Add the optional `sr_clock_wide_cost` retirement lookup for long blocks. Requires `--clock-coarse`. |
+| `--clock-counters` | Batch [countdowns, shifts and video stores](docs/ANALYSIS_USAGE.md#clocked-loop-prefixes) within a scheduler grant. Requires compact code, `-floops`, `--clock-hints` and full block history (`-fno-entries`). |
 | `--effect-report FILE` | Export [routine, loop and interrupt effects](docs/ANALYSIS_USAGE.md#routine-loop-and-interrupt-effects) and cost formulas for a full generation. |
 | `--clock-report FILE` | Export [estimated 65C816 block costs](docs/ANALYSIS_USAGE.md#guest-clock-estimates) to JSON for a full regeneration. Diagnostic only. |
 | `--loop-region-report FILE` | Write the [cross-function loop graph](docs/ANALYSIS_USAGE.md#cross-function-loops) as JSON for a full regeneration. Works with native and packed bodies. |

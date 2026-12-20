@@ -13,6 +13,7 @@ type CountedLoop struct {
 	// Step identifies the final counter update. A trailing compare may
 	// supply carry to the next iteration, so it stays in the loop by default.
 	Step     int
+	Clock    *ClockCounter // A clock-owner reservation is mandatory when set.
 	Fill     *LoopFill
 	Counter  Reg
 	Delta    int
@@ -152,6 +153,13 @@ func (p *CountedLoop) fill() *LoopFill {
 }
 
 func (f RoutineFlow) CountedLoopAt(root int) *CountedLoop {
+	return f.countedLoopAt(root, false)
+}
+
+// Both proofs require the same local path, exit and width invariants.
+// The clock-only recognizer validates every operand as a complete loop
+// instead of using the WRAM cursor to prove individual accesses.
+func (f RoutineFlow) countedLoopAt(root int, clockOnly bool) *CountedLoop {
 	if root < 0 || root >= len(f.Blocks) {
 		return nil
 	}
@@ -174,7 +182,14 @@ func (f RoutineFlow) CountedLoopAt(root int) *CountedLoop {
 		}
 		b := f.Blocks[i]
 		p.Nodes = append(p.Nodes, i)
+		if clockOnly && b.Exit.Indexed != nil {
+			return nil
+		}
 		for _, ins := range b.Instructions[:n] {
+			p.Body = append(p.Body, ins)
+			if clockOnly {
+				continue
+			}
 			reads, valid := f.scalarInstruction(ins, true)
 			if !valid || !cursor.append(&p.Memory, ins, reads) {
 				return nil
@@ -184,20 +199,26 @@ func (f RoutineFlow) CountedLoopAt(root int) *CountedLoop {
 					return nil
 				}
 			}
-			p.Body = append(p.Body, ins)
 		}
 		if len(b.Exit.Edges) == 1 {
 			i = b.Exit.Edges[0].Target
 			continue
 		}
 		p.Exit = b.Exit.Edges[0].Target
-		if b.Exit.Edges[1].Target != root || !p.induction(b.Instructions[n][0].(CondBranch)) {
+		if b.Exit.Edges[1].Target != root {
 			return nil
 		}
 		for _, id := range p.Nodes {
 			if p.Exit == id {
 				return nil
 			}
+		}
+		br := b.Instructions[n][0].(CondBranch)
+		if clockOnly {
+			return p.clockCounter(br)
+		}
+		if !p.induction(br) {
+			return nil
 		}
 		break
 	}

@@ -17,8 +17,8 @@ import (
 
 func TestClockWrappedFetchGeneration(t *testing.T) {
 	// 41 LDA immediates, the last with its operand at $7e:0000.
-	// The following RTL needs its own checkpoint. The first row ends
-	// outside the linear bank extent but falls through within the bank.
+	// The following RTL needs its own checkpoint. The 656-clock price
+	// also exercises the wide path for an untagged checkpoint.
 	for _, packed := range []bool{false, true} {
 		opts := promotedOptions(t, map[uint32][]byte{
 			0x8000: {0x22, 0xaf, 0xff, 0x7e, 0x60}, // JSL $7e:ffaf / RTS
@@ -34,7 +34,7 @@ func TestClockWrappedFetchGeneration(t *testing.T) {
 		}
 		opts.PromotedReport = ""
 		opts.ClockHeader = filepath.Join(t.TempDir(), "clock.h")
-		opts.ClockHints, opts.ClockCoarse = true, true
+		opts.ClockHints, opts.ClockCoarse, opts.ClockGuards, opts.ClockWide = true, true, true, true
 		opts.CompactCode = packed
 		if packed {
 			opts.Optimization.Overrides = []string{"packed-runs"}
@@ -49,6 +49,8 @@ func TestClockWrappedFetchGeneration(t *testing.T) {
 		checkClockC(t, string(h), `
 			check(0x7effaf,0x7e0001,3,0,0,656,41);
 			check(0x7e0001,0,3,0,0,44,1);
+			assert(sr_clock_wide_cost(0x7effaf,0x7e0001,3,0,0,&cost) && cost == 656);
+			assert(!sr_clock_wide_cost(0x7effaf,0x7f0001,3,0,0,&cost));
 		`)
 	}
 }
@@ -109,6 +111,7 @@ func TestClockBranchAtBankWrap(t *testing.T) {
 	if err != nil || !strings.Contains(h, "#define SR_CLOCK_VECTORS 1") {
 		t.Fatalf("expected vector timing: %v", err)
 	}
+	h = wideClockHeader(h, map[uint32]uint32{0xc4ffde: 600, 0xffffdf: 600}, rows)
 	var checks strings.Builder
 	for _, tc := range []struct{ pc, fall uint32 }{{0xc4ffde, 0xc40000}, {0xffffdf, 0xff0001}} {
 		token := tc.pc | uint32(tags[tc.pc])<<24
@@ -120,6 +123,7 @@ func TestClockBranchAtBankWrap(t *testing.T) {
 			fmt.Fprintf(&checks, `
 				check(%[1]d,%[2]d,0,0,0,%[3]d,33);
 				assert(sr_clock_try_span(%[4]du,%[2]d,0,0,0,&cost) && cost==%[3]d);
+				assert(sr_clock_wide_cost(%[1]d,%[2]d,0,0,0,&cost) && cost==%[3]d);
 			`, tc.pc, next, cost, token)
 		}
 	}

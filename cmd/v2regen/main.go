@@ -934,6 +934,10 @@ func regenerate(args []string) error {
 	romReadHintsOnly := flags.Bool("rom-read-hints-only", false, "stop before C emission after writing --rom-read-hints")
 	optimizationReport := flags.String("optimization-report", "", "write compact sites, proof decisions, hook contexts and locality hints to JSON")
 	effectReport := flags.String("effect-report", "", "write conservative routine, loop and interrupt effects to JSON")
+	clockCounters := flags.Bool("clock-counters", false, "reserve proven count, shift and video loops through the clock owner (requires compact code, --clock-hints, -floops and -fno-entries)")
+	clockGuards := flags.Bool("clock-guards", false, "refine --clock-coarse device checks using proven index bounds and runtime guards")
+	clockWide := flags.Bool("clock-wide", false, "add a full-cost lookup for long blocks to the coarse clock header")
+	clockShared := flags.Bool("clock-shared", false, "preserve coarse checkpoint costs through shared compact argument records")
 	clockWindows := flags.Bool("clock-windows", false, "compile resumable WRAM loops with precise block deadlines (requires --clock-hints, compact code and -floops)")
 	clockHints := flags.Bool("clock-hints", false, "embed clock table hints in literal block checkpoints (requires --clock-header)")
 	clockCoarse := flags.Bool("clock-coarse", false, "embed a constant block cost and an exact-checkpoint bit in the hints instead of timing rows (requires --clock-hints)")
@@ -1128,6 +1132,10 @@ func regenerate(args []string) error {
 		ClockHints:                    *clockHints,
 		ClockWindows:                  *clockWindows,
 		EffectReport:                  *effectReport,
+		ClockCounters:                 *clockCounters,
+		ClockGuards:                   *clockGuards,
+		ClockShared:                   *clockShared,
+		ClockWide:                     *clockWide,
 		ClockCoarse:                   *clockCoarse,
 		PromotedReport:                promotion.PromotedReport,
 		ProgramReport:                 promotion.ProgramReport,

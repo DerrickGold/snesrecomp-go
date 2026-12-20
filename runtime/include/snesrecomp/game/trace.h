@@ -123,6 +123,9 @@ static inline void cpu_trace_block_clocked(CpuState *cpu, uint32 token) {
 
 #if SNESRECOMP_BLOCK_CLOCK_LOOPS
 unsigned sr_clock_try_loop(CpuState *cpu, const uint32 *heads, unsigned length, unsigned trips);
+#if SNESRECOMP_BLOCK_CLOCK_VRAM
+unsigned sr_clock_try_vram(CpuState *cpu, const uint32 *heads, unsigned length, unsigned trips);
+#endif
 #endif
 
 #if SNESRECOMP_BLOCK_CLOCK_WINDOWS && SNESRECOMP_BLOCK_CLOCK_INLINE && \

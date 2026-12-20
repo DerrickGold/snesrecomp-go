@@ -1,4 +1,4 @@
-# 3132 forms, 37 operation types, 136 functions with explicit IR type checks
+# 3132 forms, 37 operation types, 139 functions with explicit IR type checks
 # See docs/IR_OPERATION_AUDIT.md for the probes, operands and limitations.
 # All (+), some (~), or no (-) sampled instruction forms containing the operation.
 Operation                 Forms  EPHTDWCLSQABFXMNGR
@@ -439,11 +439,14 @@ ir/call_proofs.go proveAccess = IncMem IncReg Read Transfer Write WriteReg
 ir/call_stack.go CallStackOp = PullReg PushReg
 ir/callback_loop.go callbackBounds = Read Transfer Write
 ir/callback_loop.go callbackComponent = Alu Call CondBranch IncMem Write
+ir/clock_counter.go clockCounter = IncReg
+ir/clock_counter.go vramStore = ReadReg Write
+ir/clock_guard.go Observe = Alu BitTest ConstI ExchangeAccumulatorBytes IncMem IncReg Nop PullReg Push PushReg Read ReadReg RepFlags SepFlags SetFlag SetNZ Shift Transfer Write WriteReg
 ir/clock_region.go ClockBody = CondBranch Goto
 ir/clock_region.go clockBounds = IncMem PullReg PushReg Read SepFlags Transfer Write
 ir/compact_state.go specialize = Alu BitTest BlockMove ConstI Nop Read ReadReg RepFlags SepFlags SetFlag SetNZ Shift ShiftRun Transfer Write WriteReg
 ir/copy_loops.go ClassifyCopyLoop = Alu CondBranch ConstI IncReg Nop Read ReadReg SetNZ Write WriteReg
-ir/counted_loop.go CountedLoopAt = CondBranch IncReg
+ir/counted_loop.go countedLoopAt = CondBranch IncReg
 ir/counted_loop.go fill = ConstI IncReg ReadReg Write
 ir/counted_loop.go induction = Alu ConstI IncReg ReadReg
 ir/decision.go checkScalarInstruction = Alu BitTest ConstI IncMem IncReg Read ReadReg SetFlag SetNZ Shift ShiftRun Transfer Write WriteReg

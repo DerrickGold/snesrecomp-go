@@ -120,6 +120,11 @@ type Options struct {
 	RegionReport                string
 	LoopRegionReport            string
 	EffectReport                string
+	ClockCounters               bool
+	ClockGuards                 bool
+	ClockShared                 bool
+	ClockWide                   bool
+	clockWide                   map[uint32]uint32
 	ClockReport                 string
 	ClockHeader                 string
 	ClockHints                  bool
@@ -273,6 +278,7 @@ type repository struct {
 	compactShipping                    bool
 	compactCode                        bool
 	clockHints                         bool
+	clockCounters                      bool
 	clockWindows                       bool
 	inventoryRegions                   bool
 	inventoryLoops                     bool
@@ -370,6 +376,18 @@ func Run(options Options) (Report, error) {
 	}
 	if options.ROMReadHints != "" && options.OnlyBanks != nil {
 		return Report{}, fmt.Errorf("--rom-read-hints requires whole-ROM discovery")
+	}
+	if options.ClockCounters && (!options.ClockHints || !options.CompactCode) {
+		return Report{}, fmt.Errorf("--clock-counters requires --clock-hints and compact code")
+	}
+	if options.ClockGuards && !options.ClockCoarse {
+		return Report{}, fmt.Errorf("--clock-guards requires --clock-coarse")
+	}
+	if options.ClockWide && !options.ClockCoarse {
+		return Report{}, fmt.Errorf("--clock-wide requires --clock-coarse")
+	}
+	if options.ClockShared && (!options.ClockCoarse || !options.CompactCode) {
+		return Report{}, fmt.Errorf("--clock-shared requires --clock-coarse and compact code")
 	}
 	if options.EffectReport != "" && (options.OnlyBanks != nil || options.ROMReadHintsOnly) {
 		return Report{}, fmt.Errorf("--effect-report requires full regeneration")
@@ -523,6 +541,12 @@ func Run(options Options) (Report, error) {
 	semantic, semanticErr := codegen.ParseSemanticOptions(options.ExperimentalSemanticIR)
 	if semanticErr != nil {
 		return Report{}, semanticErr
+	}
+	if options.ClockCounters && semantic.Entries {
+		return Report{}, fmt.Errorf("--clock-counters requires full block history, use -fno-entries")
+	}
+	if options.ClockCounters && !semantic.Loops {
+		return Report{}, fmt.Errorf("--clock-counters requires -floops")
 	}
 	if options.ClockWindows && !semantic.Loops {
 		return Report{}, fmt.Errorf("--clock-windows requires -floops")
@@ -694,6 +718,7 @@ func Run(options Options) (Report, error) {
 	repo.compactCode = options.CompactCode
 	repo.clockHints = options.ClockHints
 	repo.clockWindows = options.ClockWindows
+	repo.clockCounters = options.ClockCounters
 	repo.inventoryRegions = options.RegionReport != ""
 	repo.inventoryLoops = options.LoopRegionReport != "" || semantic.RegionState || semantic.AlgorithmIR
 	repo.shareIRRoutines = options.ShareIRRoutines
@@ -1198,7 +1223,7 @@ func Run(options Options) (Report, error) {
 	// Checkpoint hints participate in the emitted hash, never guest identity.
 	var clockSource string
 	if options.ClockHeader != "" {
-		clockRows, err := clockBlocks(results)
+		clockRows, err := clockBlocksWithProofs(results, options.ClockGuards)
 		if err != nil {
 			return report, err
 		}
@@ -1216,6 +1241,9 @@ func Run(options Options) (Report, error) {
 		if options.ClockCoarse {
 			clockSource = coarseClockHeader(clockSource)
 			options.clockCoarse = clockRows
+			if options.ClockWide {
+				options.clockWide = make(map[uint32]uint32)
+			}
 		}
 	}
 	files, changed, unresolved, oversized, err := repo.writeOutputs(options, results)
@@ -1233,6 +1261,9 @@ func Run(options Options) (Report, error) {
 	report.OutlinedEntries = repo.outlinedEntries
 	report.SharedReturnSites = repo.sharedReturnSites
 	if options.ClockHeader != "" {
+		if options.ClockWide {
+			clockSource = wideClockHeader(clockSource, options.clockWide, options.clockCoarse)
+		}
 		if _, err := writeIfChanged(options.ClockHeader, clockSource); err != nil {
 			return report, err
 		}
@@ -2315,6 +2346,7 @@ func (repo *repository) emitFunctions(jobs int, only map[byte]struct{}) (map[byt
 		repo.compactCatalog.Semantic = repo.semantic
 		repo.compactCatalog.ClockHints = repo.clockHints
 		repo.compactCatalog.ClockWindows = repo.clockWindows
+		repo.compactCatalog.ClockCounters = repo.clockCounters
 		repo.compactCatalog.IndexedReturns = repo.indexedReturns
 		repo.compactCatalog.ScriptCallSites = repo.scriptCallSites
 		repo.compactCatalog.ScriptPublicEntries = repo.scriptPublicEntries
