@@ -34,7 +34,7 @@ func TestLiftLoopLayout(t *testing.T) {
 		t.Fatal(p.Loops)
 	}
 	l := p.Loops[0]
-	if l.Header != 0 || l.Latch != 0 || l.Step != 2 || l.Induction == nil || *l.Induction != (Induction{Reg: x, Max: 10, Stride: 2}) {
+	if l.Header != 0 || l.Latch != 0 || l.Step != 2 || l.InductionMiss != "" || l.Induction == nil || *l.Induction != (Induction{Reg: x, Max: 10, Stride: 2}) {
 		t.Fatalf("%+v", l)
 	}
 	if !slices.Contains(l.Patterns, "scatter") || len(l.Views) != 2 || *l.Views[0].Bank != bank {
@@ -48,7 +48,7 @@ func TestLiftLoopLayout(t *testing.T) {
 	}
 	// A post-tuning write can invalidate the recurrence even if layout is unchanged.
 	g.Nodes[0].Body[0][1] = ir.WriteReg{Reg: x, Src: v}
-	if l := g.Lift().Loops[0]; l.Induction != nil || l.Views[1].Stride != 0 {
+	if l := g.Lift().Loops[0]; l.Induction != nil || l.InductionMiss != "latch-index-write" || l.Views[1].Stride != 0 {
 		t.Fatal(l)
 	}
 }
@@ -75,13 +75,13 @@ func TestLiftNestedEffects(t *testing.T) {
 	}
 	leaf := &g.Nodes[len(g.Nodes)-1]
 	leaf.Body[0][0] = ir.IncReg{Reg: ir.X, Delta: 1}
-	if g.Lift().Loops[0].Induction != nil {
+	if l := g.Lift().Loops[0]; l.Induction != nil || l.InductionMiss != "callee-index-write" {
 		t.Fatal("missed conflicting write in grandchild")
 	}
 	leaf.Body[0][0] = ir.Nop{}
 	leaf.StateBarrier = true
 	p = g.Lift()
-	if !p.Functions[0].Effects.Unknown || !p.Loops[0].Effects.Unknown || p.Loops[0].Induction != nil {
+	if !p.Functions[0].Effects.Unknown || !p.Loops[0].Effects.Unknown || p.Loops[0].Induction != nil || p.Loops[0].InductionMiss != "unknown-effects" {
 		t.Fatal("unknown effect did not propagate")
 	}
 }
@@ -128,5 +128,61 @@ func TestLiftTypedExpressions(t *testing.T) {
 	}
 	if !(0 < add && add < rotate && rotate < opaque && opaque < transfer) {
 		t.Fatal(values)
+	}
+}
+
+func TestLocalMemoryMiss(t *testing.T) {
+	x := ir.X
+	v := ir.Value{ID: 1}
+	target := ir.SegRef{Kind: ir.Direct, Index: &x}
+	for _, tc := range []struct {
+		reason string
+		ops    []ir.Op
+	}{
+		{"", []ir.Op{ir.ReadReg{Reg: ir.A, Out: v}, ir.Write{Seg: target, Width: 1, Src: v}}},
+		{"bank-range", []ir.Op{ir.ReadReg{Reg: ir.A, Out: v}, ir.Write{Seg: ir.SegRef{Kind: ir.AbsoluteBank, Offset: 0xfffd, Index: &x}, Width: 1, Src: v}}},
+		{"no-store", []ir.Op{ir.Read{Seg: target, Width: 1, Out: v}, ir.WriteReg{Reg: ir.A, Src: v}}},
+		{"instruction", []ir.Op{ir.PushReg{Reg: ir.A}}},
+	} {
+		b := block(0x8000)
+		b.Body = [][]ir.Op{tc.ops, {ir.IncReg{Reg: x, Delta: 1}}, highCompare(x, 12, 2), {ir.CondBranch{Flag: ir.ZF}}}
+		u := unit(b, ret(0x8050, false))
+		link(u, 0, 1, ir.FlowNext)
+		link(u, 0, 0, ir.FlowTaken)
+		g := discover(t, u)
+		g.MemoryPlans(true)
+		c := g.Loops[0].Check
+		if c.MemoryMiss != tc.reason || (c.Result == "memory") != (tc.reason == "") {
+			t.Errorf("wanted %q, got %+v", tc.reason, c)
+		}
+		if tc.reason == "bank-range" && (c.MemoryAccess == nil || c.MemoryAccess.Offset != 0xfffd || c.MemoryAccess.Extra != 11 || !c.MemoryAccess.Write || c.MemoryAccess.Index != x) {
+			t.Errorf("wrong access: %+v", c.MemoryAccess)
+		}
+		if tc.reason == "instruction" && (c.MemoryBlock != 0x8000 || !slices.Equal(c.MemoryOps, []string{"ir.PushReg"})) {
+			t.Error(c)
+		}
+	}
+}
+
+// The countdown bounds Y but does not supply a constant trip count for X.
+func TestSecondaryCursorMiss(t *testing.T) {
+	x := ir.X
+	v := ir.Value{ID: 1}
+	b := block(0x8000)
+	b.Body = [][]ir.Op{
+		{ir.ReadReg{Reg: ir.A, Out: v}, ir.Write{Seg: ir.SegRef{Kind: ir.AbsoluteBank, Index: &x, Offset: 0x180}, Width: 2, Src: v}},
+		{ir.IncReg{Reg: x, Delta: 2}},
+		{ir.IncReg{Reg: ir.Y, Delta: -1}},
+		{ir.CondBranch{Flag: ir.ZF}},
+	}
+	u := unit(b, ret(0x8050, false))
+	link(u, 0, 1, ir.FlowNext)
+	link(u, 0, 0, ir.FlowTaken)
+	g := discover(t, u)
+	g.MemoryPlans(true)
+	c := g.Loops[0].Check
+	if c.Secondary == nil || *c.Secondary != (CursorCheck{x, 2, "dynamic-trip-count"}) ||
+		c.MemoryMiss != "bank-range" || c.MemoryAccess == nil || c.MemoryAccess.Changed || c.MemoryAccess.Extra != 65535 {
+		t.Fatalf("unexpected result %+v, cursor %+v, access %+v", c, c.Secondary, c.MemoryAccess)
 	}
 }

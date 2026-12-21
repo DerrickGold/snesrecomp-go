@@ -983,6 +983,38 @@ and `Program.Block(node)`. The latter builds an arithmetic expression DAG
 on demand. It keeps widths, carry, accumulator high bytes and ordered bus
 effects. The graph retains the original instructions and continuations.
 
+### Missed loop optimizations
+
+For a full compact shipping regeneration, combine `-O2 -falgorithm-ir`
+with `--loop-region-report loops.json`. Join `Algorithms.Loops[i]` to
+`Loops[i]` by array index within that report. Keep the owner, M/X widths
+and node ID when examining a failure. Several contexts may share one PC.
+
+* `Algorithms.Loops[i].InductionMiss` names the first condition that
+  prevented an induction proof. A nonzero `Step` alone is only a candidate.
+  A loop without a single header or latch need not be a counted loop.
+* `Loops[i].Check.Result` describes the call-loop decision or a selected
+  memory loop. With `region-memory`, inspect `MemoryMiss` separately.
+  For instance, `no-call` can coexist with `bank-range`. Covered headers
+  and blocks already belong to other plans. `no-net-writes` means that
+  the state planner found too few local writes to justify the live outputs.
+* `MemoryBlock` gives the rejected block start when available.
+  `MemoryOps` lists the types in the first rejected instruction.
+  `MemoryAccess` identifies a failed address check. Its `Extra` is the
+  maximum displacement above the entry register named by `Entry`, or
+  above zero when that field is empty. A value of 65535 can mean that
+  only the index width is known. `Changed` marks a possible earlier
+  change of the address base on a path to this operation.
+* `Secondary` explains a missing bound for the other index when a
+  counter was established. `Advance` sums same-direction updates across
+  branches and may overestimate any single lap. Match `Secondary.Index`
+  to `MemoryAccess.Index` before attributing an address failure to it.
+  Even with a known advance, the trip count can depend on entry state.
+
+These observations explain planning decisions. Other paths can still
+use partial regions, promoted code or hardware helpers. A site count
+does not establish execution frequency, saved work or a legal rewrite.
+
 ### Ordered device loops
 
 Use `-falgorithm-ir --loop-region-report loops.json` for discovery.

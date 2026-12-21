@@ -1,6 +1,7 @@
 package regions
 
 import (
+	"fmt"
 	"slices"
 
 	"github.com/DerrickGold/snesrecomp-go/internal/ir"
@@ -42,7 +43,17 @@ func (g *Graph) addMemoryLoops() {
 	var order []*Loop
 	for i := range g.Loops {
 		l := &g.Loops[i]
-		if len(l.Entries) == 1 && len(l.Calls) == 0 && len(l.Guards) == 0 && len(l.Exits) > 0 && len(l.Members) <= maxStateBlocks {
+		if len(l.Calls) != 0 || len(l.Guards) != 0 {
+			continue // separate call planner
+		}
+		switch {
+		case len(l.Entries) != 1:
+			l.Check.MemoryMiss = "entry-count"
+		case len(l.Exits) == 0:
+			l.Check.MemoryMiss = "no-exit"
+		case len(l.Members) > maxStateBlocks:
+			l.Check.MemoryMiss = "block-budget"
+		default:
 			order = append(order, l)
 		}
 	}
@@ -52,9 +63,12 @@ func (g *Graph) addMemoryLoops() {
 	for _, l := range order {
 		h := l.Entries[0]
 		if claimed[h] || lookups[g.Nodes[h].Owner] {
+			l.Check.MemoryMiss = "covered-header"
 			continue
 		}
-		if p := g.memoryLoop(l, claimed); p != nil {
+		p, miss := g.memoryLoop(l, claimed)
+		l.Check.MemoryMiss = miss
+		if p != nil {
 			for _, b := range p.Blocks {
 				claimed[b.Node] = true
 			}
@@ -64,14 +78,14 @@ func (g *Graph) addMemoryLoops() {
 	}
 }
 
-func (g *Graph) memoryLoop(l *Loop, claimed []bool) *StatePlan {
+func (g *Graph) memoryLoop(l *Loop, claimed []bool) (*StatePlan, string) {
 	head := l.Entries[0]
 	root := &g.Nodes[head]
 	p := &StatePlan{Owner: root.Owner, Header: head, Root: root.Start, PStack: root.PStack, PDepth: root.PDepth, Kind: "loop",
 		Memory: &MemoryPlan{}, Traversal: &TraversalPlan{}, Recovery: &RecoveryPlan{}}
 	for _, e := range l.Exits {
 		if e.Reason != "branch" {
-			return nil
+			return nil, "exit-kind"
 		}
 	}
 	ids := map[int]int{head: 0}
@@ -85,16 +99,26 @@ func (g *Graph) memoryLoop(l *Loop, claimed []bool) *StatePlan {
 	size := 0
 	for _, id := range l.Members {
 		n := &g.Nodes[id]
-		if claimed[id] || n.Owner != p.Owner || !sameStatus(root, n, true) || n.Start.M != root.Start.M || n.Start.X != root.Start.X {
-			return nil
+		if claimed[id] {
+			return nil, "covered-block"
+		}
+		if n.Owner != p.Owner || !sameStatus(root, n, true) || n.Start.M != root.Start.M || n.Start.X != root.Start.X {
+			return nil, "body-context"
 		}
 		b, _, ok := n.localStep(id, true)
 		if !ok {
-			return nil
+			l.Check.MemoryBlock = n.Start.Address
+			if len(b.effects) < len(b.Body) {
+				for _, op := range b.Body[len(b.effects)] {
+					l.Check.MemoryOps = append(l.Check.MemoryOps, fmt.Sprintf("%T", op))
+				}
+				return nil, "instruction"
+			}
+			return nil, "control-or-status"
 		}
 		size += len(b.Body)
 		if size > maxStateInstructions {
-			return nil
+			return nil, "instruction-budget"
 		}
 		for _, e := range b.effects {
 			p.Binary = p.Binary || e.Decimal
@@ -105,7 +129,7 @@ func (g *Graph) memoryLoop(l *Loop, claimed []bool) *StatePlan {
 			if !inside {
 				v := &g.Nodes[to]
 				if v.Owner != p.Owner || !sameStatus(root, v, true) || v.Start.M != root.Start.M || v.Start.X != root.Start.X || v.Start.Address>>16 != root.Start.Address>>16 {
-					return nil
+					return nil, "exit-context"
 				}
 				dst = seg.exit(to)
 			}
@@ -118,18 +142,21 @@ func (g *Graph) memoryLoop(l *Loop, claimed []bool) *StatePlan {
 		p.Blocks[ids[id]] = b
 	}
 	if len(p.Exits) == 0 {
-		return nil
+		return nil, "no-local-exit"
 	}
 	p.Exit, p.End = p.Exits[0].Node, p.Exits[0].Key
 	// Keep the original latch for proving progress. Dead-state removal
 	// may remove its final flag writes or change operation numbering.
 	facts := p.indexInputs()
-	bounds := p.memoryBounds(facts)
+	bounds := p.memoryBounds(facts, l.Check)
 	p.exitState(g)
-	if !p.solveState() || !p.memoryWindows(bounds, facts) {
-		return nil
+	if !p.solveState() {
+		return nil, "no-net-writes"
 	}
-	return p
+	if miss := p.memoryWindows(bounds, facts, l.Check); miss != "" {
+		return nil, miss
+	}
+	return p, ""
 }
 
 // Each bound is either a constant maximum or the live entry index plus
@@ -141,7 +168,16 @@ type memoryBound struct {
 	extra uint32
 }
 
-func (p *StatePlan) memoryBounds(facts []indexFacts) map[ir.Reg]memoryBound {
+// CursorCheck explains why the latch proof supplied no bound for
+// a changing second index. Advance sums over all arms and can overestimate
+// an individual lap. An unrecognized update has no reported advance.
+type CursorCheck struct {
+	Index   ir.Reg
+	Advance int `json:",omitempty"`
+	Reason  string
+}
+
+func (p *StatePlan) memoryBounds(facts []indexFacts, check *LoopCheck) map[ir.Reg]memoryBound {
 	bounds := map[ir.Reg]memoryBound{}
 	var changes ir.ContinuationState
 	latch := -1
@@ -247,7 +283,15 @@ func (p *StatePlan) memoryBounds(facts []indexFacts) map[ir.Reg]memoryBound {
 			// at every subsequent header. The final decrement may wrap.
 			bounds[other] = memoryBound{entry: other}
 			p.Memory.Descending = other
+		case d > 0 && trips == 0:
+			check.Secondary = &CursorCheck{other, d, "dynamic-trip-count"}
+		case d > 0:
+			check.Secondary = &CursorCheck{other, d, "advance-overflow"}
+		case d < 0:
+			check.Secondary = &CursorCheck{other, d, "underflow-risk"}
 		}
+	} else {
+		check.Secondary = &CursorCheck{Index: other, Reason: "unknown-advance"}
 	}
 	return bounds
 }
@@ -293,10 +337,23 @@ func (p *StatePlan) cursorAdvance(r ir.Reg) (int, bool) {
 	return total, ok
 }
 
+// RejectedAccess identifies the first operand that failed preflight.
+// Extra is the conservative maximum displacement above Entry (or zero).
+// A full-width bound says nothing about the values observed at runtime.
+type RejectedAccess struct {
+	Kind         ir.SegKind
+	Offset       uint32
+	Index, Entry ir.Reg
+	Extra        uint32
+	Width        int
+	Changed      bool
+	Write        bool
+}
+
 // Compute windows from the final operation stream, after liveness. Earlier
 // index changes can only invalidate facts. They cannot justify reading an
 // old value on the other side of a join.
-func (p *StatePlan) memoryWindows(bounds map[ir.Reg]memoryBound, facts []indexFacts) bool {
+func (p *StatePlan) memoryWindows(bounds map[ir.Reg]memoryBound, facts []indexFacts, check *LoopCheck) string {
 	a := &AddressPlan{IndependentPB: p.independentPB(), NoRetry: true, ops: map[addressSite]Access{}}
 	t := p.Traversal
 	indexed := false
@@ -343,13 +400,26 @@ func (p *StatePlan) memoryWindows(bounds map[ir.Reg]memoryBound, facts []indexFa
 						}
 					}
 				}
+				reject := func(reason string) string {
+					check.MemoryBlock = b.PC
+					op := &RejectedAccess{Kind: s.Kind, Offset: s.Offset, Entry: v.entry, Extra: v.extra, Width: width, Write: write}
+					if s.Index != nil {
+						op.Index = *s.Index
+						op.Changed = !addressBase(s).invariant(changed)
+					}
+					check.MemoryAccess = op
+					return reason
+				}
 				site := addressSite{i, j, k}
 				a.Checks++
 				if s.Kind == ir.DPIndirect || s.Kind == ir.DPIndirectLong {
 					indexed = true
 					w := PointerWindow{Slot: s.Offset, Long: s.Kind == ir.DPIndirectLong, Index: v.entry, End: v.extra + uint32(width), Write: write}
-					if w.End > 0x10000 || !p.Memory.addPointer(w) {
-						return false
+					if w.End > 0x10000 {
+						return reject("pointer-range")
+					}
+					if !p.Memory.addPointer(w) {
+						return reject("pointer-window")
 					}
 					a.ops[site] = Access{Covered: true, Preloaded: true}
 					if !write {
@@ -369,7 +439,7 @@ func (p *StatePlan) memoryWindows(bounds map[ir.Reg]memoryBound, facts []indexFa
 						}
 					default:
 						if write || !highTable(s) {
-							return false
+							return reject("long-address")
 						}
 						w.High = true
 					}
@@ -377,19 +447,21 @@ func (p *StatePlan) memoryWindows(bounds map[ir.Reg]memoryBound, facts []indexFa
 					// Do not clone register programming loops. Only the WRAM
 					// banks can take the direct high store path.
 					if s.Offset >= 0x2000 && s.Offset < 0x8000 {
-						return false
+						return reject("banked-io-range")
 					}
 					w.High = !write && highTable(s)
 				case ir.Direct, ir.WorkRAM:
 				default:
-					return false
+					return reject("address-mode")
 				}
 				if w.Kind == ir.WorkRAM {
 					if w.End > 0x20000 {
-						return false
+						return reject("wram-range")
 					}
-				} else if w.End > 0x10000 || w.Kind == ir.Direct && w.End > 0x2000 {
-					return false
+				} else if w.Kind == ir.Direct && w.End > 0x2000 {
+					return reject("direct-range")
+				} else if w.End > 0x10000 {
+					return reject("bank-range")
 				}
 				if w.High {
 					t.TableReads++
@@ -410,7 +482,7 @@ func (p *StatePlan) memoryWindows(bounds map[ir.Reg]memoryBound, facts []indexFa
 		for _, w := range t.Entry {
 			// This alias test would unconditionally reject at runtime.
 			if w.Write && w.Kind == ir.Direct && w.Index == "" && w.First < v.Slot+size && w.End > v.Slot {
-				return false
+				return "pointer-alias"
 			}
 		}
 		if v.Write {
@@ -425,11 +497,14 @@ func (p *StatePlan) memoryWindows(bounds map[ir.Reg]memoryBound, facts []indexFa
 			}
 		}
 	}
-	if !indexed || p.Memory.Stores == 0 {
-		return false
+	if !indexed {
+		return "no-index"
+	}
+	if p.Memory.Stores == 0 {
+		return "no-store"
 	}
 	p.Addresses = a
-	return true
+	return ""
 }
 
 func (m *MemoryPlan) addPointer(w PointerWindow) bool {

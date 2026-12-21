@@ -19,6 +19,7 @@ type StructuredLoop struct {
 	Exits         []Exit     `json:",omitempty"`
 	Index         ir.Reg     `json:",omitempty"`
 	Step          int        `json:",omitempty"`
+	InductionMiss string     `json:",omitempty"`
 	Induction     *Induction `json:",omitempty"`
 	Effects       FunctionEffects
 	Views         []DataView `json:",omitempty"`
@@ -70,8 +71,12 @@ func (p *Program) liftLoop(i int, effects []FunctionEffects) StructuredLoop {
 	}
 	if backedges != 1 {
 		l.Latch = -1
+		l.InductionMiss = "latch-count"
+		if l.Header < 0 {
+			l.InductionMiss = "entry-count"
+		}
 	} else {
-		p.recurrence(&l, effects)
+		l.InductionMiss = p.recurrence(&l, effects)
 	}
 	l.Views = layout(g, l.Members, l.Index, l.Step, l.Induction != nil)
 	l.classify()
@@ -80,54 +85,65 @@ func (p *Program) liftLoop(i int, effects []FunctionEffects) StructuredLoop {
 
 // Reject any conflicting write, including in a nested call. A later pass
 // may recover additional cases by proving a saved index survives all stores.
-func (p *Program) recurrence(l *StructuredLoop, effects []FunctionEffects) {
+func (p *Program) recurrence(l *StructuredLoop, effects []FunctionEffects) string {
 	g := p.graph
 	n := &g.Nodes[l.Latch]
 	branch, ok := n.localBranch()
 	if !ok || n.Next[1] != l.Header || len(n.Body) < 2 {
-		return
+		return "latch-shape"
 	}
 	end := len(n.Body) - 1
 	stop, r, compare := immediateALU(n.Body[end-1], ir.Compare)
 	if compare {
 		c := n.Body[end-1][2].(ir.Alu)
 		if c.Width != 2-int(n.Last.X) || c.Omit != 0 {
-			return
+			return "compare-width-or-flags"
 		}
 		end--
 	} else {
 		op, ok := single[ir.IncReg](n.Body[end-1])
 		if !ok {
-			return
+			return "latch-update"
 		}
 		r = op.Reg
 	}
 	if r != ir.X && r != ir.Y {
-		return
+		return "non-index"
 	}
 	step, end := latchStep(n.Body[:end], r, compare)
 	limit := uint32(0xffff) >> (8 * n.Last.X)
 	if step == 0 || step > int(limit) || step < -int(limit) {
-		return
+		return "step-range"
 	}
 	l.Index, l.Step = r, step
-	if branch.TakeIf != 0 || l.Effects.Unknown {
-		return
+	if branch.TakeIf != 0 {
+		return "branch-sense"
+	}
+	if l.Effects.Unknown {
+		return "unknown-effects"
 	}
 	for _, id := range l.Members {
 		m := &g.Nodes[id]
-		if m.Owner != n.Owner || m.Start.X != n.Last.X || m.Last.X != n.Last.X {
-			return
+		if m.Owner != n.Owner {
+			return "owner"
+		}
+		if m.Start.X != n.Last.X || m.Last.X != n.Last.X {
+			return "index-width"
 		}
 		if id == l.Latch {
 			if writesIndex(m.Body[:end], r) {
-				return
+				return "latch-index-write"
 			}
 		} else if effects[id].Defs.Has(r) {
-			return
+			return "body-index-write"
 		}
-		if s := m.Site; s != nil && (s.Entry < 0 || p.Functions[s.Entry].Effects.Defs.Has(r)) {
-			return
+		if s := m.Site; s != nil {
+			if s.Entry < 0 {
+				return "open-call"
+			}
+			if p.Functions[s.Entry].Effects.Defs.Has(r) {
+				return "callee-index-write"
+			}
 		}
 	}
 	ind := &Induction{Reg: r, Stride: 1}
@@ -137,29 +153,30 @@ func (p *Program) recurrence(l *StructuredLoop, effects []FunctionEffects) {
 		switch branch.Flag {
 		case ir.ZF:
 			if d > stop || d&(d-1) != 0 {
-				return
+				return "equality-stride"
 			}
 			ind.Min, ind.Max, ind.Stride = stop%d, stop-d, d
 		case ir.C:
 			if stop-1+d > limit {
-				return
+				return "wrap"
 			}
 			ind.Max = stop - 1
 		default:
-			return
+			return "compare-flag"
 		}
 	case !compare && step < 0 && branch.Flag == ir.N && uint32(-step) <= limit/2+1:
 		ind.Max = limit / 2
 	case !compare && step < 0 && branch.Flag == ir.ZF:
 		d := uint32(-step)
 		if d&(d-1) != 0 {
-			return
+			return "descending-stride"
 		}
 		ind.Min, ind.Max, ind.Stride = d, limit, d
 	default:
-		return
+		return "termination"
 	}
 	l.Induction = ind
+	return ""
 }
 
 // Views for a whole decoded function are available on demand, without

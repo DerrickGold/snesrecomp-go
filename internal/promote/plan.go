@@ -535,6 +535,11 @@ func (b *Block) leavesUnit() bool {
 }
 
 func (b *Block) unsupported() string {
+	// A width or decimal mismatch after PLP must resume at a label in
+	// this ordinary body. Stop before pulling if the successor is external.
+	if b.pullsP() && (len(b.Next) != 1 || b.leavesUnit()) {
+		return "status_resume"
+	}
 	if b.Yields && b.leavesUnit() {
 		return "yield_edge"
 	}

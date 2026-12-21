@@ -35,9 +35,16 @@ type Fragment struct {
 // Cut is the first unsupported arm encountered. A surviving sibling can
 // still close the loop, so this is independent of the final result.
 type LoopCheck struct {
-	Result string
-	Cut    string `json:",omitempty"`
-	CutPC  uint32 `json:",omitempty"`
+	// MemoryMiss is the first failed local memory-loop check. A loop
+	// may still be covered by another plan or optimized in part.
+	MemoryBlock  uint32          `json:",omitempty"` // start of the rejected block, when available
+	MemoryOps    []string        `json:",omitempty"` // operations of the first unsupported instruction
+	Secondary    *CursorCheck    `json:",omitempty"`
+	MemoryAccess *RejectedAccess `json:",omitempty"`
+	MemoryMiss   string          `json:",omitempty"`
+	Result       string
+	Cut          string `json:",omitempty"`
+	CutPC        uint32 `json:",omitempty"`
 }
 
 type Loop struct {
