@@ -667,7 +667,7 @@ func (w *writer) onward(i, e int, f *facts, m, x uint8) {
 	}
 	if !w.waits(i, to) {
 		if w.beam && e == 1 && to.Target == i && m == 1 && !w.checking && !w.Hooked && !w.mismatched(i, i) {
-			if bank := beamBank(&w.Blocks[i]); bank != "" {
+			if bank := beamBank(&w.Blocks[i], w.predicateIR); bank != "" {
 				if bank == "db" {
 					w.usesDB = true
 				}

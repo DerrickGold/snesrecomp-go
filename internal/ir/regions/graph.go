@@ -12,6 +12,8 @@ import (
 // IDs index Nodes or Fragments. A missing node or fragment is -1.
 // The graph borrows the input operations, which must remain immutable.
 type Graph struct {
+	Profit               []ProfitDecision   `json:",omitempty"`
+	Policy               Selection          `json:"-"`
 	Algorithms           *Program           `json:",omitempty"`
 	LoweredLookups       []*LookupSelection `json:",omitempty"`
 	Lookups              []LookupChain      `json:",omitempty"`

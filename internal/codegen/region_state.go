@@ -284,6 +284,17 @@ func (c *CompactCatalog) RegionHelper(p *regions.StatePlan) (string, error) {
 	c.mu.Lock()
 	p.Helper = name
 	c.mu.Unlock()
+	if p.MultiExit {
+		c.NoteSemantic("REGION_MULTI_EXIT", p.Root.Address)
+	}
+	if p.Memory != nil {
+		if p.Memory.Countdown != nil {
+			c.NoteSemantic("REGION_COUNTDOWN", p.Root.Address)
+		}
+		if p.Memory.LocalState {
+			c.NoteSemantic("REGION_STACK", p.Root.Address)
+		}
+	}
 	c.NoteSemantic("REGION_STATE", p.Root.Address)
 	return name, nil
 }

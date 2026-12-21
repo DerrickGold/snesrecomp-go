@@ -16,6 +16,7 @@ type Choice struct {
 	Limited bool
 	Budget  int
 	// Optional specialization of the selected promoted bodies.
+	PredicateIR bool
 	Beam        bool // Batch unobservable reads of a stable beam status.
 	Dispatch    bool // Refill spare budget with shared indexed tails.
 	Leaves      bool // Inline balanced leaves.
@@ -41,6 +42,7 @@ func PlanChoice(units []*Unit, canonical func(byte) byte, choice Choice) *Progra
 		r.returnsEnabled = choice.Returns
 		r.loopRecords = choice.LoopRecords
 		r.beam = choice.Beam
+		r.predicateIR = choice.PredicateIR
 	}
 	return result
 }

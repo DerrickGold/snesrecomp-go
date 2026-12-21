@@ -106,11 +106,11 @@ func (t *lookupTrace) write(w ir.Write, v lookupValue) bool {
 		}
 		// Kill a spilled value even on a one-byte partial overlap.
 		for off, old := range t.dp {
-			if off < s.Offset+uint32(w.Width) && s.Offset < off+uint32(old.width) {
+			if !ir.DisjointBytes(off, old.width, s.Offset, w.Width) {
 				delete(t.dp, off)
 			}
 		}
-		if l != nil && s.Offset < l.CounterDP+uint32(l.Width) && l.CounterDP < s.Offset+uint32(w.Width) {
+		if l != nil && !ir.DisjointBytes(s.Offset, w.Width, l.CounterDP, l.Width) {
 			if t.outer || !v.literal || s.Offset != l.CounterDP || w.Width < l.Width || v.value == 0 || v.value >= 1<<(l.Width*8) {
 				return false
 			}

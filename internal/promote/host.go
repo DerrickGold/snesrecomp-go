@@ -89,7 +89,7 @@ func (f *facts) extent(s ir.SegRef, width int) (first, last uint32, paged, known
 	if s.Index != nil {
 		index = *f.index(*s.Index)
 	}
-	at := func(base uint32) (uint32, uint32) { return base + index.min, base + index.max + more }
+	at := func(base uint32) (uint32, uint32) { return base + index.Min, base + index.Max + more }
 	switch s.Kind {
 	case ir.WorkRAM:
 		first, last = at(0x7e0000 + s.Offset)
@@ -124,13 +124,13 @@ func (f *facts) extent(s ir.SegRef, width int) (first, last uint32, paged, known
 		if f.db.kind != baseConst {
 			return 0, 0, false, false
 		}
-		offset := num{max: 0xffff}
+		offset := num{Max: 0xffff}
 		if s.Kind == ir.StackRelativeIndirectY {
-			offset.max += f.y.max
+			offset.Max += f.y.Max
 		} else if s.Kind == ir.DPIndirect {
-			offset.max += index.max
+			offset.Max += index.Max
 		}
-		return f.db.c << 16, f.db.c<<16 + offset.max + more, false, true
+		return f.db.c << 16, f.db.c<<16 + offset.Max + more, false, true
 	}
 	return 0, 0, false, false
 }
@@ -177,8 +177,8 @@ func (f *facts) hosts(s ir.SegRef, width int, u use) hostReach {
 		return hostMaybe
 	case !meets(first, last, paged, registers):
 		return hostNever
-	case s.Index != nil && f.index(*s.Index).gap.on():
-		if g, ok := f.hostGap(s, width, u, 0); ok && g.within(f.index(*s.Index).gap) {
+	case s.Index != nil && f.index(*s.Index).Gap.On():
+		if g, ok := f.hostGap(s, width, u, 0); ok && g.Within(f.index(*s.Index).Gap) {
 			return hostNever
 		}
 	}
@@ -209,7 +209,7 @@ func (r *routine) reachOf(i int, ins *Instr, raw ir.Op, at *facts) hostReach {
 			if b.PC>>16&0x40 != 0 {
 				return hostNever
 			}
-			first, last = first+at.x.min, last-1+at.x.max
+			first, last = first+at.x.Min, last-1+at.x.Max
 		}
 		if meets(first, last, true, hostReads) {
 			return hostMaybe
@@ -351,24 +351,24 @@ func (f *facts) hostGap(s ir.SegRef, width int, u use, moved uint32) (gap, bool)
 			if bank&0x40 != 0 || bank<<16|r.last < base {
 				continue
 			}
-			g := gap{hi: min(bank<<16|r.last-base, 0xffff)}
+			g := gap{Hi: min(bank<<16|r.last-base, 0xffff)}
 			if first := bank<<16 | r.first; first > base+uint32(width-1) {
-				g.lo = first - base - uint32(width-1)
+				g.Lo = first - base - uint32(width-1)
 			}
-			if g.lo > 0xffff {
+			if g.Lo > 0xffff {
 				continue
 			}
 			if !found {
 				out, found = g, true
 			}
-			out = gap{min(out.lo, g.lo), max(out.hi, g.hi)}
+			out = gap{Lo: min(out.Lo, g.Lo), Hi: max(out.Hi, g.Hi)}
 		}
 	}
 	// Below moved the index would have wrapped on its way.
-	if !found || out.lo < moved || out.hi == moved {
+	if !found || out.Lo < moved || out.Hi == moved {
 		return gap{}, false
 	}
-	return gap{out.lo - moved, out.hi - moved}, true
+	return gap{Lo: out.Lo - moved, Hi: out.Hi - moved}, true
 }
 
 // Split asks for a block boundary in front of an instruction or behind it.

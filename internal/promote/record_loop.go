@@ -65,8 +65,8 @@ func (r *routine) recordLoop(site int, rec *recordSpan, users map[*Instr]bool) b
 				}
 			}
 			if def&register(rec.index, 0) != 0 {
-				inc, ok := op.(ir.IncReg)
-				if !ok || inc.Reg != rec.index || inc.Delta != 1 {
+				step, ok := ir.IndexDelta(op, rec.index)
+				if !ok || step != 1 {
 					valid = false
 					return
 				}

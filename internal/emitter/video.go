@@ -7,8 +7,8 @@ import (
 
 // The CFG check for a taken edge back to this exact PC and width is in
 // EmitFunction. Inspect the final typed body, including fused load/test pairs.
-func beamPoll(code []instructionIR) bool {
-	var ops [3][]ir.Op
+func beamPoll(code []instructionIR, c *codegen.CompactCatalog, pc uint32) bool {
+	var ops [ir.LogicLimit + 2][]ir.Op
 	if len(code) > len(ops) {
 		return false
 	}
@@ -18,7 +18,16 @@ func beamPoll(code []instructionIR) bool {
 		}
 		ops[i] = instruction.ops
 	}
-	return ir.BeamPoll(ops[:len(code)])
+	if ir.BeamPoll(ops[:len(code)]) {
+		return true
+	}
+	if c.Semantic.PredicateIR {
+		if _, ok := ir.NormalizeBeam(ops[:len(code)]); ok {
+			c.NoteSemantic("PREDICATE_IR", pc)
+			return true
+		}
+	}
+	return false
 }
 
 // Locate transfers before choosing native macros or packed runs. Spans

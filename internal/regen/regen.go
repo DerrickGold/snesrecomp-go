@@ -118,6 +118,7 @@ type Options struct {
 	ROMReadHintsOnly            bool
 	OptimizationReport          string
 	RegionReport                string
+	RegionProfile               string
 	LoopRegionReport            string
 	EffectReport                string
 	ClockCounters               bool
@@ -741,6 +742,16 @@ func Run(options Options) (Report, error) {
 	repo.wholeRuns = options.ExperimentalWholeRuns
 	repo.packedPlacement = placement
 	repo.packedLineBytes = options.ExperimentalPackedLineBytes
+	var regionProfile *regions.Profile
+	if options.RegionProfile != "" {
+		if !semantic.RegionCountdown && !semantic.RegionStack && !semantic.RegionMultiExit {
+			return Report{}, fmt.Errorf("--region-profile requires region-countdown, region-stack or region-multi-exit")
+		}
+		regionProfile, err = loadRegionProfile(options.RegionProfile, options.ROMPath)
+		if err != nil {
+			return Report{}, fmt.Errorf("--region-profile: %w", err)
+		}
+	}
 	repo.semantic = semantic
 	repo.reportOptimizations = options.OptimizationReport != ""
 	repo.packedTickets = options.ExperimentalPackedTickets
@@ -802,6 +813,7 @@ func Run(options Options) (Report, error) {
 		}
 		repo.promoteChoice = choice
 	}
+	repo.promoteChoice.PredicateIR = plan.Enabled["predicate-ir"]
 	repo.promoteChoice.Beam = plan.Enabled["beam-polls"]
 	repo.promoteChoice.Dispatch = plan.Enabled["promote-dispatch"]
 	repo.promoteChoice.Leaves = plan.Enabled["promote-leaves"]
@@ -952,6 +964,9 @@ func Run(options Options) (Report, error) {
 	loops, err := repo.loopRegions(results)
 	if err != nil {
 		return report, err
+	}
+	if loops != nil {
+		loops.Policy = regions.Selection{Profile: regionProfile, Countdown: semantic.RegionCountdown, Stack: semantic.RegionStack, MultiExit: semantic.RegionMultiExit}
 	}
 	if semantic.AlgorithmIR {
 		loops.Algorithms = loops.Lift()

@@ -81,7 +81,7 @@ type routine struct {
 	predicted                                     map[int]*routine
 	leavesEnabled, recordsEnabled, returnsEnabled bool
 	dispatchHandler                               bool
-	beam, loopRecords                             bool
+	predicateIR, beam, loopRecords                bool
 	assume                                        assumption
 	reach                                         reach
 	start                                         facts // what the body expects on entry
@@ -678,21 +678,11 @@ func (r *routine) demand(i int, in facts) (c check) {
 }
 
 func operand(raw ir.Op) (ir.SegRef, int, bool) {
-	switch op := raw.(type) {
-	case ir.Read:
-		return op.Seg, op.Width, true
-	case ir.Write:
-		return op.Seg, op.Width, true
-	case ir.IncMem:
-		return op.Seg, op.Width, true
-	case ir.BitSetMem:
-		return op.Seg, op.Width, true
-	case ir.BitClearMem:
-		return op.Seg, op.Width, true
-	case ir.PushEffectiveAddress:
-		if op.Seg.Kind == ir.DPIndirect {
-			return ir.SegRef{Kind: ir.Direct, Offset: op.Seg.Offset}, 2, true
-		}
+	if s, width, rd, wr := ir.MemoryOperand(raw); rd || wr {
+		return s, width, true
+	}
+	if op, ok := raw.(ir.PushEffectiveAddress); ok && op.Seg.Kind == ir.DPIndirect {
+		return ir.SegRef{Kind: ir.Direct, Offset: op.Seg.Offset}, 2, true
 	}
 	return ir.SegRef{}, 0, false
 }

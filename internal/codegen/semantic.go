@@ -11,23 +11,24 @@ import (
 
 // SemanticOptions is immutable once the parallel bank workers start.
 type SemanticOptions struct {
-	RegionProfit, ShareRegionBodies, ShareCallExits                     bool
-	IPLStreams                                                          bool
-	WordStreams                                                         bool
-	AlgorithmFill, AlgorithmDispatch                                    bool
-	AlgorithmIR, AlgorithmLoops                                         bool
-	RegionTraversal, RegionLookups, RegionMemory                        bool
-	GraphState, RegionState, RegionAddresses, RegionExits               bool
-	SharedProofs                                                        bool
-	InterruptDMA, InterruptRegisters                                    bool
-	InterruptFrames, InterruptDispatch, InterruptPhases, InterruptCalls bool
-	BeamPolls, PPUWrites                                                bool
-	Gathers                                                             bool
-	Callbacks                                                           bool
-	Nested, Loops, Chains, Entries, Proofs, SharedCalls                 bool
-	Live, Boundaries, Profit                                            bool
-	Fusion, Summaries, Calls, Library, Forward                          bool
-	Scalars, Graphs, Partial                                            bool
+	RegionCountdown, RegionStack, RegionMultiExit, SearchLogic, PredicateIR bool
+	RegionProfit, ShareRegionBodies, ShareCallExits                         bool
+	IPLStreams                                                              bool
+	WordStreams                                                             bool
+	AlgorithmFill, AlgorithmDispatch                                        bool
+	AlgorithmIR, AlgorithmLoops                                             bool
+	RegionTraversal, RegionLookups, RegionMemory                            bool
+	GraphState, RegionState, RegionAddresses, RegionExits                   bool
+	SharedProofs                                                            bool
+	InterruptDMA, InterruptRegisters                                        bool
+	InterruptFrames, InterruptDispatch, InterruptPhases, InterruptCalls     bool
+	BeamPolls, PPUWrites                                                    bool
+	Gathers                                                                 bool
+	Callbacks                                                               bool
+	Nested, Loops, Chains, Entries, Proofs, SharedCalls                     bool
+	Live, Boundaries, Profit                                                bool
+	Fusion, Summaries, Calls, Library, Forward                              bool
+	Scalars, Graphs, Partial                                                bool
 }
 
 // NeedsInterruptFlow enables a single discovery pass for any combination.
@@ -68,6 +69,16 @@ func ParseSemanticOptions(value string) (SemanticOptions, error) {
 			o.RegionProfit = true
 		case "graph-state":
 			o.GraphState = true
+		case "region-countdown":
+			o.RegionCountdown = true
+		case "region-stack":
+			o.RegionStack = true
+		case "region-multi-exit":
+			o.RegionMultiExit = true
+		case "search-logic":
+			o.SearchLogic = true
+		case "predicate-ir":
+			o.PredicateIR = true
 		case "region-memory":
 			o.RegionMemory = true
 		case "region-lookups":

@@ -424,12 +424,12 @@ func (f facts) coarse(m uint8) facts {
 	f.normalize(m)
 	for _, n := range []*num{&f.a, &f.lo, &f.hi, &f.x, &f.y} {
 		limit := uint32(1)
-		for limit <= n.max {
+		for limit <= n.Max {
 			limit <<= 1
 		}
-		*n = num{max: limit - 1, rem: n.rem & 1, bits: min(n.bits, 1)}
-		if n.bits == 0 {
-			n.rem = 0
+		*n = num{Max: limit - 1, Rem: n.Rem & 1, Bits: min(n.Bits, 1)}
+		if n.Bits == 0 {
+			n.Rem = 0
 		}
 	}
 	f.carry, f.pushed = -1, nil

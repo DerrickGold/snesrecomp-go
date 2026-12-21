@@ -91,3 +91,55 @@ func TestRegionStackPeakAndWidth(t *testing.T) {
 		t.Fatalf("wrong widths: %+v", plans)
 	}
 }
+
+func twoExitLoop(t *testing.T) (*Graph, *Unit) {
+	a, b, c := stateFixture()
+	a.Blocks = append(a.Blocks, block(0x8110), ret(0x8112, false))
+	a.Blocks[4].Body = a.Blocks[2].Body
+	a.Blocks[5].Body = a.Blocks[3].Body
+	a.Blocks[2].Exit.Edges = a.Blocks[2].Exit.Edges[:1]
+	link(a, 2, 4, ir.FlowTaken)
+	link(a, 4, 5, ir.FlowNext)
+	link(a, 4, 0, ir.FlowTaken)
+	g := discover(t, a, b, c)
+	return g, a
+}
+
+func TestCallLoopExitContexts(t *testing.T) {
+	g, a := twoExitLoop(t)
+	g.Policy.MultiExit = true
+	g.Policy.Hot = map[ir.HandlerKey]bool{}
+	if len(g.MemoryPlans(false)[a.Key]) != 0 {
+		t.Fatal("cold plan")
+	}
+	g.Policy.Hot[a.Key] = true
+	plans := g.MemoryPlans(false)[a.Key]
+	if len(plans) != 1 || !plans[0].MultiExit || len(plans[0].Exits) != 2 {
+		t.Fatalf("missing typed exits %+v", g.Loops)
+	}
+	seen := map[int]bool{}
+	for _, n := range plans[0].Blocks {
+		seen[n.Next] = true
+		seen[n.Taken] = true
+	}
+	if !seen[Leave] || !seen[Leave-1] {
+		t.Fatal(seen)
+	}
+	g.Nodes[plans[0].Exits[1].Node].PDepth++
+	if len(g.MemoryPlans(false)[a.Key]) != 0 {
+		t.Fatal("incompatible stack accepted")
+	}
+}
+
+func TestProfileReplansEligibleCallExits(t *testing.T) {
+	g, a := twoExitLoop(t)
+	g.Policy.MultiExit = true
+	g.Policy.Profile = &Profile{Limit: 1, Hits: map[ir.HandlerKey]uint32{a.Key: 50}}
+	if len(g.MemoryPlans(false)[a.Key]) != 1 || len(g.Profit) != 1 || !g.Profit[0].Selected {
+		t.Fatalf("no hot plan %+v", g.Profit)
+	}
+	delete(g.Policy.Profile.Hits, a.Key)
+	if len(g.MemoryPlans(false)[a.Key]) != 0 || len(g.Profit) != 1 || g.Profit[0].Selected {
+		t.Fatalf("stale hot plan %+v", g.Profit)
+	}
+}

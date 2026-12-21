@@ -12,7 +12,7 @@ func newValues() *values { return &values{map[int]num{}, map[int]ir.Reg{}} }
 
 func (v *values) of(id ir.Value, width int) num {
 	n, ok := v.num[id.ID]
-	if !ok || n.max > mask(width) {
+	if !ok || n.Max > mask(width) {
 		return below(width)
 	}
 	return n
@@ -30,17 +30,17 @@ func (f *facts) reg(r ir.Reg, m uint8) *num {
 
 func sum(a, b num, carry int8, width int) num {
 	m := mask(width)
-	r := num{max: m}
+	r := num{Max: m}
 	if carry < 0 {
-		if a.max+b.max+1 <= m {
-			r.min, r.max = a.min+b.min, a.max+b.max+1
+		if a.Max+b.Max+1 <= m {
+			r.Min, r.Max = a.Min+b.Min, a.Max+b.Max+1
 		}
 		return r
 	}
-	r.bits = min(a.bits, b.bits)
-	r.rem = (a.rem + b.rem + uint32(carry)) & (1<<r.bits - 1)
-	if a.max+b.max+uint32(carry) <= m {
-		r.min, r.max = a.min+b.min+uint32(carry), a.max+b.max+uint32(carry)
+	r.Bits = min(a.Bits, b.Bits)
+	r.Rem = (a.Rem + b.Rem + uint32(carry)) & (1<<r.Bits - 1)
+	if a.Max+b.Max+uint32(carry) <= m {
+		r.Min, r.Max = a.Min+b.Min+uint32(carry), a.Max+b.Max+uint32(carry)
 	}
 	return r
 }
@@ -82,8 +82,8 @@ func (f *facts) step(raw ir.Op, v *values, m, x uint8, pb uint32) (uint8, uint8)
 		lhs, rhs := v.of(op.LHS, op.Width), v.of(op.RHS, op.Width)
 		switch op.Kind {
 		case ir.Compare:
-			if r, ok := v.reg[op.LHS.ID]; ok && rhs.known() && op.Width == regWidth(r) {
-				f.test, f.bound, f.compare = r, rhs.min, true
+			if r, ok := v.reg[op.LHS.ID]; ok && rhs.Known() && op.Width == regWidth(r) {
+				f.test, f.bound, f.compare = r, rhs.Min, true
 			}
 			f.carry = -1
 		case ir.Add:
@@ -94,17 +94,17 @@ func (f *facts) step(raw ir.Op, v *values, m, x uint8, pb uint32) (uint8, uint8)
 			f.carry = -1
 		case ir.Sub:
 			out := below(op.Width)
-			if f.carry >= 0 && rhs.known() && !f.decimal {
-				out = lhs.add(-int(rhs.min)-1+int(f.carry), op.Width)
+			if f.carry >= 0 && rhs.Known() && !f.decimal {
+				out = lhs.Add(-int(rhs.Min)-1+int(f.carry), op.Width)
 			}
 			v.num[op.Out.ID] = out
 			f.carry = -1
 		case ir.And:
 			switch {
-			case rhs.known():
-				v.num[op.Out.ID] = lhs.and(rhs.min)
+			case rhs.Known():
+				v.num[op.Out.ID] = lhs.And(rhs.Min)
 			default:
-				v.num[op.Out.ID] = num{max: min(lhs.max, rhs.max)}
+				v.num[op.Out.ID] = num{Max: min(lhs.Max, rhs.Max)}
 			}
 		default:
 			v.num[op.Out.ID] = below(op.Width)
@@ -113,9 +113,9 @@ func (f *facts) step(raw ir.Op, v *values, m, x uint8, pb uint32) (uint8, uint8)
 		src := v.of(op.Src, op.Width)
 		switch op.Kind {
 		case ir.ASL:
-			v.num[op.Out.ID] = src.shl(op.Width)
+			v.num[op.Out.ID] = src.Shl(op.Width)
 		case ir.LSR:
-			v.num[op.Out.ID] = src.shr()
+			v.num[op.Out.ID] = src.Shr()
 		default:
 			v.num[op.Out.ID] = below(op.Width)
 		}
@@ -124,7 +124,7 @@ func (f *facts) step(raw ir.Op, v *values, m, x uint8, pb uint32) (uint8, uint8)
 		r := f.reg(op.Reg, m)
 		f.test, f.bound = op.Reg, 0
 		f.dec, f.decFrom = op.Delta == -1, *r
-		*r = r.add(op.Delta, regWidth(op.Reg))
+		*r = r.Add(op.Delta, regWidth(op.Reg))
 	case ir.SetFlag:
 		switch op.Flag {
 		case ir.C:
@@ -190,13 +190,13 @@ func (f *facts) step(raw ir.Op, v *values, m, x uint8, pb uint32) (uint8, uint8)
 			*f.reg(op.Reg, m) = f.pull(w)
 		case ir.DB:
 			f.db, f.entryDB = base{}, false
-			if n := f.pull(1); n.known() {
-				f.db = base{baseConst, n.min}
+			if n := f.pull(1); n.Known() {
+				f.db = base{baseConst, n.Min}
 			}
 		case ir.D:
 			f.d, f.entryD, f.restored = base{}, false, false
-			if n := f.pull(2); n.known() {
-				f.d = base{baseConst, n.min}
+			if n := f.pull(2); n.Known() {
+				f.d = base{baseConst, n.Min}
 			} else {
 				f.restored = true
 			}
@@ -224,9 +224,9 @@ func (f *facts) step(raw ir.Op, v *values, m, x uint8, pb uint32) (uint8, uint8)
 func (f *facts) transfer(op ir.Transfer, m, x uint8) {
 	full := f.a
 	if m != 0 {
-		full = num{max: 0xffff, rem: f.lo.rem, bits: f.lo.bits}
-		if f.lo.known() && f.hi.known() {
-			full = exactly(f.hi.min<<8 | f.lo.min)
+		full = num{Max: 0xffff, Rem: f.lo.Rem, Bits: f.lo.Bits}
+		if f.lo.Known() && f.hi.Known() {
+			full = exactly(f.hi.Min<<8 | f.lo.Min)
 		}
 	}
 	var src num
@@ -246,7 +246,7 @@ func (f *facts) transfer(op ir.Transfer, m, x uint8) {
 	switch op.Destination {
 	case ir.X, ir.Y:
 		if x != 0 {
-			src = src.low()
+			src = src.Low()
 		}
 		*f.index(op.Destination) = src
 		f.test, f.bound = op.Destination, 0
@@ -255,23 +255,23 @@ func (f *facts) transfer(op ir.Transfer, m, x uint8) {
 		case m == 0:
 			f.a = src
 		case op.Source == ir.D || op.Source == ir.S:
-			f.lo, f.hi = src.low(), below(1)
-			if src.known() {
-				f.hi = exactly(src.min >> 8)
+			f.lo, f.hi = src.Low(), below(1)
+			if src.Known() {
+				f.hi = exactly(src.Min >> 8)
 			}
 		default:
-			f.lo = src.low()
+			f.lo = src.Low()
 		}
 	case ir.D:
 		f.d, f.entryD, f.restored = base{}, false, false
-		if src.known() {
-			f.d = base{baseConst, src.min}
-		} else if src.max <= directLimit && src.even() {
+		if src.Known() {
+			f.d = base{baseConst, src.Min}
+		} else if src.Max <= directLimit && src.Even() {
 			f.d = base{kind: baseLow}
 		}
 	case ir.S:
 		f.pushed = nil
-		if f.free && !src.known() {
+		if f.free && !src.Known() {
 			f.free, f.depth, f.home = false, f.home, 0
 			return
 		}
@@ -303,20 +303,20 @@ func (f *facts) refine(flag ir.Reg, value int, m, x uint8) {
 	}
 	switch {
 	case flag == ir.C && f.compare && value == 1:
-		*r = r.clamp(f.bound, limit)
+		*r = r.Clamp(f.bound, limit)
 	case flag == ir.C && f.compare && f.bound > 0:
-		*r = r.clamp(0, f.bound-1)
+		*r = r.Clamp(0, f.bound-1)
 	case flag == ir.ZF && value == 1:
 		*r = exactly(f.bound)
 	case flag == ir.ZF:
-		if r.max == f.bound && f.bound > 0 {
-			*r = r.clamp(0, f.bound-1)
+		if r.Max == f.bound && f.bound > 0 {
+			*r = r.Clamp(0, f.bound-1)
 		}
-		if r.min == f.bound {
-			*r = r.clamp(f.bound+1, limit)
+		if r.Min == f.bound {
+			*r = r.Clamp(f.bound+1, limit)
 		}
-	case flag == ir.N && f.dec && value == 0 && f.decFrom.max > 0 && f.decFrom.max <= limit/2+1:
+	case flag == ir.N && f.dec && value == 0 && f.decFrom.Max > 0 && f.decFrom.Max <= limit/2+1:
 		// A wrapped decrement would have been negative.
-		*r = r.clamp(0, f.decFrom.max-1)
+		*r = r.Clamp(0, f.decFrom.Max-1)
 	}
 }

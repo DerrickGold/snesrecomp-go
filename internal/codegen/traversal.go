@@ -20,6 +20,12 @@ func traversalEntry(b *strings.Builder, p *regions.StatePlan) {
 		}
 		b.WriteString(") return 0;\n")
 	}
+	if p.Memory != nil && p.Memory.Countdown != nil {
+		d := p.Memory.Countdown
+		// The induction guard already excluded invalid entry residues.
+		// A 16x16 product plus one 16-bit index fits in unsigned 32 bits.
+		fmt.Fprintf(b, "    unsigned cursor_end = real->%s + ((real->%s - %du) / %du) * %du;\n    if (cursor_end > 0xffffu) return 0;\n", d.Cursor, d.Counter, d.Min, d.Decrement, d.Advance)
+	}
 	if p.Memory != nil && p.Memory.Counter != nil {
 		memoryCounter(b, p)
 	}
@@ -34,7 +40,7 @@ func traversalWindows(b *strings.Builder, p *regions.StatePlan, list []regions.T
 		base, limit := "", "0x2000u"
 		switch {
 		case w.Kind == ir.WorkRAM && p.Memory != nil:
-			if w.Index == "" {
+			if w.Index == "" && p.StackBytes == 0 {
 				continue
 			}
 			limit = "0x20000u"
@@ -46,7 +52,9 @@ func traversalWindows(b *strings.Builder, p *regions.StatePlan, list []regions.T
 			limit = regionDBLimit
 		}
 		if w.Index != "" {
-			if p.Memory != nil && p.Memory.Counter != nil {
+			if p.Memory != nil && p.Memory.Countdown != nil && w.Index == p.Memory.Countdown.Cursor {
+				base += "cursor_end + "
+			} else if p.Memory != nil && p.Memory.Counter != nil {
 				base += counterIndex(p.Memory.Counter, w.Index) + " + "
 			} else {
 				base += regs + "->" + string(w.Index) + " + "
@@ -55,7 +63,15 @@ func traversalWindows(b *strings.Builder, p *regions.StatePlan, list []regions.T
 		if base != "" || w.End > 0x2000 && !w.High {
 			fmt.Fprintf(b, "    if (%s0x%xu > %s) %s;\n", base, w.End, limit, fail)
 		}
-		if w.Write && p.StackBytes > 0 {
+		if p.Memory != nil && p.StackBytes > 0 {
+			// An indexed window can move downwards. Its last address is
+			// not a lower bound. Keep all data clear of live stack slots.
+			first := ""
+			if w.Kind == ir.Direct {
+				first = "real->D + "
+			}
+			fmt.Fprintf(b, "    if (%s0x%xu <= top && %s0x%xu > top + 1u - %du) %s;\n", first, w.First, base, w.End, p.StackBytes, fail)
+		} else if w.Write && p.StackBytes > 0 {
 			cond := ""
 			if w.Kind == ir.AbsoluteBank {
 				cond = "real->DB != 0x7fu && "

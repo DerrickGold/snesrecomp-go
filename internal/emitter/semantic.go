@@ -8,6 +8,9 @@ import (
 // Apply these after width/flag tuning and before the shared flow and both
 // backends. Never coalesce through a block entry or return-word shuttle.
 func optimizeSemanticBlock(c *codegen.CompactCatalog, code []instructionIR) []instructionIR {
+	if c.Semantic.SearchLogic {
+		code = searchLogicBlock(c, code)
+	}
 	if c.Semantic.Fusion {
 		code = fuseSemanticBlock(c, code)
 	}
@@ -87,6 +90,35 @@ func forwardSemanticBlock(c *codegen.CompactCatalog, code []instructionIR) []ins
 		}
 		out = append(out, cur)
 		code = code[n:]
+	}
+	return out
+}
+
+func searchLogicBlock(c *codegen.CompactCatalog, code []instructionIR) []instructionIR {
+	out := make([]instructionIR, 0, len(code))
+	for len(code) > 0 {
+		var ops [ir.LogicLimit][]ir.Op
+		n := 0
+		for _, ins := range code {
+			if n == len(ops) || dispatchBoundary(ins) {
+				break
+			}
+			ops[n] = ins.ops
+			n++
+		}
+		repl, take := ir.SearchLogic(ops[:n])
+		if take == 0 {
+			out = append(out, code[0])
+			code = code[1:]
+			continue
+		}
+		c.NoteSemantic("SEARCH_LOGIC", code[0].decoded.Instruction.Address)
+		for i, newOps := range repl {
+			ins := code[i]
+			ins.ops = newOps
+			out = append(out, ins)
+		}
+		code = code[take:]
 	}
 	return out
 }

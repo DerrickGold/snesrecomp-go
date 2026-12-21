@@ -43,6 +43,10 @@ func (s *segment) exit(id int) int {
 // Only local, stack-neutral steps are eligible here. The call expander
 // owns guest stack images and any cross-procedure execution.
 func (n *Node) localStep(id int, memory bool) (StateNode, int, bool) {
+	return n.localStateStep(id, memory, false)
+}
+
+func (n *Node) localStateStep(id int, memory, extended bool) (StateNode, int, bool) {
 	b := StateNode{Node: id, PC: n.Start.Address, Last: n.Last.Address, Taken: Retry}
 	if n.StateBarrier || n.Boundary != "" || !memory && (n.PStack != 0 || n.PDepth != 0) ||
 		n.Site != nil || n.Return != "" || n.Tail || n.Exit.Opaque || len(n.External) != 0 ||
@@ -84,18 +88,23 @@ func (n *Node) localStep(id int, memory bool) (StateNode, int, bool) {
 	}
 	b.Body = body
 	stores := 0
+	m := n.Start.M
 	for _, ops := range body {
 		checker := ir.RegionInstruction
 		if memory {
 			checker = ir.MemoryInstruction
 		}
-		e, ok := checker(ops, n.Start.M, n.Start.X)
-		if !ok || e.Stack.Width != 0 || e.NextM != n.Start.M {
+		e, ok := checker(ops, m, n.Start.X)
+		if !ok || !extended && (e.Stack.Width != 0 || e.NextM != n.Start.M) {
 			return b, 0, false
 		}
 		b.effects = append(b.effects, e)
-		b.Widths = append(b.Widths, n.Start.M)
+		b.Widths = append(b.Widths, m)
+		m = e.NextM
 		stores += e.Stores
+	}
+	if m != n.Start.M {
+		return b, 0, false
 	}
 	return b, stores, true
 }

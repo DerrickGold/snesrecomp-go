@@ -125,17 +125,23 @@ func (g *Graph) induction(l *IndexedLoop, p *StatePlan, in []indexFacts) *Induct
 	if n.Last.X != p.Root.X {
 		return nil
 	}
-	limit := uint32(1) << (16 - 8*p.Root.X)
-	switch {
-	case l.Repeat.Flag == ir.N && l.Compare == nil && l.Step < 0 && uint32(-l.Step) <= limit/2 && l.Seed < limit/2:
-		return &Induction{l.Index, 0, l.Seed, 1}
-	case l.Repeat.Flag == ir.ZF && l.Compare != nil && l.Step > 0 && *l.Compare < limit && l.Seed < *l.Compare:
-		step := uint32(l.Step)
-		if (*l.Compare-l.Seed)%step == 0 && step&(step-1) == 0 {
-			return &Induction{l.Index, l.Seed, *l.Compare - step, step}
-		}
+	var stop uint32
+	if l.Compare != nil {
+		stop = *l.Compare
 	}
-	return nil
+	ind, _ := proveInduction(l.Index, p.Root.X, l.Step, l.Compare != nil, stop, l.Repeat.Flag)
+	if ind == nil || l.Seed < ind.Min || l.Seed > ind.Max || (l.Seed-ind.Min)%ind.Stride != 0 {
+		return nil
+	}
+	switch {
+	case l.Repeat.Flag == ir.N && l.Compare == nil:
+		ind.Max = l.Seed
+	case l.Repeat.Flag == ir.ZF && l.Compare != nil:
+		ind.Min = l.Seed
+	default:
+		return nil
+	}
+	return ind
 }
 
 // A scalar index derived in the same block can have a smaller, independent

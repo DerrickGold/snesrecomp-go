@@ -103,6 +103,9 @@ func memoryPointers(b *strings.Builder, p *regions.StatePlan) {
 }
 
 func memorySpan(p *regions.StatePlan, r ir.Reg, end uint32) string {
+	if d := p.Memory.Countdown; d != nil && d.Cursor == r {
+		return fmt.Sprintf("cursor_end + %du", end)
+	}
 	if p.Memory.Counter != nil && r != "" {
 		return fmt.Sprintf("%s + %du", counterIndex(p.Memory.Counter, r), end)
 	}

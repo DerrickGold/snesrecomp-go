@@ -10,6 +10,12 @@ import (
 // Dependencies are shared with the legacy semantic parser. The runtime
 // contract is a prerequisite, never a consequence of requesting a pass.
 var semantic = map[string][]string{
+	"region-countdown":  {"region-memory"},
+	"region-stack":      {"region-memory"},
+	"region-multi-exit": {"region-exits"},
+	"search-logic":      nil,
+	"predicate-ir":      {"beam-polls"},
+
 	"algorithm-fill":      {"algorithm-loops"},
 	"algorithm-dispatch":  {"algorithm-loops"},
 	"algorithm-loops":     {"algorithm-ir", "graph-state", "region-memory"},

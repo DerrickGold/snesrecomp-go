@@ -141,8 +141,8 @@ func TestHarmlessAccessesMissTheHost(t *testing.T) {
 			continue
 		}
 		limits++
-		for _, v := range []uint32{0, g.lo - 1, g.hi + 1, 0xffff, uint32(r.Intn(0x10000))} {
-			if v > 0xffff || v >= g.lo && v <= g.hi {
+		for _, v := range []uint32{0, g.Lo - 1, g.Hi + 1, 0xffff, uint32(r.Intn(0x10000))} {
+			if v > 0xffff || v >= g.Lo && v <= g.Hi {
 				continue
 			}
 			at := (v + moved) & 0xffff
@@ -152,7 +152,7 @@ func TestHarmlessAccessesMissTheHost(t *testing.T) {
 				}
 			}
 		}
-		for _, v := range []uint32{g.lo, g.hi} {
+		for _, v := range []uint32{g.Lo, g.Hi} {
 			if v+moved >= 0xffff || f.db.kind == baseConst || s.Kind != ir.AbsoluteBank {
 				continue
 			}

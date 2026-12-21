@@ -259,7 +259,7 @@ func (g *Graph) algorithmWindows(p *StatePlan) bool {
 	for i, n := range p.Blocks {
 		for j, ins := range n.Body {
 			for k, raw := range ins {
-				s, width, rd, wr := memoryOperand(raw)
+				s, width, rd, wr := ir.MemoryOperand(raw)
 				if !rd && !wr {
 					continue
 				}
@@ -395,7 +395,7 @@ func (p *StatePlan) localProducts() bool {
 				if !p.Addresses.Access(i, j, k).Hardware {
 					continue
 				}
-				s, _, _, _ := memoryOperand(raw)
+				s, _, _, _ := ir.MemoryOperand(raw)
 				switch s.Offset {
 				case 0x4202:
 					state = max(state, 1)

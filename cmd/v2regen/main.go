@@ -943,6 +943,7 @@ func regenerate(args []string) error {
 	clockCoarse := flags.Bool("clock-coarse", false, "embed a constant block cost and an exact-checkpoint bit in the hints instead of timing rows (requires --clock-hints)")
 	clockHeader := flags.String("clock-header", "", "write a standalone C11 header for static 65C816 block clock estimates")
 	clockReport := flags.String("clock-report", "", "write static 65C816 block clock estimates to JSON (diagnostic)")
+	regionProfile := flags.String("region-profile", "", "rank additional region specializations by ROM-bound guest header counts")
 	loopRegionReport := flags.String("loop-region-report", "", "write interprocedural loop coverage and continuation boundaries to JSON")
 	promotion := optimization.RegisterPromotion(flags)
 	regionReport := flags.String("region-report", "", "write a report of lowered IR regions and known paths to this JSON file")
@@ -1126,6 +1127,7 @@ func regenerate(args []string) error {
 		ROMReadHintsOnly:              *romReadHintsOnly,
 		OptimizationReport:            *optimizationReport,
 		RegionReport:                  *regionReport,
+		RegionProfile:                 *regionProfile,
 		LoopRegionReport:              *loopRegionReport,
 		ClockReport:                   *clockReport,
 		ClockHeader:                   *clockHeader,

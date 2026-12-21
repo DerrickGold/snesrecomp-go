@@ -100,8 +100,7 @@ func forwardWRAM(code [][]Op, guarded, proofs bool) ([]Op, int) {
 				} else if _, store := raw.(Write); store {
 					// Only disjoint, non-indexed offsets in one address
 					// space prove non-aliasing without extra guards.
-					if !have || a.Kind != address.Kind || a.Index != nil || address.Index != nil ||
-						(a.Offset < address.Offset+uint32(width) && address.Offset < a.Offset+uint32(w)) {
+					if !have || !independentStore(a, w, address, width) {
 						return nil, 0
 					}
 				}

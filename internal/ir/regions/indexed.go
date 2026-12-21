@@ -150,10 +150,11 @@ func latchStep(body [][]ir.Op, r ir.Reg, compared bool) (step, prefix int) {
 		if !ok || inc.Reg != r {
 			break
 		}
-		if _, valid := ir.LocalRegisterEffect(inc); !valid {
+		delta, valid := ir.IndexDelta(inc, r)
+		if !valid {
 			return 0, len(body)
 		}
-		step += inc.Delta
+		step += delta
 		prefix--
 	}
 	return step, prefix

@@ -45,7 +45,7 @@ func (g guards) or(old guards) guards {
 		default:
 			g[n].limit = min(g[n].limit, old[n].limit)
 			g[n].even = g[n].even || old[n].even
-			g[n].gap = g[n].gap.hull(old[n].gap)
+			g[n].gap = g[n].gap.Hull(old[n].gap)
 		}
 	}
 	return g
@@ -79,8 +79,8 @@ func (r *routine) indexed(i int, f facts) (out [2]indexReach) {
 				n = 1
 			}
 			if _, _, u, ok := uses(raw); ok && entry[n] && at.hosts(seg, width, u) == hostMaybe {
-				if g, ok := at.hostGap(seg, width, u, moved[n]); ok && g.lo > leastGuard {
-					out[n].hosts = out[n].hosts.hull(g)
+				if g, ok := at.hostGap(seg, width, u, moved[n]); ok && g.Lo > leastGuard {
+					out[n].hosts = out[n].hosts.Hull(g)
 				}
 			}
 			if p, ok := at.classify(seg, width); ok && p.kind == placeChecked && entry[n] {
@@ -95,7 +95,7 @@ func (r *routine) indexed(i int, f facts) (out [2]indexReach) {
 						start += directLimit
 					}
 				}
-				if last := start + uint32(width-1) + moved[n]; last+at.index(indexes[n]).min < 0x2000 {
+				if last := start + uint32(width-1) + moved[n]; last+at.index(indexes[n]).Min < 0x2000 {
 					o := &out[n]
 					o.last, o.fields = max(o.last, last), o.fields || field
 					if width == 2 {
@@ -122,7 +122,7 @@ func (r *routine) indexed(i int, f facts) (out [2]indexReach) {
 // guard finds the tests a block should start with, given what holds there.
 func (r *routine) guard(i int, f facts) (g guards) {
 	for n, o := range r.indexed(i, f) {
-		if o.hosts.on() {
+		if o.hosts.On() {
 			g[n] = guard{on: true, limit: 0xffff, gap: o.hosts}
 		}
 		if !o.fields {
@@ -137,8 +137,8 @@ func (r *routine) guard(i int, f facts) (g guards) {
 		if limit < leastGuard {
 			continue // D is unknown, or the operand sits at the end of work RAM
 		}
-		if o.hosts.on() {
-			limit = min(limit, o.hosts.lo-1)
+		if o.hosts.On() {
+			limit = min(limit, o.hosts.Lo-1)
 		}
 		// Fields at even offsets belong to objects at even addresses.
 		g[n] = guard{on: true, limit: limit, even: o.words > 0 && o.oddFields == 0}
@@ -242,18 +242,18 @@ func (g guard) apply(n num) num {
 	if !g.on {
 		return n
 	}
-	n = n.clamp(0, g.limit)
-	if g.even && n.bits == 0 {
-		n.bits, n.rem = 1, 0
+	n = n.Clamp(0, g.limit)
+	if g.even && n.Bits == 0 {
+		n.Bits, n.Rem = 1, 0
 	}
-	if g.gap.on() && !n.avoids(g.gap) {
-		if n.gap.lo <= g.gap.hi && n.gap.hi >= g.gap.lo {
-			n.gap = n.gap.hull(g.gap)
+	if g.gap.On() && !n.Avoids(g.gap) {
+		if n.Gap.Lo <= g.gap.Hi && n.Gap.Hi >= g.gap.Lo {
+			n.Gap = n.Gap.Hull(g.gap)
 		} else {
-			n.gap = g.gap
+			n.Gap = g.gap
 		}
 	}
-	return n.settled()
+	return n.Settled()
 }
 
 // fails is the C condition that hands the block back, or "".
@@ -262,14 +262,14 @@ func (g guard) fails(reg string, n num) string {
 		return ""
 	}
 	var tests []string
-	if n.max > g.limit {
+	if n.Max > g.limit {
 		tests = append(tests, fmt.Sprintf("%s > 0x%xu", reg, g.limit))
 	}
-	if g.even && n.bits == 0 {
+	if g.even && n.Bits == 0 {
 		tests = append(tests, "("+reg+" & 1u)")
 	}
-	if g.gap.on() && !n.clamp(0, g.limit).avoids(g.gap) {
-		tests = append(tests, fmt.Sprintf("%s - 0x%xu <= 0x%xu", reg, g.gap.lo, g.gap.hi-g.gap.lo))
+	if g.gap.On() && !n.Clamp(0, g.limit).Avoids(g.gap) {
+		tests = append(tests, fmt.Sprintf("%s - 0x%xu <= 0x%xu", reg, g.gap.Lo, g.gap.Hi-g.gap.Lo))
 	}
 	return strings.Join(tests, " || ")
 }

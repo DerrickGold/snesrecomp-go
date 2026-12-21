@@ -1,4 +1,4 @@
-# 3132 forms, 37 operation types, 141 functions with explicit IR type checks
+# 3132 forms, 37 operation types, 144 functions with explicit IR type checks
 # See docs/IR_OPERATION_AUDIT.md for the probes, operands and limitations.
 # All (+), some (~), or no (-) sampled instruction forms containing the operation.
 Operation                 Forms  EPHTDWCLSQABFXMNGR
@@ -430,6 +430,7 @@ emitter/state.go localHookState = IndirectGoto
 emitter/video.go nextPPUWrites = Read
 emitter/wram_region.go planCheckedRegions = CondBranch
 ir/apu_poll.go AccumulatorPoll = Alu CondBranch Read ReadReg
+ir/bitlogic.go NormalizeBeam = CondBranch Read
 ir/block_entries.go entryTransparent = ExchangeAccumulatorBytes Nop Read RepFlags SepFlags Write
 ir/call_loops.go terminatedCopy = Alu CondBranch ConstI IncReg Read ReadReg Return SetNZ Write WriteReg
 ir/call_proofs.go CallProofFlow = ExchangeCarryEmulation PullReg PushReg RepFlags SepFlags WriteReg
@@ -471,6 +472,8 @@ ir/native_region.go collapseRegionState = Alu BitTest ConstI IncReg Nop Read Rea
 ir/native_span.go addInstruction = ConstI IncMem Read Write
 ir/nested.go AnalyzeNested = Call
 ir/nested_audit.go SummaryObstacle = BitClearMem BitSetMem Call CondBranch ExchangeCarryEmulation Goto IncMem Pull PullReg Push PushEffectiveAddress PushReg Read RepFlags Return SepFlags Write
+ir/operand.go IndexDelta = IncReg
+ir/operand.go MemoryOperand = BitClearMem BitSetMem IncMem Read Write
 ir/packed_address.go PackedAddress = Alu BitTest ConstI Read ReadReg SetFlag SetNZ Shift Write WriteReg
 ir/packed_flow.go PackedBody = CondBranch Goto
 ir/priority_select.go branchAt = CondBranch

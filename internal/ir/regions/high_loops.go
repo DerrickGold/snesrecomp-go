@@ -146,37 +146,9 @@ func (p *Program) recurrence(l *StructuredLoop, effects []FunctionEffects) strin
 			}
 		}
 	}
-	ind := &Induction{Reg: r, Stride: 1}
-	switch {
-	case compare && step > 0 && stop > 0 && stop <= limit:
-		d := uint32(step)
-		switch branch.Flag {
-		case ir.ZF:
-			if d > stop || d&(d-1) != 0 {
-				return "equality-stride"
-			}
-			ind.Min, ind.Max, ind.Stride = stop%d, stop-d, d
-		case ir.C:
-			if stop-1+d > limit {
-				return "wrap"
-			}
-			ind.Max = stop - 1
-		default:
-			return "compare-flag"
-		}
-	case !compare && step < 0 && branch.Flag == ir.N && uint32(-step) <= limit/2+1:
-		ind.Max = limit / 2
-	case !compare && step < 0 && branch.Flag == ir.ZF:
-		d := uint32(-step)
-		if d&(d-1) != 0 {
-			return "descending-stride"
-		}
-		ind.Min, ind.Max, ind.Stride = d, limit, d
-	default:
-		return "termination"
-	}
-	l.Induction = ind
-	return ""
+	var miss string
+	l.Induction, miss = proveInduction(r, n.Last.X, step, compare, stop, branch.Flag)
+	return miss
 }
 
 // Views for a whole decoded function are available on demand, without
@@ -206,7 +178,7 @@ func layout(g *Graph, ids []int, index ir.Reg, step int, proven bool) []DataView
 	for _, id := range ids {
 		for _, ins := range g.Nodes[id].Body {
 			for _, op := range ins {
-				s, w, read, write := memoryOperand(op)
+				s, w, read, write := ir.MemoryOperand(op)
 				if (!read && !write) || s.AddressParameter != nil {
 					continue
 				}

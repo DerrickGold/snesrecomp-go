@@ -461,3 +461,21 @@ and repeat `--workload` to select cases. `--warmups` defaults to 1 and
 for a prior report or `--reference-binary` for adjacent paired runs.
 `--max-regression-percent` defaults to 5 per workload and
 `--max-suite-regression-percent` to 3 for the suite geometric mean.
+
+### Opt-in semantic extensions
+
+These switches use the normal guest pass resolver. Each stays opt-in at all
+optimization levels. Use the corresponding `-fno-` form to disable a pass.
+
+| Pass | Scope |
+| --- | --- |
+| `region-countdown` | Extend region-memory to a descending counter and a second advancing cursor. Guard the complete address window before executing. |
+| `region-stack` | Allow balanced local register saves and temporary accumulator widths in region-memory with stack separation checks. |
+| `region-multi-exit` | Allow several independently checked continuations for returning call loops with region-exits. |
+| `predicate-ir` | Extend beam-polls with normalized byte logic predicates on the same polling edge. |
+| `search-logic` | Search short immediate logic sequences independently of fusion and keep only strictly shorter equivalents. |
+
+With one or more of the first three passes, `v2regen regen --region-profile FILE`
+limits the additional specializations by measured guest header counts. See
+[Analysis and configuration export](ANALYSIS_USAGE.md) for the format and
+how to audit the decision in `--loop-region-report`.

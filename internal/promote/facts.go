@@ -114,15 +114,15 @@ type facts struct {
 // routine pushed constants for it.
 func (f *facts) returnTo(bank uint32, long bool) (uint32, bool) {
 	n := len(f.pushed)
-	if n < 2 || !f.pushed[n-1].known() || !f.pushed[n-2].known() {
+	if n < 2 || !f.pushed[n-1].Known() || !f.pushed[n-2].Known() {
 		return 0, false
 	}
-	word := f.pushed[n-1].min&0xff | f.pushed[n-2].min&0xff<<8
+	word := f.pushed[n-1].Min&0xff | f.pushed[n-2].Min&0xff<<8
 	if long {
-		if n < 3 || !f.pushed[n-3].known() {
+		if n < 3 || !f.pushed[n-3].Known() {
 			return 0, false
 		}
-		bank = f.pushed[n-3].min
+		bank = f.pushed[n-3].Min
 	}
 	return bank&0xff<<16 | (word+1)&0xffff, true
 }
@@ -143,8 +143,8 @@ func (f facts) join(o facts) facts {
 	f.db, f.d = f.db.joinBank(o.db), f.d.joinPage(o.d)
 	f.entryDB, f.entryD = f.entryDB || o.entryDB, f.entryD || o.entryD
 	f.restored = f.restored && o.restored
-	f.a, f.lo, f.hi = f.a.join(o.a), f.lo.join(o.lo), f.hi.join(o.hi)
-	f.x, f.y = f.x.join(o.x), f.y.join(o.y)
+	f.a, f.lo, f.hi = f.a.Join(o.a), f.lo.Join(o.lo), f.hi.Join(o.hi)
+	f.x, f.y = f.x.Join(o.x), f.y.Join(o.y)
 	if f.carry != o.carry {
 		f.carry = -1
 	}
@@ -178,31 +178,31 @@ func (f *facts) widen(m, x uint8) {
 func (f *facts) setM(from, to uint8) {
 	switch {
 	case from == 0 && to == 1:
-		f.lo, f.hi = f.a.low(), below(1)
-		if f.a.known() {
-			f.hi = exactly(f.a.min >> 8)
+		f.lo, f.hi = f.a.Low(), below(1)
+		if f.a.Known() {
+			f.hi = exactly(f.a.Min >> 8)
 		} else {
-			f.hi = num{min: f.a.min >> 8, max: f.a.max >> 8}
+			f.hi = num{Min: f.a.Min >> 8, Max: f.a.Max >> 8}
 		}
 	case from == 1 && to == 0:
-		f.a = num{min: f.hi.min << 8, max: f.hi.max<<8 | 0xff, rem: f.lo.rem, bits: f.lo.bits}
-		if f.hi.known() {
-			f.a.min, f.a.max = f.hi.min<<8|f.lo.min, f.hi.max<<8|f.lo.max
+		f.a = num{Min: f.hi.Min << 8, Max: f.hi.Max<<8 | 0xff, Rem: f.lo.Rem, Bits: f.lo.Bits}
+		if f.hi.Known() {
+			f.a.Min, f.a.Max = f.hi.Min<<8|f.lo.Min, f.hi.Max<<8|f.lo.Max
 		}
 	}
 }
 
-func (f *facts) narrowIndexes() { f.x, f.y = f.x.low(), f.y.low() }
+func (f *facts) narrowIndexes() { f.x, f.y = f.x.Low(), f.y.Low() }
 
 func (f *facts) push(v num, width int) {
 	if width == 2 {
 		hi := below(1)
-		if v.known() {
-			hi = exactly(v.min >> 8)
+		if v.Known() {
+			hi = exactly(v.Min >> 8)
 		}
 		f.pushed = append(f.pushed, hi)
 	}
-	f.pushed = append(f.pushed, v.low())
+	f.pushed = append(f.pushed, v.Low())
 	f.depth += width
 }
 
@@ -218,8 +218,8 @@ func (f *facts) pull(width int) num {
 	if width == 1 {
 		return top[0]
 	}
-	if top[0].known() && top[1].known() {
-		return exactly(top[0].min<<8 | top[1].min)
+	if top[0].Known() && top[1].Known() {
+		return exactly(top[0].Min<<8 | top[1].Min)
 	}
 	return below(2)
 }
@@ -288,11 +288,11 @@ func (f *facts) classify(s ir.SegRef, width int) (place, bool) {
 			p.even = start&1 == 0
 			return p, true
 		}
-		if start+idx.max+last >= limit {
+		if !idx.Fits(start, width, limit) {
 			return p, false
 		}
 		p.offset = fmt.Sprintf("0x%xu + %s", start, reg)
-		p.even = idx.bits > 0 && (start+idx.rem)&1 == 0
+		p.even = idx.Bits > 0 && (start+idx.Rem)&1 == 0
 		return p, true
 	}
 	switch s.Kind {
@@ -306,11 +306,11 @@ func (f *facts) classify(s ir.SegRef, width int) (place, bool) {
 			}
 			if idx != nil && start < 0x2000 {
 				address := fmt.Sprintf("(uint16)(0x%xu + %s)", start, reg)
-				if start+idx.max <= 0xffff {
+				if start+idx.Max <= 0xffff {
 					address = fmt.Sprintf("0x%xu + %s", start, reg)
 				}
 				return place{kind: placeChecked, usesD: true, offset: address, ea: address,
-					even: idx.bits > 0 && (start+idx.rem)&1 == 0}, true
+					even: idx.Bits > 0 && (start+idx.Rem)&1 == 0}, true
 			}
 			p := place{kind: placeBus, usesD: true, ea: fmt.Sprintf("0x%xu", start&0xffff)}
 			if idx != nil {
@@ -321,8 +321,8 @@ func (f *facts) classify(s ir.SegRef, width int) (place, bool) {
 		p := place{kind: placeRAM, usesD: true, readsD: true, offset: fmt.Sprintf("d + 0x%xu", s.Offset), even: s.Offset&1 == 0}
 		if idx != nil {
 			p.offset += " + " + reg
-			p.even = idx.bits > 0 && (s.Offset+idx.rem)&1 == 0
-			if directLimit+s.Offset+idx.max+last >= 0x2000 {
+			p.even = idx.Bits > 0 && (s.Offset+idx.Rem)&1 == 0
+			if directLimit+s.Offset+idx.Max+last >= 0x2000 {
 				// The sum wraps inside bank zero.
 				p.kind, p.offset = placeChecked, "(uint16)("+p.offset+")"
 				p.ea = p.offset
@@ -365,7 +365,7 @@ func (f *facts) classify(s ir.SegRef, width int) (place, bool) {
 			p := dynamic()
 			if bank&0x40 == 0 && offset < 0x2000 && idx != nil {
 				p.kind, p.offset = placeChecked, fmt.Sprintf("0x%xu + %s", offset, reg)
-				p.even = idx.bits > 0 && (offset+idx.rem)&1 == 0
+				p.even = idx.Bits > 0 && (offset+idx.Rem)&1 == 0
 			}
 			return p, true
 		}
@@ -373,11 +373,11 @@ func (f *facts) classify(s ir.SegRef, width int) (place, bool) {
 			if p, ok := span(place{kind: placeRAM, usesDB: true}, offset, 0, 0x2000); ok {
 				return p, true
 			}
-			if idx != nil && (offset >= fieldOffset || idx.max < 0x2000 || f.trusts(*s.Index) && f.objects&register(*s.Index, 0) != 0) {
+			if idx != nil && (offset >= fieldOffset || idx.Max < 0x2000 || f.trusts(*s.Index) && f.objects&register(*s.Index, 0) != 0) {
 				p := dynamic()
 				p.kind, p.usesDB = placeChecked, true
 				p.offset = fmt.Sprintf("0x%xu + %s", offset, reg)
-				p.even = idx.bits > 0 && (offset+idx.rem)&1 == 0
+				p.even = idx.Bits > 0 && (offset+idx.Rem)&1 == 0
 				return p, true
 			}
 		}

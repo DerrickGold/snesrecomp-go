@@ -870,7 +870,7 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 						}
 						poll := memoryPollWait(controlFlow, block, *taken) + upload
 						if wordShuttle == nil && compact && context.Compact.Semantic.BeamPolls &&
-							context.StripEntryNames && *taken == block.Entry && beamPoll(instructions) {
+							context.StripEntryNames && *taken == block.Entry && beamPoll(instructions, context.Compact, key.PC) {
 							// Inspect the bank used by the read before a WRAM poll
 							// callback can yield and change the live bank.
 							poll = "cpu_poll_beam(cpu); " + poll

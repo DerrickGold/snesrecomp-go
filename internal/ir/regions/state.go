@@ -18,6 +18,7 @@ const (
 // continuations retain their original bodies. Each invocation has a distinct
 // return continuation and stack offset, including repeated calls to one child.
 type StatePlan struct {
+	MultiExit bool           `json:",omitempty"`
 	Dispatch  *DispatchPlan  `json:",omitempty"`
 	Fill      *FillPlan      `json:",omitempty"`
 	Scatter   *ScatterPlan   `json:",omitempty"`
@@ -65,6 +66,7 @@ type expansion struct {
 	graph                       *Graph
 	root, exit, visits          int
 	m, x                        uint8
+	continuations               map[int]*step
 	header                      *step
 	check                       *LoopCheck
 }
@@ -78,6 +80,7 @@ type frame struct {
 
 type step struct {
 	StateNode
+	continuation  int
 	next, taken   *step
 	ready, active bool
 }
@@ -129,6 +132,18 @@ func (g *Graph) MemoryPlans(wide bool) map[ir.HandlerKey][]*StatePlan {
 }
 
 func (g *Graph) planState(wide bool, level planLevel) map[ir.HandlerKey][]*StatePlan {
+	g.Profit = nil
+	if profile := g.Policy.Profile; profile != nil {
+		// Run the exact legality checks before spending budget. The second
+		// pass replans cold regions normally, including newly exposed children.
+		trial := *g
+		trial.Loops = slices.Clone(g.Loops)
+		trial.Policy.Profile = nil
+		trial.planState(false, level)
+		previous := g.Policy.Hot
+		defer func() { g.Policy.Hot = previous }()
+		g.Policy.Hot, g.Profit = profile.rank(trial.State)
+	}
 	recoverCuts := level >= planExits
 	g.State, g.Segments = nil, nil
 	plans := map[ir.HandlerKey][]*StatePlan{}
@@ -180,12 +195,22 @@ func (g *Graph) callLoop(l *Loop, check *LoopCheck, recoverCuts, traversal bool,
 	header := l.Entries[0]
 	root := g.Nodes[header]
 	exit := -1
+	var extra []int
 	for _, e := range l.Exits {
 		if e.Reason != "branch" {
 			continue
 		}
-		if e.To < 0 || exit >= 0 && exit != e.To {
+		if e.To < 0 {
 			return nil, "multiple-exits"
+		}
+		if exit >= 0 && exit != e.To {
+			if !recoverCuts || !g.Policy.MultiExit || !g.Policy.allow(root.Start) {
+				return nil, "multiple-exits"
+			}
+			if !slices.Contains(extra, e.To) {
+				extra = append(extra, e.To)
+			}
+			continue
 		}
 		exit = e.To
 	}
@@ -200,6 +225,19 @@ func (g *Graph) callLoop(l *Loop, check *LoopCheck, recoverCuts, traversal bool,
 		return nil, "exit-width"
 	}
 	b := expansion{traversal: traversal, graph: g, root: header, exit: exit, m: root.Start.M, x: root.Start.X, check: check}
+	var exits []StateExit
+	if len(extra) != 0 {
+		b.continuations = map[int]*step{}
+		exits = append(exits, StateExit{Node: exit, Key: end})
+		for _, id := range extra {
+			target := &g.Nodes[id]
+			if target.Owner != root.Owner || !sameStatus(&root, target, traversal) || target.Start.M != root.Start.M || target.Start.X != root.Start.X || target.Start.Address>>16 != root.Start.Address>>16 {
+				return nil, "exit-context"
+			}
+			b.continuations[id] = &step{ready: true, continuation: Leave - len(exits)}
+			exits = append(exits, StateExit{Node: id, Key: target.Start})
+		}
+	}
 	start := b.expand(&frame{scope: &l.Region, seen: map[int]*step{}}, header, 0)
 	if b.visits > maxStateVisits {
 		return nil, "visit-budget"
@@ -210,7 +248,7 @@ func (g *Graph) callLoop(l *Loop, check *LoopCheck, recoverCuts, traversal bool,
 		}
 		return nil, "no-closed-path"
 	}
-	p := &StatePlan{PDepth: root.PDepth, PStack: root.PStack, Owner: root.Owner, Header: header, Exit: exit, Root: root.Start, End: end}
+	p := &StatePlan{Exits: exits, MultiExit: len(extra) > 0, PDepth: root.PDepth, PStack: root.PStack, Owner: root.Owner, Header: header, Exit: exit, Root: root.Start, End: end}
 	if why := p.flatten(start, b.cycle); why != "" {
 		return nil, why
 	}
@@ -236,6 +274,12 @@ func (b *expansion) stop(id int, why string) *step {
 
 func (b *expansion) expand(f *frame, id, stack int) *step {
 	if f.depth == 0 {
+		if end := b.continuations[id]; end != nil {
+			if stack != 0 {
+				return b.stop(id, "exit-stack")
+			}
+			return end
+		}
 		if id == b.exit {
 			if stack == 0 {
 				return leave
@@ -469,6 +513,10 @@ func (p *StatePlan) flatten(start *step, cycle bool) string {
 	var insns int
 	exit := false
 	visit = func(q *step) int {
+		if q != nil && q.continuation < Leave {
+			exit = true
+			return q.continuation
+		}
 		if id, ok := ids[q]; ok {
 			if id == Leave {
 				exit = true

@@ -100,22 +100,6 @@ func (g *Graph) Lift() *Program {
 
 // memoryOperand describes explicit guest operands. Stack effects and the
 // implicit pointer read of an indirect store are handled separately.
-func memoryOperand(raw ir.Op) (s ir.SegRef, width int, read, write bool) {
-	switch v := raw.(type) {
-	case ir.Read:
-		return v.Seg, v.Width, true, false
-	case ir.Write:
-		return v.Seg, v.Width, false, true
-	case ir.IncMem:
-		return v.Seg, v.Width, true, true
-	case ir.BitSetMem:
-		return v.Seg, v.Width, true, true
-	case ir.BitClearMem:
-		return v.Seg, v.Width, true, true
-	}
-	return
-}
-
 func nodeEffects(n *Node) FunctionEffects {
 	e := FunctionEffects{Unknown: n.StateBarrier || n.Boundary != "" || n.Exit.Opaque || len(n.External) != 0 || len(n.Body) == 0}
 	if s := n.Site; s != nil {
@@ -132,7 +116,7 @@ func nodeEffects(n *Node) FunctionEffects {
 	m, x := n.Start.M, n.Start.X
 	for i, ins := range n.Body {
 		for _, raw := range ins {
-			s, _, read, write := memoryOperand(raw)
+			s, _, read, write := ir.MemoryOperand(raw)
 			if !read && !write {
 				continue
 			}

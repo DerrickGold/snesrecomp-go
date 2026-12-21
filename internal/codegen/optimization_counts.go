@@ -38,6 +38,11 @@ func (c *CompactCatalog) PassCounts() map[string]int {
 		}
 		out[pass] = len(seen)
 	}
+	count("predicate-ir", "PREDICATE_IR")
+	count("search-logic", "SEARCH_LOGIC")
+	count("region-countdown", "REGION_COUNTDOWN")
+	count("region-stack", "REGION_STACK")
+	count("region-multi-exit", "REGION_MULTI_EXIT")
 	count("graph-state", "GRAPH_STATE")
 	count("region-profit", "REGION_CLONE_SKIPPED")
 	count("region-lookups", "LOOKUP_CHAIN")

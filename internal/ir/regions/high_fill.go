@@ -18,7 +18,7 @@ type FillPlan struct {
 // or shorten the terminal comparison before the final window is computed.
 func (g *Program) Fill(p *StatePlan) *FillPlan {
 	if g == nil || g.graph == nil || p == nil || p.Kind != "loop" || p.Memory == nil ||
-		p.Memory.Stores != 1 || p.Memory.Reads != 0 || p.Memory.Counter != nil || len(p.Memory.Pointers) != 0 ||
+		p.Memory.Stores != 1 || p.Memory.Reads != 0 || p.Memory.Counter != nil || p.Memory.Countdown != nil || len(p.Memory.Pointers) != 0 ||
 		p.Traversal == nil || p.Traversal.Index == nil || len(p.Traversal.Entry) != 1 || len(p.Traversal.Iteration) != 0 ||
 		p.Addresses == nil || !p.Addresses.NoRetry || len(p.Blocks) != 1 || len(p.Exits) != 1 ||
 		p.StackBytes != 0 || p.Calls != 0 || p.Binary {

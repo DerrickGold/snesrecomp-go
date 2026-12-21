@@ -2662,3 +2662,116 @@ it as your working configuration.
 
 See [project integration](PROJECT_INTEGRATION.md) for generation/build options
 and [configuration syntax](CFG_FORMAT.md) for authored directives.
+
+## Shared facts and optional specialization
+
+The compiler separates typed instruction semantics, graph legality, selection
+and lowering. Target-specific observations can influence selection only.
+The following boundaries describe the current migration.
+
+| Phase | Shared fact or decision | Consumers and limits |
+| --- | --- | --- |
+| 2. Value facts | `ir/value.Bounds` tracks an unsigned interval, low-bit congruence and one excluded gap. `ir.MemoryOperand` and `ir.IndexDelta` read typed operations. | Promotion, structural discovery and region analysis. Implicit stack, device and call effects still need the corresponding effect analysis. |
+| 3. Induction | `regions.proveInduction` derives the legal entry progression for compare and countdown latches. | Structured loops, traversals and memory loops check control flow and loop-invariant inputs separately. |
+| 4. Memory | `ir.DisjointBytes` checks distances within a validated common address space. Stack depth must agree at joins. Each live stack byte must be separate from data. | Forwarding, lookup spills and pointer protection share the range test. Different bank views can alias. Preflight checks the live bases and mappings. |
+| 5. Predicates | `ir.NormalizeBeam` represents a byte test as masked equality or inequality using the images of zero and all ones. | Ordinary and promoted self-loops retain the device read, arithmetic, branch, mode and bank guards. |
+| 6. Selection | `regions.Profile` ranks already legal additional plans. | A second planning pass leaves the ordinary lowering available for unselected sites. |
+| 7. Bounded search | `ir.SearchLogic` synthesizes immediate masks over AND, OR and XOR. | Search consumes at most six same-width instructions. It tries one and two operations, in that order, with at most 42 immediate-bit assignments covering all bit positions in parallel. It preserves the final flag producer and rejects dispatch boundaries. |
+
+For `-fregion-countdown`, the maximum number of backedges before a memory
+access is `(counter - minimum) / decrement`. BNE requires a nonzero aligned
+entry and uses the decrement as its minimum. BPL includes zero and excludes
+negative entries. The advance bound sums nonnegative updates across all arms
+of an acyclic lap. The guard rejects overflow before execution. A cursor use
+after an unproven change cannot use this header bound.
+
+For `-fregion-stack`, each block must restore the accumulator width. Index
+width stays fixed. Every normal exit returns to the original stack depth.
+Indirect pointers and mutable memory counters remain excluded when there
+are stack saves. For `-fregion-multi-exit`, each continuation needs its own
+owner, saved status, width and empty guest call-stack proof. A failed guard
+takes the original entry and each completed exit observes the changed CPU state.
+
+### Measuring profitability
+
+Pass `--region-profile profile.json` alongside at least one of the three
+region extensions. The example shows a single entry with illustrative counts.
+Use the lowercase SHA-256 of the exact file passed to `--rom`.
+
+```json
+{
+  "version": 1,
+  "rom_sha256": "<64 lowercase hexadecimal digits>",
+  "limit": 8,
+  "sites": [{"pc": 32768, "m": 1, "x": 0, "hits": 124}]
+}
+```
+
+Each site is a unique 24-bit guest PC and M/X pair. Count entry attempts
+for that exact variant. Host cycles, samples inside an instruction and total
+loop iterations have different meanings. A positive 32-bit count is required.
+Keep separate profiles for different workloads or sum matching counts
+explicitly. With no profile, all enabled proofs are eligible.
+
+The loop report's `Profit` rows show exact keys, hits, estimated cost and
+selection. Cost adds one unit per plan, block, guest instruction and exit,
+plus the stack depth in bytes, aggregated across clones of a key. Selection
+orders hits per cost by integer cross-products, then PC, M and X. The limit
+counts distinct keys. Unobserved extensions stay cold. Compare the final
+helper list, linked size, headroom, replay state and frame times independently.
+A selected key can still be eliminated by a later lowering or linker decision.
+
+### Existing optimizations and pass order
+
+The phases above have working consumers. Migration of older analyses is
+incremental. The following inventory distinguishes reused facts from policy
+and remaining independent matchers.
+
+| Existing consumer | Shared today | Still decided locally |
+| --- | --- | --- |
+| Promotion | `promote/num.go` aliases the common value domain. `promote/facts.go` uses its range check. `record_loop.go` shares index deltas with region latches. | Transfer functions, record layout, activation cost and call eligibility |
+| Algorithm and region discovery | `ir.MemoryOperand` feeds effects, layout and window analysis. The three induction consumers share arithmetic. | Path coverage, loop shape and register preservation. Older `fixedTripCount` and `ClassifyCopyLoop` still recognize their own forms. |
+| Stores and loads | Same-base disjointness for WRAM forwarding, lookup spills and pointer slots | Mapping, width and observation checks. Scatter, device and call guards retain their own semantics. |
+| Beam and peripheral polling | Promoted and ordinary code share the beam checker and optional predicate normalizer. | Existing BIT and LSR checks and APU polling. Keep device effects explicit. |
+| Fusion and search | Both validate immediate logic with the same typed SSA matcher. | Fusion chooses adjacent pairs. Search synthesizes shorter pure logic windows. |
+| Region planning | Existing state, recovery and address proofs are reused for the additional candidates. | Dispatch, fill, lookup selection, clone costs and promotion budgets retain specialized rules. The profile ranks only the three new region families. |
+
+Independent flags select a set through the prerequisite resolver. The last
+override of a single flag wins. Explicitly requesting a pass while disabling
+its prerequisite fails in either order. These options do not rearrange the
+implementation. See `TestSemanticOverridePermutations`.
+
+At the local semantic stage, search precedes fusion, then library pairing
+and forwarding. Fusion already revisits the newly exposed pair. In
+`TestSearchBeforeLoadFusion`, search followed by fusion leaves two
+instructions. Reversing them leaves three, even after a further round.
+A seven-instruction pure logic chain separately reduces to three, then one,
+then stays at one when search is explicitly repeated in the test.
+
+For future scheduling, keep the original typed block available until
+competing rewrites have been scored. Revisit changed windows while a strict
+cost measure decreases. Invalidate dependent value, liveness and memory
+facts after each rewrite. Bound rounds and work per block, and keep the best
+verified version. Region ownership, lowering and emission should follow
+these simplifications. The extra rounds above are an experiment, with no
+new global iteration in the shipping pipeline.
+
+### Late compaction
+
+The compact pipeline already has three useful mechanisms. The semantic
+template library can reprice exposed pairs after selection. Under its
+boundary and profitability options, `CompactCatalog.ResolvePatterns`
+allows eight rounds of re-ranking, then only removes patterns until stable.
+`StatePlan.WorthCloning` compares cross-block savings against local cloning
+and recovery costs. `share-region-bodies` normalizes local names and reuses
+identical implementations. The latter two are part of compact shipping O2.
+
+A broader compactor belongs after simplification and region planning, while
+the compiler can still see typed operands, live flags, alias guards, stack
+state and continuation ownership. Canonicalize equivalent cold bodies,
+separate constants into parameters when that pays, and compare sharing,
+packing and keeping the native body. Preserve observable memory order,
+hardware timing boundaries, live widths, return identity and fallback paths.
+Existing dispatch ABIs remain a constraint. Price headers, wrapper calls,
+guards, literal pools and alignment as well as body size. Verify each choice
+against linked sections, heap headroom, cache effects and replay timing.

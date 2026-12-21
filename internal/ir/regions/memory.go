@@ -11,6 +11,8 @@ import (
 // iterations before the first observable operation. In particular there
 // is no speculative prefix to replay after a mapper read or WRAM store.
 type MemoryPlan struct {
+	Countdown     *Countdown `json:",omitempty"`
+	LocalState    bool       `json:",omitempty"`
 	Reads, Stores int
 	Counter       *MemoryCounter  `json:",omitempty"`
 	Descending    ir.Reg          `json:",omitempty"`
@@ -105,7 +107,7 @@ func (g *Graph) memoryLoop(l *Loop, claimed []bool) (*StatePlan, string) {
 		if n.Owner != p.Owner || !sameStatus(root, n, true) || n.Start.M != root.Start.M || n.Start.X != root.Start.X {
 			return nil, "body-context"
 		}
-		b, _, ok := n.localStep(id, true)
+		b, _, ok := n.localStateStep(id, true, g.Policy.Stack && g.Policy.allow(p.Root))
 		if !ok {
 			l.Check.MemoryBlock = n.Start.Address
 			if len(b.effects) < len(b.Body) {
@@ -121,6 +123,7 @@ func (g *Graph) memoryLoop(l *Loop, claimed []bool) (*StatePlan, string) {
 			return nil, "instruction-budget"
 		}
 		for _, e := range b.effects {
+			p.Memory.LocalState = p.Memory.LocalState || e.Stack.Width != 0 || e.NextM != e.M
 			p.Binary = p.Binary || e.Decimal
 			p.CheckDB = p.CheckDB || e.CheckDB
 		}
@@ -147,8 +150,11 @@ func (g *Graph) memoryLoop(l *Loop, claimed []bool) (*StatePlan, string) {
 	p.Exit, p.End = p.Exits[0].Node, p.Exits[0].Key
 	// Keep the original latch for proving progress. Dead-state removal
 	// may remove its final flag writes or change operation numbering.
+	if p.Memory.LocalState && !p.stackBalance() {
+		return nil, "stack-balance"
+	}
 	facts := p.indexInputs()
-	bounds := p.memoryBounds(facts, l.Check)
+	bounds := p.memoryBounds(facts, l.Check, g.Policy.Countdown && g.Policy.allow(p.Root))
 	p.exitState(g)
 	if !p.solveState() {
 		return nil, "no-net-writes"
@@ -177,7 +183,7 @@ type CursorCheck struct {
 	Reason  string
 }
 
-func (p *StatePlan) memoryBounds(facts []indexFacts, check *LoopCheck) map[ir.Reg]memoryBound {
+func (p *StatePlan) memoryBounds(facts []indexFacts, check *LoopCheck, dynamic bool) map[ir.Reg]memoryBound {
 	bounds := map[ir.Reg]memoryBound{}
 	var changes ir.ContinuationState
 	latch := -1
@@ -208,7 +214,7 @@ func (p *StatePlan) memoryBounds(facts []indexFacts, check *LoopCheck) map[ir.Re
 	end := len(b.Body) - 1
 	limit := uint32(0xffff) >> (8 * p.Root.X)
 	if count, ok := single[ir.IncMem](b.Body[end]); ok && b.Branch.Flag == ir.ZF && count.Seg.Kind == ir.Direct && count.Seg.Index == nil && len(p.Blocks) == 1 && p.Root.X == 0 {
-		if c := p.directCounter(count); c != nil {
+		if c := p.directCounter(count); c != nil && p.StackBytes == 0 {
 			p.Memory.Counter = c
 			bounds[ir.X] = memoryBound{entry: ir.X}
 			bounds[ir.Y] = memoryBound{entry: ir.Y}
@@ -236,35 +242,16 @@ func (p *StatePlan) memoryBounds(facts []indexFacts, check *LoopCheck) map[ir.Re
 	if step == 0 || step > int(limit) || step < -int(limit) || writesIndex(b.Body[:prefix], r) {
 		return bounds
 	}
-	ind := &Induction{Reg: r, Stride: 1}
-	var trips uint32
-	switch {
-	case compare && step > 0:
-		stride := uint32(step)
-		switch b.Branch.Flag {
-		case ir.ZF: // BNE must hit the limit exactly, before wrapping.
-			if stride > cmp || stride&(stride-1) != 0 {
-				return bounds
-			}
-			ind.Min, ind.Max, ind.Stride = cmp%stride, cmp-stride, stride
-		case ir.C: // BCC permits overshoot but not wraparound.
-			if cmp-1+stride > limit {
-				return bounds
-			}
-			ind.Max = cmp - 1
-		default:
-			return bounds
-		}
-		bounds[r] = memoryBound{extra: ind.Max}
-		trips = (ind.Max-ind.Min)/stride + 1
-	case !compare && step < 0 && b.Branch.Flag == ir.N && uint32(-step) <= limit/2+1:
-		ind.Max = limit / 2
-		bounds[r] = memoryBound{entry: r}
-	case !compare && step < 0 && b.Branch.Flag == ir.ZF && (-step)&(-step-1) == 0:
-		ind.Min, ind.Max, ind.Stride = uint32(-step), limit, uint32(-step)
-		bounds[r] = memoryBound{entry: r}
-	default:
+	ind, _ := proveInduction(r, p.Root.X, step, compare, cmp, b.Branch.Flag)
+	if ind == nil {
 		return bounds
+	}
+	var trips uint32
+	if compare {
+		bounds[r] = memoryBound{extra: ind.Max}
+		trips = (ind.Max-ind.Min)/uint32(step) + 1
+	} else {
+		bounds[r] = memoryBound{entry: r}
 	}
 	p.Traversal.Index = ind
 	// A second cursor can advance at a different rate on each arm.
@@ -285,6 +272,12 @@ func (p *StatePlan) memoryBounds(facts []indexFacts, check *LoopCheck) map[ir.Re
 			p.Memory.Descending = other
 		case d > 0 && trips == 0:
 			check.Secondary = &CursorCheck{other, d, "dynamic-trip-count"}
+			// Retain the scalar loop and its final flag-setting update. This
+			// is a bound on the last access, not a new iteration count.
+			if dynamic && p.Root.X == 0 && d <= 65535 && step < 0 && p.StackBytes == 0 {
+				p.Memory.Countdown = &Countdown{Counter: r, Cursor: other, Advance: uint32(d), Decrement: uint32(-step), Min: ind.Min}
+				bounds[other] = memoryBound{entry: other}
+			}
 		case d > 0:
 			check.Secondary = &CursorCheck{other, d, "advance-overflow"}
 		case d < 0:
@@ -357,23 +350,14 @@ func (p *StatePlan) memoryWindows(bounds map[ir.Reg]memoryBound, facts []indexFa
 	a := &AddressPlan{IndependentPB: p.independentPB(), NoRetry: true, ops: map[addressSite]Access{}}
 	t := p.Traversal
 	indexed := false
-	usedDescending := false
+	usedDescending, usedCountdown := false, false
 	var pointerReads []addressSite
 	for i, b := range p.Blocks {
 		changed := facts[i].changed
 		for j, ins := range b.Body {
 			for k, raw := range ins {
-				var s ir.SegRef
-				var width int
-				write := false
-				switch op := raw.(type) {
-				case ir.Read:
-					s, width = op.Seg, op.Width
-				case ir.Write:
-					s, width, write = op.Seg, op.Width, true
-				case ir.IncMem:
-					s, width, write = op.Seg, op.Width, true
-				default:
+				s, width, read, write := ir.MemoryOperand(raw)
+				if !read && !write {
 					changed |= ir.RegionIndexWrites(raw)
 					continue
 				}
@@ -391,6 +375,9 @@ func (p *StatePlan) memoryWindows(bounds map[ir.Reg]memoryBound, facts []indexFa
 					case ok && addressBase(s).invariant(changed):
 						v = x
 						usedDescending = usedDescending || r == p.Memory.Descending
+						usedCountdown = usedCountdown || (p.Memory.Countdown != nil && p.Memory.Countdown.Cursor == r)
+					case p.Memory.Countdown != nil && p.Memory.Countdown.Cursor == r:
+						return "changed-cursor"
 					case p.Root.X != 0:
 						v.extra = 255
 					default:
@@ -471,6 +458,9 @@ func (p *StatePlan) memoryWindows(bounds map[ir.Reg]memoryBound, facts []indexFa
 			}
 		}
 	}
+	if !usedCountdown {
+		p.Memory.Countdown = nil
+	}
 	if !usedDescending {
 		p.Memory.Descending = ""
 	}
@@ -481,7 +471,7 @@ func (p *StatePlan) memoryWindows(bounds map[ir.Reg]memoryBound, facts []indexFa
 		}
 		for _, w := range t.Entry {
 			// This alias test would unconditionally reject at runtime.
-			if w.Write && w.Kind == ir.Direct && w.Index == "" && w.First < v.Slot+size && w.End > v.Slot {
+			if w.Write && w.Kind == ir.Direct && w.Index == "" && !ir.DisjointBytes(w.First, int(w.End-w.First), v.Slot, int(size)) {
 				return "pointer-alias"
 			}
 		}
@@ -496,6 +486,9 @@ func (p *StatePlan) memoryWindows(bounds map[ir.Reg]memoryBound, facts []indexFa
 				a.ops[site] = access
 			}
 		}
+	}
+	if p.StackBytes != 0 && (len(p.Memory.Pointers) != 0 || p.Memory.Counter != nil) {
+		return "stack-pointer-alias"
 	}
 	if !indexed {
 		return "no-index"

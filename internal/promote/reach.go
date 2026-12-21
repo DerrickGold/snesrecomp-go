@@ -726,7 +726,7 @@ func (p *Program) findBanked() {
 			r.run(i, &f, func(_ *Instr, raw ir.Op, at *facts, _, _ uint8) {
 				if _, ok := raw.(ir.Call); ok {
 					n := len(at.pushed)
-					b.Banked = n > 0 && at.pushed[n-1].known() && at.pushed[n-1].min == b.PC>>16&0xff
+					b.Banked = n > 0 && at.pushed[n-1].Known() && at.pushed[n-1].Min == b.PC>>16&0xff
 				}
 			})
 		}
