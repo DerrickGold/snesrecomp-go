@@ -64,7 +64,7 @@ var packing = []string{"packed-narrow", "packed-flow", "packed-literals", "packe
 // Keep the parser and the pass list in both drivers' help in sync.
 var passNames = func() []string {
 	names := slices.Concat(sortedKeys(semantic), portable, sharing, packing,
-		[]string{"packed-runs", "native-relocated-loops", "direct-routes", "tuned-ir", "composed-ir", "direct-wram", "promote-state", "promote-check", "promote-dispatch", "promote-leaves", "promote-returns", "promote-records", "drop-unreached"})
+		[]string{"packed-runs", "native-relocated-loops", "direct-routes", "tuned-ir", "composed-ir", "direct-wram", "promote-state", "promote-check", "promote-dispatch", "promote-leaves", "promote-returns", "promote-records", "promote-loop-records", "drop-unreached"})
 	slices.Sort(names)
 	return names
 }()
@@ -168,6 +168,8 @@ func requirements(name string) []string {
 		return []string{"outline-function-entry"}
 	case name == "drop-unreached":
 		return []string{"promote-state"} // whose trace it goes by
+	case name == "promote-loop-records":
+		return []string{"promote-leaves", "promote-records"}
 	case name == "promote-check", name == "promote-dispatch", name == "promote-leaves", name == "promote-returns", name == "promote-records":
 		return []string{"promote-state"}
 	case name == "direct-routes", name == "direct-wram":
@@ -205,6 +207,7 @@ func Resolve(r Request, t Target) (Plan, error) {
 	case "O1", "O2", "O3":
 		add(r.Level, portable...)
 		if r.Level != "O1" {
+			add(r.Level, "promote-dispatch", "promote-leaves", "promote-records", "promote-loop-records")
 			add(r.Level, "promote-state", "graph-state", "region-memory", "region-profit", "share-region-bodies")
 			// An optimization level never changes the port's call dispatch ABI.
 			if t.Explicit["direct-routes"] || slices.Contains(r.Overrides, "direct-routes") {
@@ -212,7 +215,7 @@ func Resolve(r Request, t Target) (Plan, error) {
 			}
 		}
 		if r.Level == "O3" {
-			add(r.Level, "algorithm-loops", "algorithm-fill")
+			add(r.Level, "algorithm-loops", "algorithm-fill", "promote-returns")
 		}
 	case "Oz":
 		add(r.Level, "packed-runs")

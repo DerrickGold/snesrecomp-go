@@ -62,6 +62,9 @@ type writer struct {
 	ordinary     Calls
 	record       *recordSpan
 	exportRecord bool
+	stream       bool // caller owns a bounded record window
+	streamLeaf   bool // leaf consumes a record from the caller
+	hoisted      guards
 	reuse        *recordSpan
 	users        map[*Instr]bool
 	attempt      map[int]int
@@ -184,8 +187,19 @@ func (r *routine) parts() []*routine {
 }
 
 // blocks writes the code of the listed blocks, then the ways out of them.
-func (r *routine) blocks(calls Calls, checking bool, list []int) *writer {
+func (r *routine) blocks(calls Calls, checking, streamLeaf bool, list []int) *writer {
 	w := &writer{routine: r, ordinary: calls, checking: checking, stops: map[int]bool{}, goes: map[int][]int{}}
+	if streamLeaf {
+		w.streamLeaf = true
+		for _, g := range r.guards {
+			w.hoisted = w.hoisted.or(g)
+		}
+		for n, reg := range indexes {
+			if r.writes&register(reg, 0) != 0 {
+				w.hoisted[n] = guard{}
+			}
+		}
+	}
 	if r.recordsEnabled {
 		w.record = r.recordSpan()
 	}
@@ -219,7 +233,7 @@ func (w *writer) entered() []int {
 
 func (r *routine) write(calls Calls, checking bool) {
 	r.text.once.Do(func() {
-		w := r.body(calls, checking)
+		w := r.body(calls, checking, false)
 		var out strings.Builder
 		out.WriteString(w.sites.String())
 		fmt.Fprintf(&out, "SR_PROMOTED_CODE(%s)\n%s {\n", r.symbol(), r.signature())
@@ -228,16 +242,16 @@ func (r *routine) write(calls Calls, checking bool) {
 	})
 }
 
-func (r *routine) body(calls Calls, checking bool) *writer {
+func (r *routine) body(calls Calls, checking, streamLeaf bool) *writer {
 	var all []int
 	for i := range r.Blocks {
 		if r.in[i].seen {
 			all = append(all, i)
 		}
 	}
-	w := r.blocks(calls, checking, all)
+	w := r.blocks(calls, checking, streamLeaf, all)
 	if list := w.entered(); len(list) < len(all) {
-		w = r.blocks(calls, checking, list)
+		w = r.blocks(calls, checking, streamLeaf, list)
 	}
 	return w
 }
@@ -245,6 +259,17 @@ func (r *routine) body(calls Calls, checking bool) *writer {
 func (w *writer) functionBody() string {
 	r := w.routine
 	var out strings.Builder
+	if w.streamLeaf {
+		// Fail before the first guest effect and run the original leaf.
+		// Its per-block checks still decide the exact handback point.
+		tests := []string{"!resident"}
+		for n, reg := range []string{"cpu->X", "cpu->Y"} {
+			if test := w.hoisted[n].fails(reg, below(2)); test != "" {
+				tests = append(tests, test)
+			}
+		}
+		fmt.Fprintf(&out, "    if (SR_PROMOTED_UNLIKELY(%s)) return %s(cpu, sp);\n", strings.Join(tests, " || "), r.symbol())
+	}
 	fmt.Fprintf(&out, "    SR_PROMOTED_ENTERED(0x%08xu);\n", uint32(r.Key.M<<1|r.Key.X)<<24|r.Key.Address)
 	out.WriteString("    uint8 *const ram = cpu->ram;\n    uint32 a = 0, al = 0, ah = 0, x = 0, y = 0, nv = 0, zv = 0, c = 0, vv = 0;\n")
 	if w.usesDB {
@@ -261,10 +286,12 @@ func (w *writer) functionBody() string {
 		}
 	}
 	out.WriteString(load(r.live[r.Entry], r.Blocks[r.Entry].M))
-	if w.reuse != nil {
+	if w.stream && w.reuse != nil {
+		fmt.Fprintf(&out, "    uint8 window[%d], *saved = window; unsigned remaining = 0; int ready = 0;\n", recordWindow)
+	} else if w.reuse != nil {
 		fmt.Fprintf(&out, "    uint8 saved[%d]; int ready = 0;\n", w.reuse.end-w.reuse.first)
 	}
-	if rec := w.record; rec != nil {
+	if rec := w.record; rec != nil && !w.streamLeaf {
 		size := rec.end - rec.first
 		if !w.exportRecord {
 			fmt.Fprintf(&out, "    uint8 record[%d];\n", size)
@@ -486,6 +513,9 @@ func (w *writer) block(i int) {
 		}
 	}
 	for n, g := range w.guards[i] {
+		if w.hoisted[n].on {
+			continue
+		}
 		before := w.in[i].index(indexes[n])
 		if test := g.fails(indexName(indexes[n]), *before); test != "" {
 			w.back(i, backIndex, test)
@@ -565,7 +595,9 @@ func (w *writer) block(i int) {
 	case leaveReturn:
 		s := w.end(i)
 		exit := "0"
-		if s&sNZ == sNZ {
+		// An inline stream leaf lets the host compiler eliminate flags
+		// overwritten by its caller before they reach CpuState.
+		if s&sNZ == sNZ && !w.streamLeaf {
 			// Almost every return stores these. The runtime does it once.
 			exit = "sr_promoted_exit_nz(cpu, nv, zv)"
 			switch {
@@ -869,26 +901,7 @@ func (w *writer) direct(i int, f *facts, c call, m, x uint8) {
 	w.b.WriteString(store(dirty&t.entry, m))
 	w.syncWidths(w.widths[i], m, x)
 	next := w.Blocks[i].Next
-	callee := t.symbol()
-	args := ""
-	plain := false
-	if w.leavesEnabled && !w.Blocks[i].Banked && t.balancedLeaf() && w.inLoop(i) {
-		leaf := t.body(w.ordinary, w.checking)
-		if leaf.err == nil && leaf.sites.Len() == 0 {
-			callee = fmt.Sprintf("%s_leaf%d", w.symbol(), i)
-			params := ""
-			if leaf.record != nil && w.reuse == nil && len(next) == 1 {
-				if users := w.recordUsers(i, leaf.record); len(users) > 0 {
-					w.users, w.reuse = users, leaf.record
-					leaf.exportRecord = true
-					params = ", uint8 *record, int *hit"
-					args = ", saved, &ready"
-				}
-			}
-			fmt.Fprintf(&w.sites, "SR_PROMOTED_LEAF int %s(CpuState *cpu, uint8 *sp%s) {\n%s", callee, params, leaf.functionBody())
-			plain = len(leaf.resumes) == 0 && len(leaf.stops) == 0
-		}
-	}
+	callee, args, plain := w.inlineLeaf(i, t)
 	if plain {
 		w.line("(void)%s(cpu, sp - %d%s);", callee, f.depth+bytes, args)
 	} else {

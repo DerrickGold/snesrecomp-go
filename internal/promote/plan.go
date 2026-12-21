@@ -80,6 +80,7 @@ type routine struct {
 	*Unit
 	predicted                                     map[int]*routine
 	leavesEnabled, recordsEnabled, returnsEnabled bool
+	loopRecords                                   bool
 	assume                                        assumption
 	reach                                         reach
 	start                                         facts // what the body expects on entry

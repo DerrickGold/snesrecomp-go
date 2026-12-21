@@ -54,10 +54,14 @@ Any C11 compiler will do, on either byte order. Where the host is known to
 keep bytes in the guest's order, halves of the accumulator and words at even
 addresses take one access. `SNESRECOMP_PROMOTED_PORTABLE=1` turns that off.
 
-### Optional promotion passes
+### Promotion specializations
 
-Enable each switch separately for a full regeneration. These passes require
-promotion and default off. Use matching compiler and runtime sources.
+Guest `-O2` enables dispatch, leaf inlining, record reuse and loop record
+analysis. Guest `-O3` also tries guarded returns. Other levels preserve
+their previous behavior. Use `-fno-promote-loop-records` to measure a
+single-record control, or disable an individual prerequisite to suppress
+dependent passes. Use matching compiler and runtime sources and run a
+full regeneration after changing levels.
 Compare the ordinary path with `-fpromote-check` and measure the linked
 image, including instruction cache cost and memory headroom.
 
@@ -82,6 +86,16 @@ image, including instruction cache cost and memory headroom.
   peek interface. A missing page, bank crossing, device or shadowed ROM
   uses scalar reads. With leaf inlining, a caller can reuse the snapshot
   along single-predecessor paths until the first possible invalidation.
+* `-fpromote-loop-records` depends on leaves and records. The compiler
+  follows the paths from a direct call back to itself. Each must preserve
+  the mapping and DB and advance the same 16-bit index by exactly one
+  record. Unknown accesses, another call, unequal strides or an index
+  width change block the rewrite. A successful resident peek covers
+  whole records in at most 32 local bytes. This amortizes the bank,
+  range and residency checks without retaining pager pointers. A bank
+  boundary or cache miss uses the ordinary leaf. Unchanged index guards
+  in the leaf can be combined before its first effect. A failed combined
+  guard runs the original leaf with its original per-block checks.
 
 ## Choose the routines
 

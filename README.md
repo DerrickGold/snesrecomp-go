@@ -197,8 +197,8 @@ when using the hermetic build.
 | --- | --- |
 | `-O0` | Reference output. Adds no passes. Explicit flags and project settings still apply. |
 | `-O1` | Prove direct-call M/X widths locally, outline function entry bookkeeping, share matching return blocks and eliminate overwritten N/Z writes. |
-| `-O2` | Level 1 plus guarded register and flag promotion for full native and compact builds. Also enables graph state elimination, guarded memory and lookup loops, exit and address optimizations, region sharing and a cost check on duplicate paths in compact shipping builds. Shares exceptional returns when direct routes are active. |
-| `-O3` | Level 2 plus higher-level loop recognition, nested lookup and scatter, and guarded fills. Additional helpers can increase code size. Command dispatch remains a separate experiment. |
+| `-O2` | Level 1 plus guarded register and flag promotion for full native and compact builds. Specializes shared indexed dispatch, small loop callees and resident ROM record streams. Also enables graph state elimination, guarded memory and lookup loops, exit and address optimizations, region sharing and a cost check on duplicate paths in compact shipping builds. Shares exceptional returns when direct routes are active. |
+| `-O3` | Level 2 plus higher-level loop recognition, nested lookup and scatter, guarded fills and short guarded paths to RTS. Additional helpers can increase code size. Command dispatch remains a separate experiment. |
 | `-Os` | Select the existing `--compact-code` policy. Includes level 1 passes and shares helpers, paired tails, IR routines, intersections and resolved dispatch. |
 | `-Oz` | Size-first alternative to `-Os`. Pack eligible runs even without a native exception list. Shipping also enables narrower operands, handler families, literal sharing and packed flow. Measure final size and speed on the target. |
 

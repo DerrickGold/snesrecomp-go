@@ -191,3 +191,36 @@ func TestNativeRelocatedRequiresPackedRuns(t *testing.T) {
 		}
 	}
 }
+
+func TestPromotionSpecializationLevels(t *testing.T) {
+	for _, target := range []Target{{}, {Compact: true}, {Compact: true, Shipping: true}} {
+		for _, level := range []string{"", "O0", "O1", "O2", "O3", "Os", "Oz"} {
+			speed := level == "O2" || level == "O3"
+			for _, off := range []string{"", "promote-state", "outline-function-entry", "promote-leaves", "promote-records", "promote-dispatch", "promote-loop-records", "promote-returns"} {
+				req := Request{Level: level}
+				if off != "" {
+					req.Overrides = []string{"no-" + off}
+				}
+				plan, err := Resolve(req, target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, pass := range []string{"promote-leaves", "promote-records", "promote-dispatch", "promote-returns", "promote-loop-records"} {
+					want := speed && off != "promote-state" && off != "outline-function-entry" && off != pass
+					if pass == "promote-returns" {
+						want = want && level == "O3"
+					}
+					if pass == "promote-loop-records" {
+						want = want && off != "promote-records" && off != "promote-leaves"
+					}
+					if plan.Enabled[pass] != want {
+						t.Fatalf("%s %+v -fno-%s %s want %t", level, target, off, pass, want)
+					}
+				}
+			}
+		}
+	}
+	if _, err := Resolve(Request{Level: "O2", Overrides: []string{"no-promote-records", "promote-loop-records"}}, Target{}); err == nil {
+		t.Fatal("explicit loop specialization ignored disabled prerequisite")
+	}
+}

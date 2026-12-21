@@ -16,10 +16,11 @@ type Choice struct {
 	Limited bool
 	Budget  int
 	// Optional specialization of the selected promoted bodies.
-	Dispatch bool // Refill spare budget with shared indexed tails.
-	Leaves   bool // Inline balanced leaves.
-	Returns  bool // Guard read-only paths to early returns.
-	Records  bool // Coalesce indexed reads of resident ROM.
+	Dispatch    bool // Refill spare budget with shared indexed tails.
+	Leaves      bool // Inline balanced leaves.
+	Returns     bool // Guard read-only paths to early returns.
+	Records     bool // Coalesce indexed reads of resident ROM.
+	LoopRecords bool // Reuse residency checks across fixed-stride loops.
 	// Always and Never name routines. Always comes out of the budget first, and
 	// may exceed it. A nil function names none.
 	Always, Never func(ir.HandlerKey) bool
@@ -37,6 +38,7 @@ func PlanChoice(units []*Unit, canonical func(byte) byte, choice Choice) *Progra
 	for _, r := range result.order {
 		r.leavesEnabled, r.recordsEnabled = choice.Leaves, choice.Records
 		r.returnsEnabled = choice.Returns
+		r.loopRecords = choice.LoopRecords
 	}
 	return result
 }

@@ -136,3 +136,39 @@ func (w *writer) earlyCall(i int, c call) string {
 	fmt.Fprintf(&w.sites, "static int %s(CpuState *cpu, uint8 *sp) {\n%s", name, a.functionBody())
 	return name
 }
+
+// inlineLeaf emits at most one copy at a call site. A failed stream
+// check invokes the original leaf, which can still request an unwind.
+func (w *writer) inlineLeaf(site int, t *routine) (callee, args string, plain bool) {
+	if !w.leavesEnabled || w.Blocks[site].Banked || !t.balancedLeaf() || !w.inLoop(site) {
+		return t.symbol(), "", false
+	}
+	var users map[*Instr]bool
+	stream := false
+	if t.recordsEnabled && w.reuse == nil && len(w.Blocks[site].Next) == 1 {
+		if rec := t.recordSpan(); rec != nil {
+			users = w.recordUsers(site, rec)
+			stream = len(users) > 0 && w.loopRecords && w.recordLoop(site, rec, users)
+		}
+	}
+	leaf := t.body(w.ordinary, w.checking, stream)
+	if leaf.err != nil || leaf.sites.Len() != 0 {
+		return t.symbol(), "", false
+	}
+	params := ""
+	if len(users) > 0 {
+		w.users, w.reuse, w.stream = users, leaf.record, stream
+		if stream {
+			params = ", const uint8 *record, int resident"
+			args = ", saved, ready"
+			w.advanceWindow(leaf.record)
+		} else {
+			leaf.exportRecord = true
+			params = ", uint8 *record, int *hit"
+			args = ", saved, &ready"
+		}
+	}
+	callee = fmt.Sprintf("%s_leaf%d", w.symbol(), site)
+	fmt.Fprintf(&w.sites, "SR_PROMOTED_LEAF int %s(CpuState *cpu, uint8 *sp%s) {\n%s", callee, params, leaf.functionBody())
+	return callee, args, !stream && len(leaf.resumes) == 0 && len(leaf.stops) == 0
+}
