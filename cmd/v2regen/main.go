@@ -27,6 +27,7 @@ import (
 	romimage "github.com/DerrickGold/snesrecomp-go/internal/rom"
 	"github.com/DerrickGold/snesrecomp-go/internal/tooling"
 	"github.com/DerrickGold/snesrecomp-go/internal/work"
+	"github.com/DerrickGold/snesrecomp-go/internal/workbench"
 )
 
 var version, revision string
@@ -64,6 +65,8 @@ func run(args []string) error {
 	case "version", "--version":
 		fmt.Println(buildinfo.String("v2regen", version, revision))
 		return nil
+	case "serve":
+		return workbench.Serve(args[1:])
 	case "hot-blocks":
 		return hotBlocks(args[1:])
 	case "cache-plan":
@@ -134,6 +137,7 @@ func usage() {
 
 Commands:
   version            Print the version, revision and target platform (also --version)
+  serve              Inspect local games, IR and ROM coverage in the browser
   regen              Regenerate all C banks with the concurrent Go pipeline
   hot-blocks         Merge execution counts into compact-hot-pcs.txt on stdout
   cache-plan         Rank optional native blocks using a region report and cache geometry
@@ -932,6 +936,7 @@ func regenerate(args []string) error {
 	internalTails := flags.Bool("experimental-internal-tails", false, "expose existing decoded jump destinations as cold resumable-region entries; no new code discovery (isolated output required)")
 	romReadHints := flags.String("rom-read-hints", "", "write indexed ROM read candidates from the discovered graphs to JSON")
 	romReadHintsOnly := flags.Bool("rom-read-hints-only", false, "stop before C emission after writing --rom-read-hints")
+	irReport := flags.String("ir-report", "", "write per-block IR before and after semantic passes as JSON lines")
 	optimizationReport := flags.String("optimization-report", "", "write compact sites, proof decisions, hook contexts and locality hints to JSON")
 	effectReport := flags.String("effect-report", "", "write conservative routine, loop and interrupt effects to JSON")
 	clockCounters := flags.Bool("clock-counters", false, "reserve proven count, shift and video loops through the clock owner (requires compact code, --clock-hints, -floops and -fno-entries)")
@@ -1140,6 +1145,7 @@ func regenerate(args []string) error {
 		ClockWide:                     *clockWide,
 		ClockCoarse:                   *clockCoarse,
 		PromotedReport:                promotion.PromotedReport,
+		IRReport:                      *irReport,
 		ProgramReport:                 promotion.ProgramReport,
 		PromoteBudget:                 promotion.PromoteBudget,
 		PromoteList:                   promotion.PromoteList,

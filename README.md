@@ -5,7 +5,7 @@ It translates configured 65816 code into C and provides a portable runner
 with a C11 API. Your project supplies the ROM, bank configuration, frame
 loop and frontend.
 
-[Project goals](#project-goals) · [Choosing a toolchain](#choosing-a-toolchain) ·
+[Compiler workbench](docs/WORKBENCH.md) · [Project goals](#project-goals) · [Choosing a toolchain](#choosing-a-toolchain) ·
 [F-Zero benchmarks](docs/COMPARISON.md) · [Quick start](#quick-start) ·
 [Cartridge support](#cartridge-support) ·
 [Build and optimization flags](#build-and-optimization-flags) ·
@@ -111,6 +111,13 @@ ctest --test-dir build/counter -C Release -V
 ```
 
 Add `-DCOMPACT_CODE=ON` to the first command to try compact generation.
+
+### Explore a ROM in the browser
+
+Run `v2regen serve` from any directory. Open the printed local URL to
+pick a cartridge, inspect IR and ROM coverage, and export an editable C
+starter project. No catalog is needed. See the [workbench guide](docs/WORKBENCH.md)
+for folder discovery and configuration.
 
 ### Generate a game project
 

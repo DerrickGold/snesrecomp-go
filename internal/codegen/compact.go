@@ -111,6 +111,7 @@ type CompactCatalog struct {
 	runs           map[string]compactRun
 	hotBlocks      map[uint32]struct{}
 	macroSites     map[string]map[uint32]struct{}
+	compactCosts   map[string]templateCost
 	macroSelection map[string]bool
 	NativeRegions  int
 	regionLength   map[string]int

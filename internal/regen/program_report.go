@@ -19,6 +19,8 @@ const ProgramReportVersion = 1
 // ProgramReport is what --program-report writes: what the recompiler knows
 // about a game that can help to arrange its code and data on some platform.
 type ProgramReport struct {
+	Coverage       ROMCoverage             `json:"coverage"`
+	IndexedJumps   []IndexedJump           `json:"indexed_jumps,omitempty"`
 	Version        int                     `json:"version"`
 	ROM            ReportROM               `json:"rom"`
 	Routines       []ReportRoutine         `json:"routines"`
@@ -99,6 +101,8 @@ func (repo *repository) programReport(results map[byte][]*emitter.FunctionResult
 	reads := collectROMReadHints(repo.image, graphs, 0)
 	out := ProgramReport{Version: ProgramReportVersion, ROM: ReportROM{reads.SHA256, reads.Mapper, reads.ROMBytes, repo.image.Chip()},
 		Routines: []ReportRoutine{}, Helpers: []ReportHelper{}, WorkRAM: []ReportRAM{}, Hardware: []ReportRAM{}, ROMReads: reads.Bases}
+	out.IndexedJumps = repo.jumpReport(results, graphs)
+	out.Coverage = repo.coverage(graphs)
 	if repo.compactCatalog != nil {
 		out.PackedExecutor = repo.compactCatalog.PackedExecutor()
 	}

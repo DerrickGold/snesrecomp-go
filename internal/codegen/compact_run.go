@@ -64,7 +64,7 @@ func buildCompactRunOp(ops []ir.Op, options *CompactCatalog) (CompactRunOp, bool
 		return CompactRunOp{}, false
 	}
 	operation := CompactRunOp{body: body}
-	if options != nil && (options.NativeSpans > 0 || options.WholeRuns > 0 || options.Placement != nil || options.PackedFamilies) {
+	if options != nil && (options.Semantic.SemanticCompact || options.NativeSpans > 0 || options.WholeRuns > 0 || options.Placement != nil || options.PackedFamilies) {
 		operation.typed = ops
 	}
 	if options != nil && (options.ShareNZ || options.SharePackedALU) {
@@ -161,6 +161,8 @@ func (catalog *CompactCatalog) writeRunSites(h, c *strings.Builder, used map[str
 	}
 	if catalog.PackedRunPairs {
 		runs = combinePackedRunPairs(names, runs)
+	} else if catalog.Semantic.SemanticCompact {
+		runs, evidence["semantic-compact"] = compactSemanticPairs(names, runs)
 	}
 	for _, name := range names {
 		run := runs[name]

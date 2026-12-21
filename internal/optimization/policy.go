@@ -10,6 +10,8 @@ import (
 // Dependencies are shared with the legacy semantic parser. The runtime
 // contract is a prerequisite, never a consequence of requesting a pass.
 var semantic = map[string][]string{
+	"semantic-rounds":   {"search-logic", "fusion", "forward"},
+	"semantic-compact":  nil,
 	"region-countdown":  {"region-memory"},
 	"region-stack":      {"region-memory"},
 	"region-multi-exit": {"region-exits"},

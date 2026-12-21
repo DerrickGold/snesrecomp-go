@@ -36,14 +36,7 @@ func FuseSemantic(first, second []Op) ([]Op, string) {
 		// updates packed P. A live 16-bit write can preserve the high byte
 		// in narrow mode, so require an explicit full write for that case.
 		k := rhs.k
-		switch rhs.op.Kind {
-		case And:
-			k.Value &= lhs.k.Value
-		case Or:
-			k.Value |= lhs.k.Value
-		case Xor:
-			k.Value ^= lhs.k.Value
-		}
+		k.Value = logicValue(rhs.op.Kind, lhs.k.Value, k.Value)
 		return []Op{k, rhs.read, rhs.op, rhs.write}, "LOGIC_CHAIN"
 	}
 	if len(first) != 2 && len(first) != 3 {

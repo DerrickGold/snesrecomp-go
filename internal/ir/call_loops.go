@@ -1,5 +1,7 @@
 package ir
 
+import "github.com/DerrickGold/snesrecomp-go/internal/ir/value"
+
 // Bound compile-time abstract execution. Generated code gets a loop,
 // never a copy of the body for each iteration.
 const maxSummaryTrips = 256
@@ -47,7 +49,10 @@ func (f RoutineFlow) fixedTripCount(i int) int {
 			}
 		}
 	}
-	mask := uint32(0xffff) >> uint(8*p.X)
+	if p.X > 1 {
+		return 0
+	}
+	mask := value.Mask(2 - int(p.X))
 	if !known || v > mask {
 		return 0
 	}

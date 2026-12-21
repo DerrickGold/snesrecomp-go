@@ -38,6 +38,8 @@ func (c *CompactCatalog) PassCounts() map[string]int {
 		}
 		out[pass] = len(seen)
 	}
+	count("semantic-rounds", "SEMANTIC_ROUND")
+	out["semantic-compact"] += len(c.semanticSites["COMPACT_TEMPLATE"])
 	count("predicate-ir", "PREDICATE_IR")
 	count("search-logic", "SEARCH_LOGIC")
 	count("region-countdown", "REGION_COUNTDOWN")

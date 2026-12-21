@@ -18,16 +18,7 @@ func compactMacro(context *codegen.Context, instructions []instructionIR) (strin
 		if len(instruction.decoded.Instruction.DispatchEntries) != 0 {
 			return "", 0
 		}
-		for _, operation := range instruction.ops {
-			switch operation.(type) {
-			case ir.Read, ir.Write:
-				weight += 2
-			case ir.Alu, ir.Shift:
-				weight += 3
-			case ir.SetNZ:
-				weight++
-			}
-		}
+		weight += ir.MacroWeight(instruction.ops)
 		operations = append(operations, instruction.ops...)
 	}
 	if weight < 6 {
@@ -129,4 +120,30 @@ func tuneCompactBlock(code []instructionIR, proveCalls bool) []instructionIR {
 		code = code[n:]
 	}
 	return result
+}
+
+// Existing reserved regions, packed runs and native macros get first
+// choice. A template cannot consume a second entry, hook or dispatch.
+func semanticMacro(c *codegen.Context, span []instructionIR, opt FunctionOptions) (string, int) {
+	var code [ir.CompactWindow][]ir.Op
+	n := 0
+	for _, ins := range span[:min(len(span), len(code))] {
+		if dispatchBoundary(ins) {
+			break
+		}
+		pc := uint16(ins.decoded.Instruction.Address)
+		if _, hook := opt.Decode.HLEEntryPCs[pc]; hook || opt.HLEDispatch[pc] != "" || opt.Decode.HLEDispatch[pc] != "" {
+			break
+		}
+		code[n] = ins.ops
+		n++
+	}
+	for ; n >= 2; n-- {
+		if t, weight, ok := ir.CompactSequence(code[:n]); ok {
+			if call, accepted := c.SemanticMacro(t, n, weight); accepted {
+				return call, n
+			}
+		}
+	}
+	return "", 0
 }

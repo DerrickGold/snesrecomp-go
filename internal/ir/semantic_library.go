@@ -7,18 +7,9 @@ func SemanticPair(a, b []Op) (body []Op, key string, cost int) {
 	if len(a)+len(b) > 8 {
 		return nil, "", 0
 	}
-	left, right := localInstruction(a, false), localInstruction(b, false)
-	if len(left) == 0 || len(right) == 0 {
-		return nil, "", 0
-	}
-	var written, read ContinuationState
-	for _, step := range left {
-		written |= step.Write
-	}
-	for _, step := range right {
-		read |= step.Read
-	}
-	if read&written&^ChangedP == 0 {
+	left, lok := shapeFacts(a)
+	right, rok := shapeFacts(b)
+	if !lok || !rok || !left.feeds(right) {
 		return nil, "", 0
 	}
 	ops := append(append([]Op(nil), a...), b...)

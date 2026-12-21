@@ -44,6 +44,16 @@ func TestSearchBeforeLoadFusion(t *testing.T) {
 	if len(second) >= len(first) || len(third) != len(second) {
 		t.Fatal("expected a second opportunity and convergence")
 	}
+	iter := codegen.NewCompactCatalog()
+	iter.Semantic.Rounds = true
+	iter.Semantic.SearchLogic = true
+	if got := optimizeSemanticBlock(iter, long); len(got) != 1 || iter.SemanticCounts()["SEMANTIC_REVISIT"] != 1 {
+		t.Fatalf("missed second round %+v", iter.SemanticCounts())
+	}
+	iter.Semantic.Fusion = true
+	if got := optimizeSemanticBlock(iter, block); len(got) != 2 {
+		t.Fatal("losing order selected")
+	}
 	c.Semantic.Fusion = true
 	block[2].decoded.Instruction.DispatchOpen = true
 	if got := optimizeSemanticBlock(c, block); len(got) != 3 {

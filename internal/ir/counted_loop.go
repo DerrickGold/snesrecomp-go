@@ -79,7 +79,8 @@ func (p *CountedLoop) induction(br CondBranch) bool {
 		return false
 	}
 	step, ok := p.Body[end][0].(IncReg)
-	if !ok || (step.Reg != X && step.Reg != Y && !(step.Reg == A && p.Negative)) || p.Counter != "" && p.Counter != step.Reg {
+	_, index := boundedIndexDelta(step, step.Reg, 128)
+	if !ok || (!index && !(step.Reg == A && p.Negative)) || p.Counter != "" && p.Counter != step.Reg {
 		return false
 	}
 	p.Step, p.Counter, p.Delta = end, step.Reg, step.Delta

@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SNESRecomp · Compiler workbench</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:14px/1.5 system-ui,sans-serif;background:#f4f6fa;color:#172741}
+header{background:#14213b;color:white;display:flex;align-items:center;gap:12px;padding:16px 28px;font-size:17px}
+header span{color:#b7c6dc;font-size:14px}header small{margin-left:auto;color:#67e6c8}
+h1,h2,h3,p{margin:0}h1{font-size:26px;letter-spacing:-1px}h2{font-size:17px}h3{font-size:14px}
+p,label,small,th{color:#52637a;font-size:13px}small{font-weight:600}code,pre,.mono{font:12px/1.6 ui-monospace,monospace}
+main{display:grid;grid-template-columns:288px minmax(0,1fr);max-width:1760px;margin:auto}
+aside{padding:21px 18px;background:white;border-right:1px solid #dbe1eb;min-height:calc(100vh - 58px)}
+article{padding:24px;min-width:0}section,.panel,.stat{border:1px solid #dce2ed;border-radius:11px;background:white;padding:17px}
+section{margin-top:12px}button,input,select{font:inherit;border:1px solid #cbd5e1;border-radius:6px;padding:7px 9px;background:white;color:#203653;min-width:0}
+button,select{cursor:pointer}button:hover,button[aria-pressed=true]{background:#eaf1ff;color:#154795}button:disabled{opacity:.5;cursor:default}
+label{display:block;font-weight:500}aside>label{margin-top:13px}aside>label>*{width:100%;margin-top:4px}
+#run{width:100%;background:#165cd2;border:none;color:white;font-weight:600;padding:11px;margin:16px 0}
+#run:hover{background:#114bac}.row,nav{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.between{justify-content:space-between}
+#flags{max-height:calc(100vh - 413px);min-height:195px;overflow-y:auto;margin-top:8px}
+#flags label{font:12px ui-monospace,monospace;display:flex;justify-content:space-between;align-items:center;gap:4px;padding:4px 0;overflow-wrap:anywhere}
+#flags select{font:12px system-ui;flex-shrink:0;padding:5px}#flags select.changed{background:#e7f8f3;color:#006451}
+#reset{border:none;color:#1455b8;font-size:12px}#empty{display:grid;place-content:center;min-height:58vh;gap:12px;text-align:center;margin-top:20px}
+#empty svg{margin:auto}#empty p{max-width:450px}#empty[hidden],section[hidden]{display:none}
+#status{margin:8px 0;color:#285eb6;white-space:pre-wrap;overflow-wrap:anywhere}#status.error{color:#a53231}
+#stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:18px 0}.stat b{display:block;font-size:22px;letter-spacing:-.5px}
+nav button{font-weight:600;border:0;background:transparent;padding:9px 13px}nav button[aria-pressed=true]{color:white;background:#243e66}
+#irLayout{display:grid;grid-template-columns:minmax(165px,25%) 1fr;gap:14px;margin-top:13px}
+#list,.source,.table{overflow:auto;max-height:56vh}#list button{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid #e9edf4;border-radius:0;padding:9px}
+#list code{color:#006f62;font-weight:600}#list p{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-size:12px}
+#detail{min-width:0}.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:12px}
+.source{background:#f4f6fb;border-radius:8px;padding:13px}.source pre{margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere;color:#264268}
+.source b{color:#006e5e}.source small{display:block;border-top:1px solid #dbe1ea;margin-top:10px;padding-top:6px}
+#name{overflow-wrap:anywhere}#map{display:block;width:100%;height:155px;margin:14px 0;cursor:crosshair}
+table{border-collapse:collapse;width:100%;text-align:left;white-space:nowrap}td,th{border-bottom:1px solid #e5e9ef;padding:8px 11px}
+th{position:sticky;top:0;background:#f2f5f9;font-size:12px}td{font:12px ui-monospace,monospace}
+td button{padding:2px 5px;color:#1657ba}tr.selected{background:#fff2cc}.table{margin-top:12px}
+#info{margin-top:8px;color:#215c91;overflow-wrap:anywhere}#pending{color:#9b5608}progress{width:100%}
+@media(max-width:1080px){.pair{grid-template-columns:1fr}.source{max-height:35vh}#stats{grid-template-columns:1fr 1fr}}
+@media(max-width:760px){main{display:block}aside{min-height:0}#flags{max-height:180px}article{padding:12px}#irLayout{grid-template-columns:1fr}#list{max-height:195px}}
+#open,#choose,#save{color:#154b9b;background:#f1f6ff;border-color:#bfd1ef;font-weight:600}#open{width:100%;margin-top:12px}
+#mode{margin-top:7px;font-size:12px}#seed{padding:3px 0;background:none;border:0;color:#1657ba;font-size:13px;font-weight:600}
+#empty.drag{background:#e2f4ff;border:2px dashed #3370be}
+#flags{max-height:calc(100vh - 570px)}
+#empty footer{margin:0 auto}#save{margin-top:10px}
+[hidden]{display:none!important}
+</style>
+<header><svg width="29" height="26" viewBox="0 0 29 26" fill="none" stroke="#61dfc9" stroke-width="2.5"><path d="m1 7 13-5 13 5-13 5z M1 13l13 5 13-5 M1 19l13 5 13-5"/></svg>
+<b>SNESRecomp</b><span>Compiler workbench</span><small>● &nbsp; Local</small></header>
+<main>
+<aside><h2>Build settings</h2>
+<input type="file" id="rom" accept=".sfc,.smc" hidden>
+<button id="open" disabled>Open ROM…</button>
+<label>Project<select id="game"></select></label>
+<p id="mode"></p><button id="seed" hidden>Download bank files</button>
+<label id="outputLabel" hidden>Output<select id="output"><option value="portable">Standard C</option><option value="compact">Compact C · shipping</option></select></label>
+<label>Optimization level<select id="level"></select></label>
+<button id="run" disabled>Generate IR</button>
+<div class="row between"><h3 id="overrides">Pass overrides</h3><button id="reset">Reset passes</button></div>
+<label>Filter passes<input type="search" id="filter" placeholder="e.g. semantic"></label>
+<div id="flags"></div><p>Auto uses project settings and the selected level. See Passes for resolved dependencies.</p>
+</aside>
+<article><div class="row between"><h1 id="title">Inspect a cartridge</h1><small id="pending"></small></div>
+<p id="subtitle">Open a local .sfc or .smc file, or select a project from this folder.</p>
+<div id="status" role="status"></div><progress id="progress" hidden></progress>
+<div id="empty" class="panel">
+<svg width="188" height="85" viewBox="0 0 188 85" fill="none" stroke-width="2"><path d="M94 15v25H34v30m60-30h60v30" stroke="#8eabd6"/><rect x="64" y="1" width="60" height="26" rx="6" fill="#d7e8ff" stroke="#2265d8"/><rect x="4" y="56" width="60" height="26" rx="6" stroke="#168678" fill="#dbf8f4"/><rect x="124" y="56" width="60" height="26" rx="6" stroke="#168678" fill="#dbf8f4"/></svg>
+<h2>Start with a SNES cartridge</h2><p>Drop a ROM here or open one from your computer. The compiler can start from the cartridge vectors and generate a portable C project. Your files stay on this machine.</p>
+<footer><button id="choose" disabled>Open ROM…</button></footer>
+</div>
+<div id="result" hidden><button id="save" hidden>Download starter project (.zip)</button><div id="stats"></div><nav id="tabs"></nav>
+<section id="ir">
+<div class="row between"><input id="query" type="search" aria-label="Find PC or function" placeholder="Guest PC or function">
+<label><input type="checkbox" id="changed"> Changed only</label><div class="row"><button id="prev">‹</button><p id="blockcount"></p><button id="next">›</button></div></div>
+<div id="irLayout"><div id="list"></div><div id="detail"></div></div>
+</section>
+<section id="coverage">
+<div class="row between"><h2>Physical ROM</h2><form id="find"><input id="offset" size="11" aria-label="ROM hex offset" placeholder="Hex offset" required> <button>Locate</button></form></div>
+<p><b style="color:#08776e">■ Decoded</b> &nbsp; <b style="color:#a36501">■ Declared data</b> &nbsp; <b style="color:#ae3238">■ Overlap</b> &nbsp; ■ Unclassified</p>
+<canvas id="map" width="2048" height="384" aria-label="ROM offsets from left to right and top to bottom"></canvas>
+<p id="info"></p><label><input type="checkbox" id="gaps"> Unclassified only, including possible assets and padding</label>
+<div class="table" id="ranges"></div>
+</section>
+<section id="jumps"><h2>Indexed transfers</h2><p>Select a guest site to inspect its IR. Select a target offset to locate its physical ROM range. Table probes are speculative.</p>
+<div class="row"><label><input type="checkbox" id="open" checked> Open sites only</label><label><input type="checkbox" id="unknown"> Unlisted targets in gaps</label></div>
+<div class="table" id="jumpList"></div></section>
+<section id="passes"><h2>Resolved optimization plan</h2><p>Selections include compiler dependencies and project defaults. Counts describe static use when available.</p><div class="table" id="passList"></div></section>
+</div></article></main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id),hex=n=>n.toString(16).padStart(6,'0').toUpperCase(),num=n=>n.toLocaleString('en-US');
+const add=(p,t,s)=>{const e=document.createElement(t);e.textContent=s;p.append(e);return e};
+function button(s,fn){const b=document.createElement('button');b.textContent=s;b.onclick=fn;return b}
+async function api(path,options={}){
+ const r=await fetch('/api/'+path,{...options,headers:{'X-Workbench':'1','Content-Type':options.body instanceof File?'application/octet-stream':'application/json'}});
+ if(!r.ok)throw Error(await r.text());return await r.json();
+}
+let data,controller,opts={},flagNames=[],page=0,filtered=[],ticket=0,selection=0;
+function status(msg,error=false){$('status').textContent=msg;$('status').className=error?'error':''}
+let modes={};
+function settings(){return {Game:$('game').value,Level:$('level').value,Flags:opts,Output:$('outputLabel').hidden?'':$('output').value}}
+function project(){
+ const mode=modes[$('game').value];
+ $('seed').hidden=mode!=='starter';$('outputLabel').hidden=!mode||mode==='catalog';
+ $('mode').textContent=({starter:'New project · automatic reset and interrupt vectors',configured:'Local bank files · recomp/',catalog:'Configured project · catalog settings'})[mode]||'No project selected';
+ $('game').disabled=!mode;$('run').disabled=!mode&&!controller;dirty();
+}
+function dirty(){
+ $('overrides').textContent='Overrides ('+Object.keys(opts).length+')';
+ $('pending').textContent=data&&data.settings!==JSON.stringify(settings())?'Settings changed · regenerate':'';
+}
+function flags(){
+ $('flags').replaceChildren();
+ for(const name of flagNames.filter(n=>n.includes($('filter').value.toLowerCase()))){
+  const label=add($('flags'),'label',name),s=add(label,'select','');s.setAttribute('aria-label',name);
+  for(const v of ['Auto','On','Off'])add(s,'option',v);
+  s.value=name in opts?(opts[name]?'On':'Off'):'Auto';s.classList.toggle('changed',name in opts);
+  s.onchange=()=>{if(s.value==='Auto')delete opts[name];else opts[name]=s.value==='On';s.classList.toggle('changed',name in opts);dirty()};
+ }
+ dirty();
+}
+$('game').onchange=project;$('output').onchange=$('level').onchange=dirty;$('reset').onclick=()=>{opts={};$('filter').value='';flags()};$('filter').oninput=flags;
+async function catalog(preferred){
+ const c=await api('catalog');modes=c.modes;
+ $('game').replaceChildren();
+ for(const name of c.games){const option=add($('game'),'option',name);option.value=name}
+ if(preferred)$('game').value=preferred;
+ if(!c.games.length)add($('game'),'option','Open a ROM to begin').value='';
+ if(!$('level').children.length){
+  for(const level of c.levels)add($('level'),'option',level);
+  $('level').value='O2';flagNames=c.flags.sort((a,b)=>Number(b.startsWith('semantic-'))-Number(a.startsWith('semantic-')));
+ }
+ project();flags();$('choose').disabled=$('open').disabled=false;
+}
+catalog().catch(e=>status(e.message,true));
+$('choose').onclick=$('open').onclick=()=>$('rom').click();
+async function openROM(file){
+ if(!file||controller||$('open').disabled)return;
+ if(!/\.(sfc|smc)$/i.test(file.name)||file.size>8*1024*1024+512){status('Select a .sfc or .smc up to 8 MiB with optional copier header.',true);return}
+ $('choose').disabled=$('open').disabled=$('run').disabled=true;
+ try{
+  status('Reading cartridge…');
+  const name=await api('open?name='+encodeURIComponent(file.name),{method:'POST',body:file});
+  await catalog(name);
+  status('Opened '+name+'. Choose Generate IR to analyze it.');
+ }catch(e){status(e.message,true)}
+ finally{$('rom').value='';$('choose').disabled=$('open').disabled=false;project()}
+}
+$('rom').onchange=e=>openROM(e.target.files[0]);
+document.addEventListener('dragover',e=>{e.preventDefault();$('empty').classList.add('drag')});
+document.addEventListener('dragleave',()=>$('empty').classList.remove('drag'));
+document.addEventListener('drop',e=>{e.preventDefault();$('empty').classList.remove('drag');openROM(e.dataTransfer.files[0])});
+$('seed').onclick=()=>download('seed','seed?game='+encodeURIComponent($('game').value));
+$('save').onclick=()=>download('save','project/'+data.ID);
+async function download(id,path){
+ $(id).disabled=true;status('Preparing project archive…');
+ try{
+  const res=await fetch('/api/'+path,{headers:{'X-Workbench':'1'}});
+  if(!res.ok)throw Error(await res.text());
+  const link=document.createElement('a');link.download=id==='seed'?'snes-banks.zip':'snes-project.zip';link.href=URL.createObjectURL(await res.blob());
+  link.click();setTimeout(()=>URL.revokeObjectURL(link.href),30000);status('Starter project ready. Add your original file as game.sfc after extracting.');
+ }catch(e){status(e.message,true)}finally{$(id).disabled=false}
+}
+$('run').onclick=async()=>{
+ if(controller){controller.abort();return}
+ controller=new AbortController();const body=JSON.stringify(settings()),start=Date.now();
+ $('open').disabled=$('choose').disabled=true;$('progress').hidden=false;$('run').textContent='Cancel generation';
+ const tick=()=>status('Generating '+JSON.parse(body).Game+'  ·  '+Math.floor((Date.now()-start)/1000)+' s');
+ tick();const timer=setInterval(tick,1000);
+ try{
+  const res=await api('run',{method:'POST',body,signal:controller.signal});
+  const prior=data;data=res;data.settings=body;status('');render(prior);dirty();
+ }catch(e){status(e.name==='AbortError'?'Generation canceled':e.message,true)}
+ finally{clearInterval(timer);controller=null;$('open').disabled=$('choose').disabled=false;$('progress').hidden=true;$('run').textContent='Generate IR'}
+};
+const tabs={ir:'Block IR',coverage:'ROM coverage',jumps:'Indexed jumps',passes:'Passes'};
+function select(name){for(const k in tabs){$(k).hidden=k!==name;$('tab'+k).setAttribute('aria-pressed',String(k===name))}}
+for(const [k,n] of Object.entries(tabs)){const el=button(n,()=>select(k));el.id='tab'+k;$('tabs').append(el)}
+function table(id,columns,rows){
+ const el=$(id);el.replaceChildren();const t=add(el,'table',''),head=add(add(t,'thead',''),'tr','');
+ for(const c of columns)add(head,'th',c);
+ const body=add(t,'tbody','');
+ for(const values of rows){const tr=add(body,'tr','');for(const v of values)add(tr,'td','').append(v??'—')}
+ if(!rows.length)add(el,'p','No matching rows');el.scrollTop=0;return body;
+}
+function render(prior){
+ $('save').hidden=!data.Starter;$('empty').hidden=true;$('result').hidden=false;$('stats').replaceChildren();
+ const ops=data.Plan.ir_operations||{},rom=data.ROM,ranges=data.Coverage.ranges;
+ const decoded=ranges.reduce((n,r)=>n+(['decoded','overlap'].includes(r.kind)?r.end-r.start:0),0);
+ $('title').textContent=data.Game;$('subtitle').textContent=data.Args.join(' ')+'   ·   '+rom.mapper+'   ·   '+num(rom.bytes)+' ROM bytes';
+ const prev=prior?.ROM.sha256===rom.sha256?prior.Plan.ir_operations?.after:null;
+ if(prev!=null&&ops.after!=null)$('subtitle').textContent+='   ·   '+(ops.after-prev>=0?'+':'')+num(ops.after-prev)+' IR ops vs last build';
+ for(const [n,v] of [[ops.after==null?'Lowered blocks':'IR operations',ops.after??data.Blocks.length],['Changed blocks',data.Blocks.filter(b=>b.Changed).length],['Decoded bytes',decoded],['ROM gaps',ranges.filter(r=>r.kind==='unclassified').length]]){
+  const c=add($('stats'),'div','');c.className='stat';add(c,'p',n);add(c,'b',v==null?'—':num(v));
+ }
+ table('passList',['Pass','Enabled','Static count','Requested by','Requires'],data.Plan.passes.map(p=>[p.name,p.enabled?'Yes':'No',p.static_count,p.requested_by?.join(', '),p.requires?.join(', ')]));
+ $('query').value='';$('changed').checked=data.Blocks.some(b=>b.Changed);select('ir');filterBlocks();
+ $('gaps').checked=false;locate(0);jumps();
+}
+function filterBlocks(){
+ const q=$('query').value.trim().toLowerCase(),pc=q.replace(/^0x|^\$|:/g,'');
+ filtered=[];page=0;
+ data.Blocks.forEach((b,i)=>{
+  if($('changed').checked&&!b.Changed)return;
+  if(!q||b.Name.toLowerCase().includes(q)||b.PCs?.some(n=>hex(n).toLowerCase().startsWith(pc)))filtered.push(i);
+ });list();
+}
+function list(){
+ ticket++;$('list').replaceChildren();$('detail').textContent='No matching IR blocks.';
+ const base=page*60,ids=filtered.slice(base,base+60);
+ $('blockcount').textContent=(ids.length?num(base+1)+'–'+num(base+ids.length):'0')+' / '+num(filtered.length);
+ $('prev').disabled=!page;$('next').disabled=base+60>=filtered.length;
+ for(const id of ids){
+  const b=data.Blocks[id],e=button('',()=>detail(id,e));
+  add(e,'code',hex(b.Block.PC)+'  M'+b.Block.M+' X'+b.Block.X+(b.Changed?'  ◆':''));add(e,'p',b.Name);$('list').append(e);
+ }
+ $('list').scrollTop=0;$('list').firstChild?.click();
+}
+$('prev').onclick=()=>{page--;list()};$('next').onclick=()=>{page++;list()};
+$('query').oninput=$('changed').onchange=filterBlocks;
+function describe(obj){
+ if(obj===null)return '—';
+ if(typeof obj!=='object')return String(obj);
+ if('ID' in obj&&Object.keys(obj).length===1)return '%'+obj.ID;
+ return Object.entries(obj).filter(([,v])=>v!==null).map(([k,v])=>k+'='+(typeof v==='object'?'('+describe(v)+')':v)).join(' ');
+}
+async function detail(id,el){
+ const token=++ticket;
+ for(const item of $('list').children)item.setAttribute('aria-pressed',String(item===el));
+ const panel=$('detail');panel.textContent='Loading block…';
+ try{
+  const b=await api('block/'+data.ID+'/'+id);if(token!==ticket)return;
+  panel.replaceChildren();add(panel,'h2',b.Name).id='name';
+  add(panel,'p','Owner '+hex(b.Owner.PC)+'  ·  Block '+hex(b.Block.PC)+'  ·  M'+b.Block.M+' X'+b.Block.X+'  ·  '+(b.After?'Changed':'Unchanged'));
+  const pair=add(panel,'div','');pair.className='pair';
+  for(const [name,code] of [['Before semantic passes',b.Before],['After semantic passes',b.After??b.Before]]){
+   const box=add(pair,'div','');box.className='source';add(box,'h3',name);
+   for(const ins of code){
+    add(box,'small',hex(ins.PC)+'   '+ins.Mnemonic);
+    for(const op of ins.Ops||[]){const line=add(box,'pre','');add(line,'b',op.Kind);line.append(' '+describe(op.Fields))}
+    if(!ins.Ops?.length)add(box,'p','No operations remain');
+   }
+   if(!code.length)add(box,'p','No operations remain');
+  }
+ }catch(e){if(token===ticket)panel.textContent=e.message}
+}
+function at(off){
+ const a=data.Coverage.ranges;
+ let lo=0,hi=a.length;while(lo<hi){const mid=(lo+hi)>>1;if(a[mid].end<=off)lo=mid+1;else hi=mid}
+ return a[lo];
+}
+function locate(off){
+ if(!Number.isInteger(off)||off<0||off>=data.ROM.bytes){$('info').textContent='Enter a physical offset between 000000 and '+hex(data.ROM.bytes-1);return}
+ selection=off;const r=at(off);$('offset').value=hex(off);
+ const colors={decoded:'#0c887a',data:'#dd9219',overlap:'#ce4548',unclassified:'#dbe3ee'};
+ const canvas=$('map'),ctx=canvas.getContext('2d'),step=Math.ceil(data.ROM.bytes/2048);
+ const tile=a=>[Math.floor(a/step)%64*32,Math.floor(a/step/64)*12];
+ ctx.clearRect(0,0,2048,384);
+ const rows=[];let idx=-1;
+ for(const part of data.Coverage.ranges){
+  ctx.fillStyle=colors[part.kind];
+  for(let pos=part.start;pos<part.end;){
+   const [x,y]=tile(pos),end=Math.min(part.end,pos+step-pos%step);
+   ctx.fillRect(x+pos%step*30/step,y,Math.max(1,(end-pos)*30/step),10);pos=end;
+  }
+  if($('gaps').checked&&part.kind!=='unclassified')continue;
+  if(part===r)idx=rows.length;
+  rows.push([button(hex(part.start),()=>locate(part.start)),hex(part.end-1),num(part.end-part.start),part.kind]);
+ }
+ const [x,y]=tile(off);ctx.strokeStyle='#152a48';ctx.lineWidth=3;ctx.strokeRect(x+1,y+1,28,9);
+ $('info').textContent=hex(off)+'  ·  '+r.kind+'  ·  '+num(r.end-r.start)+' bytes in range  ·  '+num(step)+' bytes per cell, left to right and top to bottom';
+ const body=table('ranges',['Start','Last byte','Bytes','Class'],rows);
+ if(idx>=0){const row=body.children[idx];row.className='selected';$('ranges').scrollTop=Math.max(0,row.offsetTop-55)}
+}
+$('coverage').onclick=e=>{if(e.target===$('map')){
+ const rect=$('map').getBoundingClientRect();
+ locate((Math.floor((e.clientY-rect.top)*32/rect.height)*64+Math.floor((e.clientX-rect.left)*64/rect.width))*Math.ceil(data.ROM.bytes/2048));
+}};
+$('gaps').onchange=()=>locate(selection);
+$('find').onsubmit=e=>{e.preventDefault();const q=$('offset').value.trim().replace(/^0x|^\$/i,'');$('gaps').checked=false;locate(/^[a-f0-9]{1,8}$/i.test(q)?parseInt(q,16):NaN)};
+function jumps(){
+ const rows=[];
+ for(const j of data.indexed_jumps||[]){
+  if($('open').checked&&!j.open)continue;
+  const site=()=>button(hex(j.site),()=>{select('ir');$('query').value=hex(j.site);$('changed').checked=false;filterBlocks()});
+  const slots=j.slots||[];
+  const gap=slot=>!slot.listed&&slot.rom_offset!=null&&at(slot.rom_offset)?.kind==='unclassified';
+  const matches=slots.filter(gap);
+  if($('unknown').checked&&!matches.length)continue;
+  const info=document.createElement('details');
+  add(info,'summary',slots.length+' words · '+matches.length+' gap probes');
+  add(info,'p',(j.inputs||[]).join(' → ')+' → '+j.operation+'  ·  X '+j.min+'–'+j.max+'  ·  step '+j.stride);
+  for(const s of $('unknown').checked?matches:slots){
+   const line=add(info,'div',hex(s.source)+' → '+hex(s.target)+'  ');
+   if(s.rom_offset!=null)line.append(button('ROM '+hex(s.rom_offset),()=>{select('coverage');$('gaps').checked=false;locate(s.rom_offset)}));
+   line.append('  '+(s.listed?'listed':s.decoded_same_width?'decoded M/X':s.stop)+'  '+(s.prefix||[]).join(' '));
+  }
+  rows.push([site(),j.m+'/'+j.x,j.operation,hex(j.table),j.stop,info]);
+ }
+ table('jumpList',['Site PC','M/X','Op','Table PC','Limit','Word PC → target PC'],rows);
+}
+$('open').onchange=$('unknown').onchange=jumps;
+</script></html>

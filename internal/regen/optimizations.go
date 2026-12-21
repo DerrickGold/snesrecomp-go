@@ -127,7 +127,7 @@ func resolveOptimizations(o *Options) (optimization.Plan, map[uint32]struct{}, e
 
 func (o Options) validateReportPaths() error {
 	autoScripts := o.ExperimentalScriptCalls == "auto"
-	if !autoScripts && o.EffectReport == "" && o.IndirectTargetReport == "" && o.Optimization.Manifest == "" && o.OptimizationReport == "" && o.ProgramReport == "" && o.PromotedReport == "" && o.ClockReport == "" && o.ClockHeader == "" {
+	if !autoScripts && o.IRReport == "" && o.EffectReport == "" && o.IndirectTargetReport == "" && o.Optimization.Manifest == "" && o.OptimizationReport == "" && o.ProgramReport == "" && o.PromotedReport == "" && o.ClockReport == "" && o.ClockHeader == "" {
 		return nil
 	}
 	paths := []string{
@@ -141,7 +141,7 @@ func (o Options) validateReportPaths() error {
 	paths = append(paths, o.ObservedDispatchCensus...)
 	type reportPath struct{ flag, path string }
 	outputs := []reportPath{{"--optimization-manifest", o.Optimization.Manifest}, {"--optimization-report", o.OptimizationReport},
-		{"--program-report", o.ProgramReport}, {"--promoted-report", o.PromotedReport}, {"--clock-report", o.ClockReport},
+		{"--ir-report", o.IRReport}, {"--program-report", o.ProgramReport}, {"--promoted-report", o.PromotedReport}, {"--clock-report", o.ClockReport},
 		{"--effect-report", o.EffectReport}, {"--clock-header", o.ClockHeader}, {"--indirect-target-report", o.IndirectTargetReport}}
 	if autoScripts {
 		report := filepath.Join(o.OutputDir, scriptCallsReport)

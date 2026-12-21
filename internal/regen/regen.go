@@ -134,6 +134,7 @@ type Options struct {
 	clockTags                   map[uint32]uint8
 	clockCoarse                 []clockBlock // --clock-coarse rows, priced once the checkpoint sites are known
 	PromotedReport              string
+	IRReport                    string
 	ProgramReport               string // see ProgramReport
 	// PromoteBudget is the most guest instructions that fast bodies may hold, or
 	// nil. PromoteList is a file that names routines, see readPromoteList.
@@ -287,6 +288,7 @@ type repository struct {
 	iplStreams                         map[ir.HandlerKey]map[decoder.DecodeKey]regions.IPLStream
 	wordStreams                        map[ir.HandlerKey]map[decoder.DecodeKey]regions.WordStream
 	regionState                        map[ir.HandlerKey][]*regions.StatePlan
+	collectIR                          bool
 	collectPromoted                    bool
 	promotedRecords                    *codegen.CompactCatalog // the compact catalog, if there is one
 	promoteCheck                       bool
@@ -795,6 +797,7 @@ func Run(options Options) (Report, error) {
 	repo.pruneProvenCallMX = options.PruneProvenCallMX
 	repo.eliminateDeadNZ = plan.Enabled["dead-nz"]
 	repo.directWRAM = plan.Enabled["direct-wram"]
+	repo.collectIR = options.IRReport != ""
 	repo.collectPromoted = plan.Enabled["promote-state"] || options.ProgramReport != ""
 	repo.promoteCheck = plan.Enabled["promote-check"]
 	if options.PromoteBudget != nil || options.PromoteList != "" {
@@ -1270,6 +1273,11 @@ func Run(options Options) (Report, error) {
 	files, changed, unresolved, oversized, err := repo.writeOutputs(options, results)
 	if err != nil {
 		return report, err
+	}
+	if options.IRReport != "" {
+		if err := repo.writeIRReport(options.IRReport, results); err != nil {
+			return report, fmt.Errorf("--ir-report: %w", err)
+		}
 	}
 	if options.ProgramReport != "" {
 		if err := repo.writeProgramReport(options.ProgramReport, results); err != nil {
@@ -2539,7 +2547,7 @@ func (repo *repository) functionOptions(bank *bankState, entry config.Entry, dec
 		exit = &copy
 	}
 	return emitter.FunctionOptions{
-		CollectPromoted: repo.collectPromoted, Equivalences: repo.wantEquivalences, Promoted: repo.promoted, CheckPromoted: repo.promoteCheck, Software: repo.software,
+		CollectIR: repo.collectIR, CollectPromoted: repo.collectPromoted, Equivalences: repo.wantEquivalences, Promoted: repo.promoted, CheckPromoted: repo.promoteCheck, Software: repo.software,
 		IPLStreams:      repo.iplStreams[ir.HandlerKey(entryVariant(bank.ID, entry))],
 		WordStreams:     repo.wordStreams[ir.HandlerKey(entryVariant(bank.ID, entry))],
 		ThreadedPrefix:  repo.threadedPrefixes[ir.HandlerKey(entryVariant(bank.ID, entry))],

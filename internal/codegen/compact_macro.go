@@ -46,6 +46,21 @@ func (context *Context) CompactRegion(template ir.Template, length int) (string,
 }
 
 func (context *Context) emitTemplate(template ir.Template, length int) (string, bool) {
+	return context.emitSharedTemplate(template, length, templateCost{})
+}
+
+type templateCost struct{ length, body, args int }
+
+// SemanticMacro uses the existing native call ABI. Do not run region
+// state collapse here: every original bus observation must be retained.
+func (context *Context) SemanticMacro(t ir.Template, n, weight int) (string, bool) {
+	if context.Compact == nil || !context.Compact.Semantic.SemanticCompact || n < 2 || n > ir.CompactWindow || len(t.Bindings) > 3 {
+		return "", false
+	}
+	return context.emitSharedTemplate(t, 0, templateCost{n, len(t.Ops) + weight, len(t.Bindings)})
+}
+
+func (context *Context) emitSharedTemplate(template ir.Template, length int, cost templateCost) (string, bool) {
 	params, args := []string{"CpuState *cpu"}, []string{"cpu"}
 	for _, binding := range template.Bindings {
 		params = append(params, parameterType(binding.Parameter)+" "+parameterName(binding.Parameter))
@@ -54,6 +69,9 @@ func (context *Context) emitTemplate(template ir.Template, length int) (string, 
 	key := ir.OperationKey(template.Ops)
 	if length != 0 {
 		key = fmt.Sprintf("region:%d\n%s", length, key)
+	}
+	if cost.length > 0 {
+		key = fmt.Sprintf("shared:%d\n%s", cost.length, key)
 	}
 	name := compactSymbol("macro", key)
 	// The identity comes from typed operations and parameter slots. The
@@ -69,6 +87,12 @@ func (context *Context) emitTemplate(template ir.Template, length int) (string, 
 			catalog.regionLength = make(map[string]int)
 		}
 		catalog.regionLength[name] = length
+	}
+	if cost.length > 0 {
+		if catalog.compactCosts == nil {
+			catalog.compactCosts = map[string]templateCost{}
+		}
+		catalog.compactCosts[name] = cost
 	}
 	_, exists := catalog.helpers[name]
 	allowed := catalog.macroSelection != nil && catalog.macroSelection[name]
@@ -130,15 +154,31 @@ func (catalog *CompactCatalog) RepeatedMacros() map[string]bool {
 		name  string
 		score int
 	}
-	var regions []candidate
+	var regions, templates []candidate
 	for name, sites := range catalog.macroSites {
-		if n := catalog.regionLength[name]; n > 0 {
+		if t, ok := catalog.compactCosts[name]; ok {
+			// Estimate saved calls less argument materialization and the
+			// single out-of-line body. Count distinct guest PCs only.
+			score := len(sites)*(2*(t.length-1)+1-t.args) - t.body - 4
+			if len(sites) >= 6 && score > 0 {
+				templates = append(templates, candidate{name, score})
+			}
+		} else if n := catalog.regionLength[name]; n > 0 {
 			if len(sites) >= 4 {
 				regions = append(regions, candidate{name, (n - 1) * len(sites)})
 			}
 		} else if len(sites) >= 3 {
 			selected[name] = true
 		}
+	}
+	sort.Slice(templates, func(i, j int) bool {
+		if templates[i].score != templates[j].score {
+			return templates[i].score > templates[j].score
+		}
+		return templates[i].name < templates[j].name
+	})
+	for _, t := range templates[:min(32, len(templates))] {
+		selected[t.name] = true
 	}
 	sort.Slice(regions, func(i, j int) bool {
 		if regions[i].score != regions[j].score {

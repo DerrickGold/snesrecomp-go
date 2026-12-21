@@ -479,3 +479,16 @@ With one or more of the first three passes, `v2regen regen --region-profile FILE
 limits the additional specializations by measured guest header counts. See
 [Analysis and configuration export](ANALYSIS_USAGE.md) for the format and
 how to audit the decision in `--loop-region-report`.
+
+| Additional opt-in pass | Scope |
+| --- | --- |
+| `semantic-rounds` | Compare two orders of search-logic, fusion and forward, retaining only strictly smaller local IR. |
+| `semantic-compact` | Select recurring native templates and price dependent pairs for a packed executor. Explicit packed-pairs retains its own selector. |
+
+### Interactive inspection
+
+Use `v2regen regen --ir-report blocks.jsonl` to export typed operations
+before and after the semantic passes. Combine with `--program-report` for
+physical ROM ranges and indexed transfer evidence. The [local workbench](WORKBENCH.md)
+runs these reports from `v2regen serve`. Use `--root` for another folder
+or `--projects games.json` for an optional project catalog.

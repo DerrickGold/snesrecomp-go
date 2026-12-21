@@ -2677,6 +2677,8 @@ The following boundaries describe the current migration.
 | 5. Predicates | `ir.NormalizeBeam` represents a byte test as masked equality or inequality using the images of zero and all ones. | Ordinary and promoted self-loops retain the device read, arithmetic, branch, mode and bank guards. |
 | 6. Selection | `regions.Profile` ranks already legal additional plans. | A second planning pass leaves the ordinary lowering available for unselected sites. |
 | 7. Bounded search | `ir.SearchLogic` synthesizes immediate masks over AND, OR and XOR. | Search consumes at most six same-width instructions. It tries one and two operations, in that order, with at most 42 immediate-bit assignments covering all bit positions in parallel. It preserves the final flag producer and rejects dispatch boundaries. |
+| 8. Local scheduling | `-fsemantic-rounds` tries two orders on an immutable block and accepts strict reductions. | Search, fusion and forwarding run inside the loop. Library pairing and state analysis operate on the winner. |
+| 9. Late compaction | `-fsemantic-compact` shares dependency and template checks. | Native helper discovery and packed handler selection have separate costs and budgets. |
 
 For `-fregion-countdown`, the maximum number of backedges before a memory
 access is `(counter - minimum) / decrement`. BNE requires a nonzero aligned
@@ -2730,10 +2732,12 @@ and remaining independent matchers.
 | Existing consumer | Shared today | Still decided locally |
 | --- | --- | --- |
 | Promotion | `promote/num.go` aliases the common value domain. `promote/facts.go` uses its range check. `record_loop.go` shares index deltas with region latches. | Transfer functions, record layout, activation cost and call eligibility |
-| Algorithm and region discovery | `ir.MemoryOperand` feeds effects, layout and window analysis. The three induction consumers share arithmetic. | Path coverage, loop shape and register preservation. Older `fixedTripCount` and `ClassifyCopyLoop` still recognize their own forms. |
+| Algorithm and region discovery | `ir.MemoryOperand` feeds effects, layout and window analysis. Copy and counted loops share index update validation with separate stride limits. Fixed trip counts share the width mask. | Path coverage, loop shape and register preservation. Older `fixedTripCount` and `ClassifyCopyLoop` still recognize their own forms. |
 | Stores and loads | Same-base disjointness for WRAM forwarding, lookup spills and pointer slots | Mapping, width and observation checks. Scatter, device and call guards retain their own semantics. |
 | Beam and peripheral polling | Promoted and ordinary code share the beam checker and optional predicate normalizer. | Existing BIT and LSR checks and APU polling. Keep device effects explicit. |
-| Fusion and search | Both validate immediate logic with the same typed SSA matcher. | Fusion chooses adjacent pairs. Search synthesizes shorter pure logic windows. |
+| Fusion and search | Both use the same typed SSA matcher and bitwise evaluator. | Fusion chooses adjacent pairs. Search synthesizes shorter pure logic windows. |
+| Template selection | Existing semantic pairs use the same read and write summaries as the late compactor. Native macro scoring uses `ir.MacroWeight`. | Pair cost, native helper budgets, linked run handling and backend emission stay local. |
+| Indexed transfers | `ir.SelectorBounds` reuses width, mask, range and stride facts for the program report. | Discovery and dispatch admission remain separate. A plausible probe alone cannot add a target. |
 | Region planning | Existing state, recovery and address proofs are reused for the additional candidates. | Dispatch, fill, lookup selection, clone costs and promotion budgets retain specialized rules. The profile ranks only the three new region families. |
 
 Independent flags select a set through the prerequisite resolver. The last
@@ -2741,22 +2745,34 @@ override of a single flag wins. Explicitly requesting a pass while disabling
 its prerequisite fails in either order. These options do not rearrange the
 implementation. See `TestSemanticOverridePermutations`.
 
-At the local semantic stage, search precedes fusion, then library pairing
+Without the rounds option, search precedes fusion, then library pairing
 and forwarding. Fusion already revisits the newly exposed pair. In
 `TestSearchBeforeLoadFusion`, search followed by fusion leaves two
 instructions. Reversing them leaves three, even after a further round.
 A seven-instruction pure logic chain separately reduces to three, then one,
 then stays at one when search is explicitly repeated in the test.
 
-For future scheduling, keep the original typed block available until
-competing rewrites have been scored. Revisit changed windows while a strict
-cost measure decreases. Invalidate dependent value, liveness and memory
-facts after each rewrite. Bound rounds and work per block, and keep the best
-verified version. Region ownership, lowering and emission should follow
-these simplifications. The extra rounds above are an experiment, with no
-new global iteration in the shipping pipeline.
+Only the three local rewrites participate in repeated scheduling. A consumer
+can use shared semantic facts while requiring a separate phase. For example,
+motion across control flow needs graph liveness and device polling requires
+hardware observation guards. See the [workbench](WORKBENCH.md) to inspect
+the actual block sequences.
+
+The opt-in `-fsemantic-rounds` pass tries search, fusion and forwarding
+in both orders from the same typed block. Each order stops after four
+rounds or the first round without a strict decrease in IR operations.
+Ties prefer fewer instructions, then the search-first order. Only the
+winning trial contributes counters. CFG and liveness analysis see the
+winning block. `SEMANTIC_ROUND` identifies successful sites and
+`SEMANTIC_REVISIT` identifies wins needing multiple rounds. This is a
+local search with no global iteration in the shipping pipeline.
 
 ### Late compaction
+
+The opt-in `-fsemantic-compact` pass uses the shared IR sequence checks
+to select repeated native templates and packed pairs. It leaves existing
+specializations first in line. Compare linked memory, paged records and
+replay time separately. Reducing one can increase either of the others.
 
 The compact pipeline already has three useful mechanisms. The semantic
 template library can reprice exposed pairs after selection. Under its

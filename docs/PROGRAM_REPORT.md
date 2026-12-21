@@ -131,3 +131,38 @@ real game is better. `--promote-list` takes one, see
 
 New fields can appear at any time, so ignore what you do not know. `version`
 goes up when a field changes its meaning or goes away.
+
+## Indexed jumps and calls
+
+The optional `indexed_jumps` array describes decoded JMP (abs,X) and JSR
+(abs,X) sites. Each row gives the owning routine, site, M/X widths, operation,
+program-bank table address, decoder bound and whether dispatch is open.
+The input list is the last twelve instructions at most in this block and
+width context. It includes instructions unrelated to X. Unsupported effects
+forget previous facts. Min and max are inclusive. Stride and residue describe
+a low-bit congruence. An exact value has stride zero.
+
+Open sites sample at most 32 possible table slots. Each records its source,
+the candidate destination, membership in the existing dispatch and whether
+that PC was decoded with the same M/X. The prefix lists at most four
+mnemonics. It stops at control flow, data, padding, width changes or an
+invalid mapping. A stop reason also identifies unconstrained byte indexes,
+dynamic tables, bank ends and sampling limits. The underlying ROM view can
+differ from live RAM and mapped devices. These observations never introduce
+a new root or turn an open dispatch into a closed one.
+
+## Physical ROM coverage
+
+`coverage` partitions the normalized ROM into contiguous half-open ranges
+with a `start`, exclusive `end` and `kind`. Decoded includes instruction
+operands and all decoded widths. Data comes from configured data regions.
+Overlap means both claimed the same byte. Unclassified can include assets,
+padding or undiscovered code. Physical offsets merge mirrors and map copied
+code back to its original ROM. The report counts unmapped instruction bytes
+separately and lists unresolved indirect transfers from retained graphs.
+
+An indexed jump slot has a physical `source_offset` and a target
+`rom_offset` when mapped. Use these to locate gaps. Probed table slots and
+candidate prefixes never mark coverage. The map is static and cannot
+establish execution, code generation or a valid entry into a decoded operand.
+Compare only snapshots with matching ROM hashes, sizes and mapping.

@@ -22,8 +22,13 @@ func MemoryOperand(raw Op) (s SegRef, width int, read, write bool) {
 // IndexDelta is a local update only. The caller must prove that all
 // other definitions and all paths around the cycle preserve the index.
 func IndexDelta(op Op, r Reg) (int, bool) {
+	return boundedIndexDelta(op, r, maxIncrementDelta)
+}
+
+// A counted loop can represent a larger stride than the scalar fusion backend.
+func boundedIndexDelta(op Op, r Reg, limit int) (int, bool) {
 	inc, ok := op.(IncReg)
-	if !ok || inc.Reg != r || (r != X && r != Y) || !validIncrement(inc) {
+	if !ok || inc.Reg != r || (r != X && r != Y) || inc.Delta < -limit || inc.Delta > limit {
 		return 0, false
 	}
 	return inc.Delta, true

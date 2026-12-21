@@ -76,15 +76,15 @@ func ClassifyCopyLoop(flow RoutineFlow, index int) (CopyLoop, bool) {
 			// TuneCompactIR can already have combined adjacent INX/DEX
 			// or INY/DEY. Count the net byte stride, just as for the
 			// original steps. A zero net step still updates N/Z.
-			if len(ins) != 1 || (op.Reg == loaded && !stored) ||
-				!validIncrement(op) {
+			delta, valid := IndexDelta(op, op.Reg)
+			if len(ins) != 1 || (op.Reg == loaded && !stored) || !valid {
 				return CopyLoop{}, false
 			}
 			switch op.Reg {
 			case X:
-				result.StepX += op.Delta
+				result.StepX += delta
 			case Y:
-				result.StepY += op.Delta
+				result.StepY += delta
 			default:
 				return CopyLoop{}, false
 			}

@@ -8,6 +8,13 @@ import (
 // Apply these after width/flag tuning and before the shared flow and both
 // backends. Never coalesce through a block entry or return-word shuttle.
 func optimizeSemanticBlock(c *codegen.CompactCatalog, code []instructionIR) []instructionIR {
+	if c.Semantic.Rounds {
+		code = convergeBlock(c, code)
+		if c.Semantic.Library {
+			code = shareSemanticPairs(c, code)
+		}
+		return code
+	}
 	if c.Semantic.SearchLogic {
 		code = searchLogicBlock(c, code)
 	}
@@ -18,12 +25,12 @@ func optimizeSemanticBlock(c *codegen.CompactCatalog, code []instructionIR) []in
 		code = shareSemanticPairs(c, code)
 	}
 	if c.Semantic.Forward || c.Semantic.Proofs {
-		code = forwardSemanticBlock(c, code)
+		code = forwardSemanticBlock(c, code, c.Semantic.Proofs)
 	}
 	return code
 }
 
-func fuseSemanticBlock(c *codegen.CompactCatalog, code []instructionIR) []instructionIR {
+func fuseSemanticBlock(c semanticRecorder, code []instructionIR) []instructionIR {
 	out := make([]instructionIR, 0, len(code))
 	for _, cur := range code {
 		// Reduce the new seam after each success. Every rewrite consumes two
@@ -64,7 +71,7 @@ func shareSemanticPairs(c *codegen.CompactCatalog, code []instructionIR) []instr
 	return out
 }
 
-func forwardSemanticBlock(c *codegen.CompactCatalog, code []instructionIR) []instructionIR {
+func forwardSemanticBlock(c semanticRecorder, code []instructionIR, physical bool) []instructionIR {
 	out := make([]instructionIR, 0, len(code))
 	for len(code) > 0 {
 		var span [][]ir.Op
@@ -77,7 +84,7 @@ func forwardSemanticBlock(c *codegen.CompactCatalog, code []instructionIR) []ins
 		cur := code[0]
 		var ops []ir.Op
 		var n int
-		if c.Semantic.Proofs {
+		if physical {
 			ops, n = ir.ForwardPhysical(span)
 		} else {
 			ops, n = ir.ForwardWRAM(span, false)
@@ -94,7 +101,7 @@ func forwardSemanticBlock(c *codegen.CompactCatalog, code []instructionIR) []ins
 	return out
 }
 
-func searchLogicBlock(c *codegen.CompactCatalog, code []instructionIR) []instructionIR {
+func searchLogicBlock(c semanticRecorder, code []instructionIR) []instructionIR {
 	out := make([]instructionIR, 0, len(code))
 	for len(code) > 0 {
 		var ops [ir.LogicLimit][]ir.Op

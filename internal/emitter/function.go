@@ -3,6 +3,7 @@
 package emitter
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -19,6 +20,7 @@ import (
 )
 
 type FunctionOptions struct {
+	CollectIR               bool
 	DisableCompactNZPruning bool // disables the standalone compact pass
 	EliminateDeadNZ         bool // native-only option, compact lowering already does this
 	CollectThreaded         bool
@@ -111,6 +113,7 @@ type ScriptBinding struct {
 }
 
 type FunctionResult struct {
+	IRReport                  []byte
 	ScriptBinding             *ScriptBinding
 	patterns                  *patternInput
 	PromotedUnit              *promote.Unit
@@ -489,6 +492,17 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 		result.PromotedUnit = promotedUnit(name, graph, controlFlow, shuttles, options)
 	}
 
+	var before map[decoder.DecodeKey]json.RawMessage
+	if options.CollectIR {
+		before = make(map[decoder.DecodeKey]json.RawMessage, len(order))
+		for _, key := range order {
+			row, e := snapshotIR(lowered[key])
+			if e != nil {
+				return result, e
+			}
+			before[key] = row
+		}
+	}
 	var stateFacts []ir.StateFacts
 	if compact {
 		c := context.Compact
@@ -519,6 +533,13 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 				result.IROps.After = operationCount(lowered)
 			}
 		}
+	}
+	if options.CollectIR {
+		report, e := recordIR(name, controlFlow.Entry, order, before, lowered)
+		if e != nil {
+			return result, e
+		}
+		result.IRReport = report
 	}
 	context.Code = decodeOptions.Code
 	context.ROMMapper = image.Mapper()
@@ -838,6 +859,14 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 					lines = append(lines, macro)
 					instructionIndex += count - 1
 					continue
+				}
+				if context.Compact.Semantic.SemanticCompact && !pack && context.StripEntryNames {
+					if call, n := semanticMacro(context, span, options); n > 0 {
+						context.Compact.NoteSemantic("COMPACT_TEMPLATE", context.CurrentSite)
+						lines = append(lines, call)
+						instructionIndex += n - 1
+						continue
+					}
 				}
 			}
 			if wordShuttle != nil {
