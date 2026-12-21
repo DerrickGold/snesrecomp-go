@@ -4,6 +4,7 @@
 #include "snesrecomp/game/generated_support.h"
 #include "snesrecomp/game/promoted.h"
 #include "promoted_internal.h"
+#include "promoted_pointer_internal.h"
 #include "paired_tail_internal.h"
 #include "runner_internal.h"
 #include "runner_state_internal.h"
@@ -218,7 +219,7 @@ NOINLINE RecompReturn sr_promoted_missing(CpuState *cpu, uint32 pc) {
 }
 
 uint32 sr_promoted_pointer(CpuState *cpu, uint32 bank, uint32 address) {
-    return cpu_read16_bank_wrap(cpu, (uint8)(bank >> 16), (uint16)address);
+    return sr_promoted_pointer_word(cpu, bank, address);
 }
 
 SNESRECOMP_HOT_CODE(sr_promoted_exit_nz)

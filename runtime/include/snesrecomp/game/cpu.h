@@ -889,6 +889,7 @@ extern void (*g_sr_nested_block_observer)(const CpuState *, uint32);
 
 /* Taken self-edge of an idempotent byte poll of HVBJOY. */
 void cpu_poll_beam(CpuState *cpu);
+void sr_promoted_poll_beam(uint8 bank);
 /* Whether the game module asked for a callback in front of every block. */
 bool sr_has_execution_checkpoint(void);
 

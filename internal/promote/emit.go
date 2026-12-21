@@ -65,6 +65,7 @@ type writer struct {
 	stream       bool // caller owns a bounded record window
 	streamLeaf   bool // leaf consumes a record from the caller
 	hoisted      guards
+	burst        map[*Instr]int
 	reuse        *recordSpan
 	users        map[*Instr]bool
 	attempt      map[int]int
@@ -189,6 +190,9 @@ func (r *routine) parts() []*routine {
 // blocks writes the code of the listed blocks, then the ways out of them.
 func (r *routine) blocks(calls Calls, checking, streamLeaf bool, list []int) *writer {
 	w := &writer{routine: r, ordinary: calls, checking: checking, stops: map[int]bool{}, goes: map[int][]int{}}
+	if r.dispatchHandler {
+		w.burst = r.dispatchStores()
+	}
 	if streamLeaf {
 		w.streamLeaf = true
 		for _, g := range r.guards {
@@ -662,6 +666,14 @@ func (w *writer) onward(i, e int, f *facts, m, x uint8) {
 		return
 	}
 	if !w.waits(i, to) {
+		if w.beam && e == 1 && to.Target == i && m == 1 && !w.checking && !w.Hooked && !w.mismatched(i, i) {
+			if bank := beamBank(&w.Blocks[i]); bank != "" {
+				if bank == "db" {
+					w.usesDB = true
+				}
+				w.line("sr_promoted_poll_beam(%s);", bank)
+			}
+		}
 		if b := &w.Blocks[i]; b.Poll != "" && e == 1 && (f.db.kind != baseConst || f.db.c&0xfe == 0x7e) {
 			w.usesDB = true
 			w.line("if (SR_PROMOTED_UNLIKELY((db & 0xfeu) == 0x7eu)) {")

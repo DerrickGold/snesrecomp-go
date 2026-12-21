@@ -63,6 +63,74 @@ func (p *Program) PredictDispatch(word func(byte, uint16) (uint16, bool)) {
 				r.predicted = map[int]*routine{}
 			}
 			r.predicted[i] = t
+			t.dispatchHandler = true
 		}
 	}
+}
+
+// dispatchStores finds a straight sequence of indexed STZ operations in
+// a predicted handler. Prove the full byte range before the first write.
+// On a miss that original block can still perform the whole sequence.
+func (r *routine) dispatchStores() map[*Instr]int {
+	incoming := make([]int, len(r.Blocks))
+	incoming[r.Entry]++
+	for _, b := range r.Blocks {
+		for _, e := range b.Next {
+			if e.Target >= 0 {
+				incoming[e.Target]++
+			}
+		}
+	}
+	result := map[*Instr]int{}
+	for start := range r.Blocks {
+		i := start
+		var run []*Instr
+		var base ir.SegRef
+		size := 0
+		for len(run) < 8 {
+			b := &r.Blocks[i]
+			if !r.owned(i) || len(b.Code) == 0 || b.X != 0 || b.Poll != "" || r.yields(i) || r.in[i].free || r.host[i] != hostMaybe {
+				break
+			}
+			ins := &b.Code[0]
+			if _, used := result[ins]; used || len(ins.Ops) != 2 {
+				break
+			}
+			zero, k := ins.Ops[0].(ir.ConstI)
+			store, a := ins.Ops[1].(ir.Write)
+			s := store.Seg
+			if !k || !a || zero.Value != 0 || store.Src != zero.Out || (store.Width != 1 && store.Width != 2) {
+				break
+			}
+			if s.Kind != ir.Direct || s.Index == nil || s.AddressParameter != nil || s.Bank != nil || s.Offset > 255 {
+				break
+			}
+			if i == start {
+				base = s
+			} else if *base.Index != *s.Index || s.Offset != base.Offset+uint32(size) {
+				break
+			}
+			f := r.checked(i)
+			if p, ok := f.classify(s, store.Width); !ok || p.kind != placeChecked {
+				break
+			}
+			run = append(run, ins)
+			size += store.Width
+			if len(b.Code) != 1 || len(b.Next) != 1 || b.Table != nil || b.Indirect != 0 || r.calls[i].kind != callNone || r.leaves[i] != leaveNone {
+				break
+			}
+			next := b.Next[0].Target
+			if next < 0 || next == start || incoming[next] != 1 || r.mismatched(i, next) {
+				break
+			}
+			i = next
+		}
+		if len(run) >= 3 {
+			for _, ins := range run {
+				result[ins] = 0
+			}
+			result[run[0]] = size
+		}
+	}
+	return result
 }

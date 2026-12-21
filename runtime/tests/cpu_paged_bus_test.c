@@ -4,6 +4,7 @@
 #undef main
 #include "snes/dsp1.h"
 #include "snesrecomp/game/promoted.h"
+#include "promoted_pointer_internal.h"
 #include "snesrecomp/platform_hooks.h"
 enum { kTestRomSize = 0x80000u };
 uint16 sr_test_cpp_bus_read16(CpuState *, uint8, uint16);
@@ -233,6 +234,27 @@ int main(void) {
         g_rom=paged?NULL:rom;
         test_peek(&cart);
         test_rom_span(&cart);
+        cart.type = SR_CART_MAPPING_HIROM;
+        /* The harness supplies a different mapped read stub for each
+         * storage mode. Preserve the original bus path on every miss. */
+        const uint16 sites[] = {0x1f, 0xffff, 0x1f};
+        for (unsigned i = 0; i < 3; ++i) {
+            if (i == 2) cart.romSize = 0x20020;
+            const uint16 addr = sites[i];
+            const uint16 expected = cpu_read16_bank_wrap(&cpu, 0xc2, addr);
+            check(sr_promoted_pointer_word(&cpu, 0xc20000u, addr) == expected,
+                  "promoted pointer at page, bank or physical boundary");
+        }
+#if SNESRECOMP_ROM_PAGING && SNESRECOMP_ROM_PEEK && !SNESRECOMP_ROM_SHADOW
+        if (paged) {
+            sr_platform_rom_read8(0x20000);
+            const unsigned start = peeks;
+            check(sr_promoted_pointer_word(&cpu, 0xc20000u, 7) ==
+                  (rom[0x20007] | ((uint16)rom[0x20008] << 8)) && peeks == start + 1,
+                  "resident jump table word should use a single peek");
+        }
+#endif
+        cart.romSize = kTestRomSize;
 #ifndef SNESRECOMP_FAST_BUS_HIROM_SIZE
         cart.type = SR_CART_MAPPING_LOROM;
         /* An image boundary in the middle of a bank still wraps. */

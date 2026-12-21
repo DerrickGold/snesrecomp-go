@@ -71,7 +71,13 @@ image, including instruction cache cost and memory headroom.
   predicts the first target only if it already has an eligible promoted
   entry. The generated code reads the actual pointer and checks the
   selector, target, widths, bank, stack and observers before bypassing
-  lookup. A miss keeps the normal indirect transfer.
+  lookup. Paged builds can read both bytes of a resident lower-half
+  HiROM pointer in one peek. Unavailable words keep the bank-wrapped
+  bus read. A miss keeps the normal indirect transfer. A predicted
+  destination can combine bounds checks across three to eight adjacent
+  indexed direct-page zero stores. A miss resumes at the first store
+  before changing RAM. Alternate entries and intervening operations
+  break the sequence.
 * `-fpromote-leaves` requests inline copies of balanced direct leaves of
   up to 64 instructions called inside loops. Copies retain guest return
   writes and any necessary unwind code. Copies can increase host code

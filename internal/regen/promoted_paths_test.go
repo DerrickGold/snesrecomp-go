@@ -95,7 +95,8 @@ func TestPromotedPredictedDispatch(t *testing.T) {
 		0x8000: {0x18, 0xfb, 0xc2, 0x30, 0xa2, 0xff, 0x1f, 0x9a, 0x20, 0, 0x81, 0x80, 0xfb},
 		// Index zero is predicted, two must still follow its own pointer.
 		0x8100: {0xa5, 0x10, 0x29, 2, 0, 0xaa, 0x7c, 0, 0x84},
-		0x8140: {0xe6, 0x10, 0x60},
+		// Reload a dynamic index before the contiguous STZ sequence.
+		0x8140: {0xa6, 0x20, 0x74, 0, 0x74, 2, 0x74, 4, 0x74, 6, 0xe6, 0x10, 0x60},
 		0x8180: {0xe6, 0x12, 0x60},
 		0x8400: {0x40, 0x81, 0x80, 0x81},
 	}
@@ -105,6 +106,9 @@ func TestPromotedPredictedDispatch(t *testing.T) {
 	options.Optimization.Overrides = append(options.Optimization.Overrides, "promote-dispatch")
 	found := promotedRun(t, options)
 	c := generated(t, options.OutputDir)
+	if !strings.Contains(c, " > 0x1ff8u") {
+		t.Fatal("missing whole-range test for four adjacent word stores")
+	}
 	if !strings.Contains(c, "sr_promoted_try_jump(cpu, target, &sr_promoted_008140_m0x0_entry)") || !strings.Contains(c, "sr_promoted_jump(cpu, target,") {
 		t.Fatalf("expected guarded target and fallback, got %v", found)
 	}
@@ -113,5 +117,12 @@ func TestPromotedPredictedDispatch(t *testing.T) {
 	sums, out := runPromotedCheck(t, build, options, 100)
 	if sums["failed"] != 0 || sums["equal"] == 0 {
 		t.Fatalf("%v %.500s", sums, out)
+	}
+	// INX between two pairs invalidates a range proved at the first store.
+	code[0x8140] = []byte{0xa6, 0x20, 0x74, 0, 0x74, 2, 0xe8, 0x74, 4, 0x74, 6, 0xe6, 0x10, 0x60}
+	_, dir := promotedFixture(t, code, cfg, "promote-dispatch")
+	split := generated(t, dir)
+	if strings.Contains(split, " > 0x1ff8u") || strings.Contains(split, " > 0x1ffau") {
+		t.Fatal("combined stores across an index change")
 	}
 }

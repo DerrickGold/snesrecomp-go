@@ -48,6 +48,27 @@ func TestBeamPoll(t *testing.T) {
 	}
 }
 
+func TestBeamCarryProof(t *testing.T) {
+	load := testVideoLoad(SegRef{Kind: AbsoluteBank, Offset: 0x4212})
+	branch := []Op{CondBranch{Flag: C, TakeIf: 1}}
+	a, b := Value{2}, Value{3}
+	op := Shift{Kind: LSR, Width: 1, Src: a, Out: b}
+	src, dst := ReadReg{Reg: A, Out: a}, WriteReg{Reg: A, Src: b, Width: 1}
+	if !BeamPoll([][]Op{load, {src, op, dst}, branch}) {
+		t.Fatal("missed LDA/LSR/BCS")
+	}
+	for _, shift := range [][]Op{
+		{src, op, WriteReg{Reg: X, Src: b}}, {src, op, WriteReg{Reg: A, Src: a}},
+		{src, Shift{Kind: ROR, Width: 1, Src: a, Out: b}, dst},
+		{src, Shift{Kind: LSR, Width: 2, Src: a, Out: b}, dst},
+		{src, Shift{Kind: LSR, Width: 1, Src: b, Out: a}, dst},
+	} {
+		if BeamPoll([][]Op{load, shift, branch}) {
+			t.Errorf("unsafe test %+v", shift)
+		}
+	}
+}
+
 func TestPPUWrites(t *testing.T) {
 	x, y := X, Y
 	store := func(reg uint32, zero bool) []Op {

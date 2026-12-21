@@ -1629,7 +1629,11 @@ a recorded playthrough.
 taken edge of a self-loop. Eligible loops test one absolute byte at
 `$4212` using `BIT` or `LDA`, optionally masking the load with immediate
 `AND` or testing it with immediate `BIT`. The proof includes the fused
-load-and-mask form. Repeating an identical status byte must leave the
+load-and-mask form. Guest `-O2` and `-O3` enable this pass for compact
+shipping output. A fresh byte load followed by `LSR A` and a carry
+branch also qualifies. A rotate consumes the old carry and is excluded.
+Promoted local loops may also read through an explicit hardware bank.
+Repeating an identical status byte must leave the
 same register and flag effects. The first read and the read that can
 change the result run through the usual bus.
 
@@ -1638,8 +1642,11 @@ the next line or a change to automatic joypad busy, whichever comes
 first. It advances the shared beam and charges every hardware access.
 It needs `SNESRECOMP_COMPACT_SHIPPING=1`, latest block tracking, no
 tracing or recorder, and both watchdog and header counting off. A
-different bank or accumulator width, a hardware read hook, checkpoints
-or register or block observers leave the original loop in control.
+different bank or accumulator width, a hardware read hook or register
+or block observers leave the original loop in control. Ordinary code also
+declines when checkpoints can run. A local backedge in promoted code has
+no checkpoint in latest-block mode. Its guard checks the bank actually
+used for the load and rejects nested observers.
 This relies on the runtime's synthetic beam model.
 
 **Ordered PPU writes.** `ppu-writes` selects straight-line runs of at

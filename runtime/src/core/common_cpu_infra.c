@@ -693,19 +693,34 @@ bool sr_has_execution_checkpoint(void) { return s_execution_checkpoint != NULL; 
 
 /* The emitter proves that repeating the same byte cannot change the
  * predicate or live CPU state. Never suppress observable loop headers. */
-void cpu_poll_beam(CpuState *cpu) {
+static void poll_beam_bank(uint8 bank) {
 #if SNESRECOMP_COMPACT_SHIPPING && !SNESRECOMP_TRACE && !SNESRECOMP_WATCHDOG && \
     !SNESRECOMP_TRACE_RECORDER && !SNESRECOMP_COUNT_WATCHDOG_HEADERS && \
     SNESRECOMP_BLOCK_TRACE_MODE == SNESRECOMP_BLOCK_TRACE_LATEST
-    if (!cpu || !cpu->m_flag || (cpu->DB & 0x40u) || !g_snes ||
-        g_snes_hardware_read_hook || s_execution_checkpoint || s_execution_checkpoint_active ||
+    if ((bank & 0x40u) || !g_snes ||
+        g_snes_hardware_read_hook ||
         sr_runner_event_enabled(SR_EVENT_MASK_REGISTER_ACCESS | SR_EVENT_MASK_EXECUTION_BLOCK))
         return;
     const unsigned skipped = snes_skipSameStatusReads(g_snes);
     g_main_cpu_cycles_estimate += skipped * RTL_HARDWARE_ACCESS_CYCLE_ESTIMATE;
 #else
-    (void)cpu;
+    (void)bank;
 #endif
+}
+
+void cpu_poll_beam(CpuState *cpu) {
+    if (cpu && cpu->m_flag && !s_execution_checkpoint && !s_execution_checkpoint_active)
+        poll_beam_bank(cpu->DB);
+}
+
+/* A local promoted backedge in latest-block mode has no entry
+ * checkpoint. The emitter has proved M=1 and supplies the actual bank,
+ * since the cached width and DB need not be in CpuState yet. */
+void sr_promoted_poll_beam(uint8 bank) {
+#if SNESRECOMP_NESTED_BLOCK_OBSERVER
+    if (g_sr_nested_block_observer) return;
+#endif
+    poll_beam_bank(bank);
 }
 
 bool cpu_poll_apu_port_zero(CpuState *cpu, uint32 resume_pc24, uint16 address) {

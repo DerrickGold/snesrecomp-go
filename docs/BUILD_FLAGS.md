@@ -26,6 +26,7 @@ names or block history.
 | `share-call-exits` | Requires `direct-routes`. Share the activation pop and return on exceptional call exits. Also part of `shared-calls`. |
 | `promote-state` | Enabled by `-O2` and `-O3` in ordinary and compact output. Disable with `-fno-promote-state`. Requires `outline-function-entry` and a full regeneration. Gives each routine that the trace of the whole program reaches a second C body with registers and flags in locals, direct work RAM access and direct calls. Anything it cannot prove continues in the ordinary body. See [promoted code](PROMOTED_CODE.md). |
 | `drop-unreached` | Explicit opt-in at every level. Requires `promote-state`. Leaves out the width variants that trace never enters, where it enters the same routine at other widths. A transfer that gets there anyway reports the missing variant. |
+| `beam-polls` | Guest `-O2` and `-O3` in compact shipping builds. Combine identical reads inside proven HVBJOY self-loops in ordinary and promoted code. |
 | `promote-dispatch` | Guest `-O2` and `-O3`. Prefer shared indexed tail dispatchers in unused promotion space and guard a predicted first target with the live pointer. |
 | `promote-leaves` | Guest `-O2` and `-O3`. Inline small closed leaves in loops. |
 | `promote-returns` | Guest `-O3`. Try read-only paths to an early RTS before opening a call. |

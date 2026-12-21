@@ -55,14 +55,18 @@ static void poll(CpuState *cpu) {
     g_main_cpu_cycles_estimate = 0;
     CHECK(cpu_read8(cpu, cpu->DB, 0x4212) == 0);
     g_sr_runner_event_mask = SR_EVENT_MASK_EXECUTION_BLOCK;
+    sr_promoted_poll_beam(0x80);
     cpu_poll_beam(cpu);
     g_sr_runner_event_mask = SR_EVENT_MASK_REGISTER_ACCESS;
+    sr_promoted_poll_beam(0x80);
     cpu_poll_beam(cpu);
     g_sr_runner_event_mask = 0;
     g_snes_hardware_read_hook = observe;
+    sr_promoted_poll_beam(0x80);
     cpu_poll_beam(cpu);
     g_snes_hardware_read_hook = NULL;
     cpu->DB = 0x7e;
+    sr_promoted_poll_beam(0x7e);
     cpu_poll_beam(cpu);
     cpu->DB = 0x80;
     cpu->m_flag = 0;
@@ -76,6 +80,11 @@ static void poll(CpuState *cpu) {
     CHECK(g_snes->hPos == 960);
     CHECK(cpu_read8(cpu, cpu->DB, 0x4212) == 0x40);
     CHECK(g_main_cpu_cycles_estimate == 16u * RTL_HARDWARE_ACCESS_CYCLE_ESTIMATE);
+    snes_setBeamPosition(g_snes, 0, 1);
+    g_main_cpu_cycles_estimate = 0;
+    CHECK(cpu_read8(cpu, 0x80, 0x4212) == 0);
+    sr_promoted_poll_beam(0x80);
+    CHECK(g_snes->hPos == 960 && g_main_cpu_cycles_estimate == 15u * RTL_HARDWARE_ACCESS_CYCLE_ESTIMATE);
 #else
     CHECK(g_snes->hPos == 64);
 #endif

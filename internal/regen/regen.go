@@ -802,6 +802,7 @@ func Run(options Options) (Report, error) {
 		}
 		repo.promoteChoice = choice
 	}
+	repo.promoteChoice.Beam = plan.Enabled["beam-polls"]
 	repo.promoteChoice.Dispatch = plan.Enabled["promote-dispatch"]
 	repo.promoteChoice.Leaves = plan.Enabled["promote-leaves"]
 	repo.promoteChoice.Returns = plan.Enabled["promote-returns"]

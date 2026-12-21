@@ -207,7 +207,7 @@ func Resolve(r Request, t Target) (Plan, error) {
 	case "O1", "O2", "O3":
 		add(r.Level, portable...)
 		if r.Level != "O1" {
-			add(r.Level, "promote-dispatch", "promote-leaves", "promote-records", "promote-loop-records")
+			add(r.Level, "beam-polls", "promote-dispatch", "promote-leaves", "promote-records", "promote-loop-records")
 			add(r.Level, "promote-state", "graph-state", "region-memory", "region-profit", "share-region-bodies")
 			// An optimization level never changes the port's call dispatch ABI.
 			if t.Explicit["direct-routes"] || slices.Contains(r.Overrides, "direct-routes") {

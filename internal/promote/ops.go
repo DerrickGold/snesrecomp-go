@@ -92,6 +92,12 @@ func (w *writer) place(seg ir.SegRef, width int, at *facts) place {
 		}
 		w.usesD, w.usesDB = w.usesD || p.readsD, w.usesDB || p.readsDB
 		p.frame = w.frame
+		if n, ok := w.burst[w.ins]; ok {
+			if n > 0 {
+				w.back(w.at, backIndex, fmt.Sprintf("(%s) > 0x%xu", p.offset, 0x2000-n))
+			}
+			p.kind = placeRAM
+		}
 		return p
 	}
 	q, _ := at.classify(inner, 2)

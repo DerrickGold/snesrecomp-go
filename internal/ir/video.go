@@ -52,6 +52,20 @@ func BeamPoll(block [][]Op) bool {
 				(br.Flag == ZF || br.Flag == N || br.Flag == V)
 		}
 	}
+	if br.Flag == C && len(block) == 3 {
+		// A fresh LDA followed by LSR A moves bit zero into carry.
+		// ROR is not equivalent because it also consumes the old carry.
+		_, _, load := byteLoad(first)
+		test := block[1]
+		if !load || len(test) != 3 {
+			return false
+		}
+		src, a := test[0].(ReadReg)
+		shift, b := test[1].(Shift)
+		dst, c := test[2].(WriteReg)
+		return a && b && c && src.Reg == A && shift.Kind == LSR && shift.Width == 1 && shift.Src == src.Out &&
+			dst.Reg == A && dst.Src == shift.Out && (dst.Width == 0 || dst.Width == 1)
+	}
 	if br.Flag != ZF && br.Flag != N {
 		return false
 	}
