@@ -948,7 +948,12 @@ static void remember_apu_port_write(Apu *apu, unsigned port, uint8_t value, uint
 
 #if defined(SNESRECOMP_PLATFORM_HOOKS)
 unsigned rtl_poll_apu_port_equal(unsigned port, unsigned width, uint16_t token, uint16_t *value) {
-    if (!g_sr_apu_backend || !g_sr_apu_backend->poll_ports || !g_snes || !g_snes->apu ||
+    return rtl_poll_apu_port_compare(port, width, token, value, 0);
+}
+
+unsigned rtl_poll_apu_port_compare(unsigned port, unsigned width, uint16_t token, uint16_t *value, int changed) {
+    if (!g_sr_apu_backend || !g_sr_apu_backend->read_ports || !g_snes || !g_snes->apu ||
+        !(changed ? g_sr_apu_backend->poll_changed : g_sr_apu_backend->poll_ports) ||
         g_snes_apu_port_read_hook || g_snes_hardware_read_hook || RtlApuProfileIsEnabled() ||
         audio_trace_enabled() || sr_runner_audio_trace_enabled(UINT64_MAX))
         return 0u;
@@ -956,33 +961,20 @@ unsigned rtl_poll_apu_port_equal(unsigned port, unsigned width, uint16_t token, 
     RtlApuLock();
     const double initial_fraction = g_snes->apuCatchupCycles;
     if (g_apu_catchup_suppressed || g_apu_last_sync_cycles != g_apu_pace_cycles_estimate ||
-        initial_fraction < 0.0 || initial_fraction >= 1.0) {
+        !(initial_fraction >= 0.0 && initial_fraction < 1.0)) {
         RtlApuUnlock();
         return 0u;
     }
 
-    /* Match the scalar read's repeated add/truncate/subtract rounding. */
     const double step = RTL_APU_PORT_ACCESS_CYCLE_ESTIMATE * 2.0 / 7.0;
-    double fractions[32];
-    uint16_t cycles[32];
-    double fraction = initial_fraction;
-    uint32_t long_polls = 0;
-    unsigned elapsed = 0;
-    for (unsigned i = 0; i < 32; ++i) {
-        fraction += step;
-        const unsigned whole = (unsigned)fraction;
-        fraction -= whole;
-        long_polls |= (uint32_t)(whole - 2u) << i;
-        elapsed += whole;
-        cycles[i] = (uint16_t)elapsed;
-        fractions[i] = fraction;
-    }
-
+    const SrApuPollPlan plan = sr_apu_poll_plan(initial_fraction, step);
     Apu *apu = g_snes->apu;
-    const unsigned polls = g_sr_apu_backend->poll_ports(apu, port, width, token, long_polls);
+    const unsigned polls = (changed ? g_sr_apu_backend->poll_changed : g_sr_apu_backend->poll_ports)(
+        apu, port, width, token, plan.long_polls);
     if (polls) {
-        apu_accountExternalCycles(apu, cycles[polls - 1u]);
-        g_snes->apuCatchupCycles = fractions[polls - 1u];
+        const uint64_t time = sr_apu_poll_time(plan, polls);
+        apu_accountExternalCycles(apu, (unsigned)(time >> SR_APU_PACKET_PHASE_BITS));
+        g_snes->apuCatchupCycles = (double)(time & (SR_APU_PACKET_PHASE_UNIT - 1u)) / SR_APU_PACKET_PHASE_UNIT;
         g_main_cpu_cycles_estimate += polls * RTL_HARDWARE_ACCESS_CYCLE_ESTIMATE;
         g_apu_pace_cycles_estimate += polls * RTL_APU_PORT_ACCESS_CYCLE_ESTIMATE;
         g_apu_last_sync_cycles = g_apu_pace_cycles_estimate;

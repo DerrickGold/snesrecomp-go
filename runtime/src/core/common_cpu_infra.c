@@ -956,36 +956,44 @@ void cpu_offer_ipl_stream_limit(CpuState *cpu, uint32 pc, uint16 address,
 #endif
 
 #if defined(SNESRECOMP_PLATFORM_HOOKS) && SNESRECOMP_REMOTE_APU_POLLS
-bool cpu_poll_apu_port_x(CpuState *cpu, uint32 resume_pc24, uint16 address, uint8 width) {
+// On the taken edge the scalar compare has already observed the first
+// value. A long operand proves the bank at compile time. CPX uses live DB.
+static bool poll_apu_compare(CpuState *cpu, uint32 pc, uint16 address, uint8 width,
+                             bool accumulator, bool changed) {
 #if !SNESRECOMP_TRACE && !SNESRECOMP_WATCHDOG && !SNESRECOMP_TRACE_RECORDER && \
     SNESRECOMP_BLOCK_TRACE_MODE != SNESRECOMP_BLOCK_TRACE_FULL
-    if (cpu == NULL || width != 2u - (cpu->x_flag & 1u) ||
-        (cpu->DB & 0x7fu) >= 0x40u || address < 0x2140u || address + width > 0x2144u ||
+    if (!cpu || width != 2u - ((accumulator ? cpu->m_flag : cpu->x_flag) & 1u) ||
+        (!accumulator && (cpu->DB & 0x40u)) || address < 0x2140u || address + width > 0x2144u ||
         s_execution_checkpoint_active ||
         sr_runner_event_enabled(SR_EVENT_MASK_REGISTER_ACCESS | SR_EVENT_MASK_EXECUTION_BLOCK))
         return false;
 
-    if (g_sr_apu_packet_wait && g_sr_apu_packet_wait(cpu, resume_pc24, address, width))
+    if (g_sr_apu_packet_wait && (accumulator || g_sr_apu_packet_wait(cpu, pc, address, width)))
         return false;
 
-    const uint16 token = width == 1u ? (uint8)cpu_read_x16(cpu) : cpu_read_x16(cpu);
+    uint16 token = accumulator ? cpu->A : cpu_read_x16(cpu);
+    if (width == 1u) token = (uint8)token;
     uint16 value;
-    const unsigned polls = rtl_poll_apu_port_equal(address & 3u, width, token, &value);
+    const unsigned polls = rtl_poll_apu_port_compare(address & 3u, width, token, &value, changed);
     if (!polls) return false;
 
-    for (unsigned i = 0; i < polls; ++i) cpu_trace_block(cpu, resume_pc24);
-    const uint16 difference = token - value;
+    for (unsigned i = 0; i < polls; ++i) cpu_trace_block(cpu, pc);
     cpu->_flag_C = token >= value;
     cpu->_flag_Z = token == value;
-    cpu->_flag_N = (difference >> (width * 8u - 1u)) & 1u;
-    return cpu->_flag_Z;
+    cpu->_flag_N = ((uint16)(token - value) >> (width * 8u - 1u)) & 1u;
+    return changed ? token != value : token == value;
 #else
-    (void)cpu;
-    (void)resume_pc24;
-    (void)address;
-    (void)width;
+    (void)cpu; (void)pc; (void)address; (void)width; (void)accumulator; (void)changed;
     return false;
 #endif
+}
+
+bool cpu_poll_apu_port_a(CpuState *cpu, uint32 pc, uint16 address, uint8 width, bool changed) {
+    return poll_apu_compare(cpu, pc, address, width, true, changed);
+}
+
+bool cpu_poll_apu_port_x(CpuState *cpu, uint32 pc, uint16 address, uint8 width) {
+    return poll_apu_compare(cpu, pc, address, width, false, false);
 }
 
 bool cpu_offer_apu_word_stream(CpuState *cpu, uint32 pc, uint16 address,

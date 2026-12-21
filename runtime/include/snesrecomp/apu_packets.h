@@ -7,6 +7,33 @@
 enum { SR_APU_PACKET_WORDS = 32, SR_APU_PACKET_PHASE_BITS = 51 };
 #define SR_APU_PACKET_PHASE_UNIT (UINT64_C(1) << SR_APU_PACKET_PHASE_BITS)
 
+/* A port access takes 16/7 SPC cycles. As with packet timing, the
+ * first addition rounds to the binary64 grid between 2 and 4. Later
+ * additions on this grid are exact. Bit i adds a cycle to read i. */
+typedef struct SrApuPollPlan {
+    uint64_t first, step;
+    uint32_t long_polls;
+} SrApuPollPlan;
+
+static inline SrApuPollPlan sr_apu_poll_plan(double fraction, double step) {
+    const uint64_t unit = SR_APU_PACKET_PHASE_UNIT;
+    const uint64_t first = (uint64_t)((fraction + step) * unit);
+    const uint64_t increment = (uint64_t)(step * unit);
+    uint32_t bits = (uint32_t)(first >> SR_APU_PACKET_PHASE_BITS) - 2u;
+    uint64_t phase = first & (unit - 1u);
+    for (unsigned i = 1; i < 32; ++i) {
+        phase += increment - 2u * unit;
+        bits |= (uint32_t)(phase >> SR_APU_PACKET_PHASE_BITS) << i;
+        phase &= unit - 1u;
+    }
+    SrApuPollPlan plan = {first, increment, bits};
+    return plan;
+}
+
+static inline uint64_t sr_apu_poll_time(SrApuPollPlan plan, unsigned count) {
+    return plan.first + (count - 1u) * plan.step;
+}
+
 /* Both formats wait for port 0 to echo its current token. A word writes
  * ports 2/1 then increments port 0 on a second bus beat. An IPL byte writes
  * port 1 and the incremented token at port 0 on the same bus beat. */

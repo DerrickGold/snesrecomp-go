@@ -111,26 +111,58 @@ void sr_hdma_clocks_hold(bool hold) {
 }
 #endif
 
-static PpuScanoutHdma *scanout_start_hdma(
-        Snes *snes, Dma *dma, uint8_t suppress_mask,
+static uint8_t scanout_hdma_mask(const Dma *dma, uint8_t suppress) {
+    unsigned mask = 0;
+    for (unsigned i = 0; i < SR_DMA_CHANNEL_COUNT; ++i)
+        mask |= (unsigned)dma->channel[i].hdmaActive << i;
+    return (uint8_t)(mask & ~suppress);
+}
+
+/* Armed and still transferring are distinct. A terminated channel stays
+ * retired until its enable bit is cleared and set again. Rebuild links
+ * in hardware order without rewinding retained direct or indirect cursors. */
+static PpuScanoutHdma *scanout_select_hdma(
+        Snes *snes, Dma *dma, uint8_t prior, uint8_t enabled, unsigned first_line,
         PpuScanoutHdma scanout[SR_DMA_CHANNEL_COUNT]) {
     PpuScanoutHdma *head = NULL;
     PpuScanoutHdma **tail = &head;
     unsigned index;
-    if (snes == NULL || dma == NULL || scanout == NULL) return NULL;
+    /* The register write already emitted DMA_BEGIN during the IRQ. */
     for (index = 0u; index < SR_DMA_CHANNEL_COUNT; ++index) {
         DmaChannel *channel = &dma->channel[index];
-        const bool selected = channel->hdmaActive &&
-            (suppress_mask & (uint8_t)(1u << index)) == 0u;
-        memset(&scanout[index], 0, sizeof(scanout[index]));
-        if (selected) {
-            scanout_hdma_init(snes, &scanout[index], channel);
-            if (scanout[index].table.space != HDMA_NONE) {
-                *tail = &scanout[index];
-                tail = &scanout[index].next;
+        const unsigned bit = 1u << index;
+        if (!(enabled & bit)) {
+            if (prior & bit) {
+#if SNESRECOMP_HDMA_CLOCKS
+                scanout_clock_settle(&scanout[index]);
+#endif
+                memset(&scanout[index], 0, sizeof(scanout[index]));
             }
+            continue;
         }
-        if (selected && sr_runner_event_enabled(SR_EVENT_MASK_DMA)) {
+        if (!(prior & bit)) {
+#if SNESRECOMP_HDMA_CLOCKS
+            const uint16_t setup = hdma_setup_clocks;
+#endif
+            scanout_hdma_init(snes, &scanout[index], channel);
+#if SNESRECOMP_HDMA_CLOCKS
+            if (first_line) {
+                /* Keep mid-frame setup off line zero. A populated line
+                 * shares the same 18-clock sync with its transfers. */
+                hdma_setup_clocks = setup;
+                scanout[index].clock_line = (uint8_t)first_line;
+                if (!hdma_clocks_held) {
+                    if (!hdma_clocks[first_line]) hdma_clocks[first_line] = 18u;
+                    hdma_clocks[first_line] += channel->indirect ? 24u : 8u;
+                }
+            }
+#endif
+        }
+        if (scanout[index].table.space != HDMA_NONE) {
+            *tail = &scanout[index];
+            tail = &scanout[index].next;
+        }
+        if (!first_line && sr_runner_event_enabled(SR_EVENT_MASK_DMA)) {
             SrRunnerEvent event = {0};
             event.type = SR_EVENT_DMA_BEGIN;
             event.frame_counter = snes->abiFrameCounter;
@@ -150,6 +182,7 @@ static PpuScanoutHdma *scanout_start_hdma(
             sr_runner_emit_event(snes, SR_EVENT_MASK_DMA, &event);
         }
     }
+    *tail = NULL;
     return head;
 }
 
@@ -237,6 +270,20 @@ static int scanout_irq(Snes *snes, const SrPpuScanoutRequest *request, int line)
     return snes->vIrqEnabled ? (int)snes->vTimer + 1 : -1;
 }
 
+static int scanout_visible_irq(Snes *snes, const SrPpuScanoutRequest *request,
+                               int line, uint8_t *armed, PpuScanoutHdma *hdma,
+                               PpuScanoutHdma **active) {
+    const int trigger = scanout_irq(snes, request, line);
+    if ((request->flags & SR_PPU_SCANOUT_IRQ_HDMA) && line < (int)SR_PPU_NATIVE_HEIGHT) {
+        const uint8_t enabled = scanout_hdma_mask(snes->dma, (uint8_t)request->hdma_suppress_mask);
+        if (*armed != enabled) {
+            *active = scanout_select_hdma(snes, snes->dma, *armed, enabled,
+                                          (unsigned)line + 1u, hdma);
+            *armed = enabled;
+        }
+    }
+    return trigger;
+}
 
 SNESRECOMP_HOT_VIDEO(run_ppu_scanout)
 static SrResult run_ppu_scanout(
@@ -288,8 +335,8 @@ static SrResult run_ppu_scanout(
 #if SNESRECOMP_HDMA_CLOCKS
     scanout_clock_begin();
 #endif
-    PpuScanoutHdma *active_hdma = scanout_start_hdma(
-        snes, dma, (uint8_t)request->hdma_suppress_mask, hdma);
+    uint8_t armed = scanout_hdma_mask(dma, (uint8_t)request->hdma_suppress_mask);
+    PpuScanoutHdma *active_hdma = scanout_select_hdma(snes, dma, 0, armed, 0, hdma);
 
     trigger = snes->vIrqEnabled ? (int)snes->vTimer + 1 : -1;
     for (line = 0; line <= (int)SR_PPU_NATIVE_HEIGHT; ++line) {
@@ -326,16 +373,16 @@ static SrResult run_ppu_scanout(
                 SR_PPU_SCANOUT_LINE_AFTER_HDMA, &context);
             request->line_callback(request->user_data, &context);
         }
-        if (line == trigger) trigger = scanout_irq(snes, request, line);
+        if (line == trigger) trigger = scanout_visible_irq(snes, request, line, &armed, hdma, &active_hdma);
 #if defined(SNESRECOMP_PLATFORM_HOOKS)
         /* Headless scanout sink: after line 0, with no line observer and nothing rendered
          * on the CPU, a line is the capture (ppu_runLine would call g_sr_ppu_scanout_line),
          * its HDMA transfers and, on one line, the V-IRQ callback, in the order the loop
          * above runs them. The sink uses its explicit line argument. Retain beam
          * updates at IRQs, at the last line, and while HDMA can notify register
-         * or PPU memory observers. DMA begin and frame events are outside this
-         * loop. HDMA's line-register writes do not use the beam, and visible
-         * lines have no vblank edge. */
+         * or PPU memory observers. IRQs may arm additional channels.
+         * HDMA's line-register writes do not use the beam, and visible lines
+         * have no vblank edge. */
         if (line == 0 && g_sr_ppu_scanout_line && request->line_callback == NULL &&
             !view_ready && !guards_ready) {
 #if SR_HDMA_HAS_MATRIX_PLAN
@@ -386,7 +433,7 @@ static SrResult run_ppu_scanout(
                 {
                     scanout_active_hdma_line(snes, &active_hdma);
                 }
-                if (line == trigger) trigger = scanout_irq(snes, request, line);
+                if (line == trigger) trigger = scanout_visible_irq(snes, request, line, &armed, hdma, &active_hdma);
             }
             break;
         }

@@ -1050,6 +1050,12 @@ typedef struct SrPpuAuthenticCameraRequest {
  * Does not add line callbacks, HDMA transfers or visible output rows.
  * Requires SR_RUNNER_CAP_PPU_VBLANK_IRQ. */
 #define SR_PPU_SCANOUT_VBLANK_IRQ UINT32_C(0x00000004)
+/* Reconcile the enabled HDMA channels after each visible V-IRQ callback.
+ * Newly enabled channels start at their configured table on the next line.
+ * Channels left enabled retain their cursors, including terminated tables.
+ * The suppression mask applies throughout. Zero flags latch enables at line 0.
+ * Requires SR_RUNNER_CAP_PPU_IRQ_HDMA. */
+#define SR_PPU_SCANOUT_IRQ_HDMA UINT32_C(0x00000008)
 #define SR_PPU_PRESENTATION_SHA256_SIZE 32u
 #define SR_PPU_PRESENTATION_SCHEMA_VERSION 1u
 

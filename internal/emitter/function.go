@@ -886,6 +886,9 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 							}
 						}
 						apuPoll := apuPortZeroPoll(block, *taken) + xPoll
+						if wordShuttle == nil && result.GarbageBRK == nil && !containsHook(block, options) {
+							apuPoll += apuAccumulatorPoll(block, *taken, instructions)
+						}
 						transfer := gotoOrTail(context, name, bank, key, *taken, local, options)
 						lines = append(lines, fmt.Sprintf("if (%s == %d%s) { %s%s }", flagExpression(op.Flag), op.TakeIf, apuPoll, poll, nestedTransfer(transfer)))
 					}

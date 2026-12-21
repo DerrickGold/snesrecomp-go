@@ -18,7 +18,8 @@ func containsHook(b *cfg.Block, opt FunctionOptions) bool {
 }
 
 func statePoll(g *cfg.Graph, b *cfg.Block, taken decoder.DecodeKey) bool {
-	return memoryPollWait(g, b, taken) != "" || apuUploadPoll(b, taken) != "" || apuPortZeroPoll(b, taken) != "" || apuPortComparePoll(b, taken) != ""
+	return memoryPollWait(g, b, taken) != "" || apuUploadPoll(b, taken) != "" || apuPortZeroPoll(b, taken) != "" || apuPortComparePoll(b, taken) != "" ||
+		accumulatorWait(b, taken)
 }
 
 // Inspect the original guest records, including PCs hidden by composition.

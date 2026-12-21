@@ -863,7 +863,85 @@ static void checkpoint_guards(void) {
     compare_stream(0x7f, 0x8000, 1, 4, 3, 1, 0, SR_CART_MAPPING_LOROM, 0x51);
 }
 
+/* Check every prefix including the first addition's binary64 rounding. */
+static void check_phase(double phase) {
+    const double step = 16.0 / 7.0;
+    const SrApuPollPlan plan = sr_apu_poll_plan(phase, step);
+    unsigned elapsed = 0;
+    for (unsigned n = 1; n <= 32; ++n) {
+        phase += step;
+        const unsigned whole = (unsigned)phase;
+        phase -= whole;
+        elapsed += whole;
+        CHECK(whole == 2u + ((plan.long_polls >> (n - 1u)) & 1u));
+        const uint64_t time = sr_apu_poll_time(plan, n);
+        CHECK((time >> SR_APU_PACKET_PHASE_BITS) == elapsed);
+        CHECK((double)(time & (SR_APU_PACKET_PHASE_UNIT - 1u)) / SR_APU_PACKET_PHASE_UNIT == phase);
+    }
+}
+
+static unsigned accumulator_reply(Apu *a, unsigned port, unsigned width, uint16_t token,
+                                  uint32_t long_polls) {
+    CHECK(port == 4u - width && token == (width == 1 ? 0x7fu : 0xb77fu));
+    CHECK(long_polls == sr_apu_poll_plan(machine.apuCatchupCycles, 16.0 / 7.0).long_polls);
+    ++offers;
+    a->outPorts[port] = (uint8)token;
+    if (width == 2) a->outPorts[port + 1] = (uint8)(token >> 8);
+    if (accept) ++a->outPorts[3];
+    return expected_count;
+}
+
+static void compare_accumulator(void) {
+    for (unsigned width = 1; width <= 2; ++width) {
+        const uint16 port = Port + 4 - width;
+        for (unsigned changed = 0; changed <= 1; ++changed) {
+            for (unsigned hit = 0; hit <= 1; ++hit) {
+                setup(0x7f, 0x8000, 1, 4, SR_CART_MAPPING_LOROM);
+                g_cpu.DB = 0x7e; /* CMP long does not consult DB */
+                g_cpu.m_flag = 2u - width;
+                SrApuBackend remote = backend;
+                if (changed) remote.poll_changed = accumulator_reply;
+                else remote.poll_ports = accumulator_reply;
+                g_sr_apu_backend = &remote;
+                const uint64_t pace = g_apu_pace_cycles_estimate;
+                expected_count = hit ? 3 : 32;
+                accept = changed == hit; /* unequal reply */
+                CHECK(!cpu_poll_apu_port_a(&g_cpu, PollPC, port, width, !changed));
+                CHECK(!cpu_poll_apu_port_a(&g_cpu, PollPC, port, 3 - width, changed));
+                CHECK(!cpu_poll_apu_port_a(&g_cpu, PollPC, port + 1, width, changed));
+                g_sr_runner_event_mask = SR_EVENT_MASK_REGISTER_ACCESS;
+                CHECK(!cpu_poll_apu_port_a(&g_cpu, PollPC, port, width, changed));
+                g_sr_runner_event_mask = 0;
+                CHECK(!offers && pace == g_apu_pace_cycles_estimate);
+                const bool done = cpu_poll_apu_port_a(&g_cpu, PollPC, port, width, changed);
+                if (SNESRECOMP_BLOCK_TRACE_MODE == SNESRECOMP_BLOCK_TRACE_FULL) {
+                    CHECK(!offers && !done && pace == g_apu_pace_cycles_estimate);
+                } else {
+                    CHECK(done == hit && offers == 1 && g_cpu.A == 0xb77fu && g_cpu._flag_V);
+                    CHECK(g_cpu._flag_C == !accept && g_cpu._flag_N == accept && g_cpu._flag_Z == !accept);
+                    CHECK(g_apu_pace_cycles_estimate == pace * (1u + expected_count));
+                }
+                g_sr_apu_backend = &backend;
+            }
+        }
+    }
+}
+
 int main(void) {
+    compare_accumulator();
+    if (SNESRECOMP_BLOCK_TRACE_MODE == SNESRECOMP_BLOCK_TRACE_LATEST) {
+        for (unsigned i = 0; i < 7; ++i)
+            for (int j = -64; j <= 64; ++j) {
+                double phase = i / 7.0 + j * 0x1p-54;
+                if (phase >= 0 && phase < 1) check_phase(phase);
+            }
+        check_phase(1.0 - 0x1p-53);
+        uint32_t seed = 1;
+        for (unsigned i = 0; i < 100000; ++i) {
+            seed = seed * 1664525u + 1013904223u;
+            check_phase(seed * 0x1p-32);
+        }
+    }
     for (unsigned i = 0; i < sizeof rom; ++i) rom[i] = (uint8)(i * 7u + (i >> 15) * 113u);
     if (SNESRECOMP_BLOCK_TRACE_MODE == SNESRECOMP_BLOCK_TRACE_FULL) {
         checkpoint_guards();

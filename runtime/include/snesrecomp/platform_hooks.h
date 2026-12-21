@@ -28,6 +28,8 @@ struct SrSpcUploadContext;
 struct SrApuPacketRequest;
 struct SrApuPacketReply;
 
+#define SNESRECOMP_HAS_APU_POLL_CHANGED 1
+
 typedef struct SrApuBackend {
     void (*run)(uint32_t cycles);                              /* SPC cycles elapsed */
     void (*port_write)(Apu *apu, uint8_t port, uint8_t value); /* answer a CPU port write
@@ -56,6 +58,9 @@ typedef struct SrApuBackend {
      * Automatic IPL transfers also require live read_ports for the scalar
      * boundary and any retries after a partial reply. */
     void (*transfer_packets)(const struct SrApuPacketRequest *, struct SrApuPacketReply *);
+    /* Same timing as poll_ports, stopping on the first differing value. */
+    unsigned (*poll_changed)(Apu *apu, unsigned port, unsigned width,
+                             uint16_t token, uint32_t long_polls);
 } SrApuBackend;
 /* An optional adapter hook can handle a verified token-upload loop at its
  * taken compare backedge. Returning true resumes at the same compare. */

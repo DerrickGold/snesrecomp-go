@@ -1275,7 +1275,7 @@ static SrResult run_ppu_scanout_with_background_view(
         out_result->struct_size < SR_PPU_SCANOUT_RESULT_V2_SIZE ||
         (request->flags &
          ~(SR_PPU_SCANOUT_CAPTURE_PRESENTATION_DIGEST | SR_PPU_SCANOUT_BULK_OBJ_CLEAR |
-           SR_PPU_SCANOUT_VBLANK_IRQ)) != 0u ||
+           SR_PPU_SCANOUT_VBLANK_IRQ | SR_PPU_SCANOUT_IRQ_HDMA)) != 0u ||
         request->hdma_suppress_mask > 0xffu ||
         request->reserved != 0u || request->irq_callback == NULL)
         return SR_RESULT_INVALID_ARGUMENT;

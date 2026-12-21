@@ -7,6 +7,7 @@ import (
 	"github.com/DerrickGold/snesrecomp-go/internal/cfg"
 	"github.com/DerrickGold/snesrecomp-go/internal/cpu65816"
 	"github.com/DerrickGold/snesrecomp-go/internal/decoder"
+	"github.com/DerrickGold/snesrecomp-go/internal/ir"
 )
 
 // memoryPollRead proves the read executed on the taken wait edge. Besides a
@@ -79,6 +80,31 @@ func memoryPollWait(g *cfg.Graph, block *cfg.Block, taken decoder.DecodeKey) str
 		return ""
 	}
 	return fmt.Sprintf("cpu_poll_wait(cpu, 0x%06xu, %s, %du); ", taken.PC&0xffffff, address, width)
+}
+
+// Keep candidate loops intact until the final IR proof, including when
+// the surrounding routine is promoted.
+func accumulatorWait(block *cfg.Block, taken decoder.DecodeKey) bool {
+	if taken != block.Entry || len(block.Instructions) != 2 {
+		return false
+	}
+	read, branch := block.Instructions[0].Instruction, block.Instructions[1].Instruction
+	addr := read.Operand & 0xffff
+	return read.Mnemonic == "CMP" && read.Mode == cpu65816.LONG && read.Operand&0x400000 == 0 &&
+		addr >= 0x2140 && addr <= 0x2142+uint32(read.M&1) &&
+		(branch.Mnemonic == "BEQ" || branch.Mnemonic == "BNE")
+}
+
+func apuAccumulatorPoll(block *cfg.Block, taken decoder.DecodeKey, code []instructionIR) string {
+	if !accumulatorWait(block, taken) || len(code) != 2 || dispatchBoundary(code[0]) || dispatchBoundary(code[1]) {
+		return ""
+	}
+	read, ok := ir.AccumulatorPoll(code[0].ops, code[1].ops)
+	if !ok || read.Width != 2-int(taken.M&1) {
+		return ""
+	}
+	changed := code[1].ops[0].(ir.CondBranch).TakeIf == 1
+	return fmt.Sprintf(" && !cpu_poll_apu_port_a(cpu, 0x%06xu, 0x%04xu, %du, %t)", taken.PC&0xffffff, read.Seg.Offset, read.Width, changed)
 }
 
 // A CPX/BNE self-loop changes only comparison flags between reads. Its

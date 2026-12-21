@@ -922,6 +922,7 @@ void cpu_poll_wait(CpuState *cpu, uint32 resume_pc24,
  * True means a later native poll read zero and the branch now falls through. */
 bool cpu_poll_apu_port_zero(CpuState *cpu, uint32 resume_pc24, uint16 address);
 #if defined(SNESRECOMP_PLATFORM_HOOKS) && SNESRECOMP_REMOTE_APU_POLLS
+bool cpu_poll_apu_port_a(CpuState *cpu, uint32 pc, uint16 address, uint8 width, bool changed);
 bool cpu_poll_apu_port_x(CpuState *cpu, uint32 resume_pc24, uint16 address, uint8 width);
 /* Taken CPX/BNE edge of a proven X8-token, A16-payload loop. trace_pcs
  * lists the success blocks up to the next compare, excluding rollover.
@@ -931,6 +932,7 @@ bool cpu_offer_apu_word_stream(CpuState *cpu, uint32 pc, uint16 address,
                                uint8 pointer_dp, uint8 counter_dp,
                                unsigned trace_count, const uint32 *trace_pcs);
 #else
+#define cpu_poll_apu_port_a(...) false
 #define cpu_poll_apu_port_x(cpu, resume_pc24, address, width) false
 #define cpu_offer_apu_word_stream(...) false
 #endif

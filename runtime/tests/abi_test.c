@@ -1,3 +1,4 @@
+#include "snesrecomp/hdma_clocks.h"
 #include "snesrecomp/game/bootstrap.h"
 #include "snesrecomp/game/generated_support.h"
 #include "snesrecomp/game/runtime.h"
@@ -1202,6 +1203,110 @@ static int check_generation(const SnesRunnerApi *api, SrRunnerHandle *runner,
                     "load generation mismatch");
     failed |= check(generation.mutation_generation == mutation,
                     "mutation generation mismatch");
+    return failed;
+}
+
+typedef struct {
+    Snes *snes;
+    unsigned irqs, begins, lines;
+    bool valid, follow;
+} MaskChangeTest;
+
+static void change_scanout_mask(void *user, uint32_t line) {
+    static const uint8_t masks[] = {0x92, 0x92, 0x93, 0x82, 0x80, 0x82, 0};
+    MaskChangeTest *test = user;
+    Snes *snes = test->snes;
+    test->valid &= line == test->irqs + 1u && line <= sizeof masks;
+    if (line && line <= sizeof masks) snes_writeReg(snes, 0x420c, masks[line - 1u]);
+    snes->vTimer = (uint16_t)line;
+    snes->vIrqEnabled = ++test->irqs < sizeof masks;
+    snes->inIrq = false;
+}
+
+static void check_scanout_mask_line(void *user, const SrPpuScanoutLineContext *ctx) {
+    MaskChangeTest *test = user;
+    if (!(ctx->flags & SR_PPU_SCANOUT_LINE_AFTER_HDMA)) return;
+    static const uint8_t values[] = {0x80, 0x80, 0x85, 0x82, 0x83, 0x84, 0x84, 0x81};
+    static const uint8_t counts[] = {0, 0, 0x83, 0x82, 0x81, 0x80, 0, 0x83};
+    const unsigned line = ctx->line;
+    const unsigned i = line < sizeof values ? line : sizeof values - 1;
+    ++test->lines;
+    test->valid &= ctx->state.display_control == (test->follow ? values[i] : 0x80);
+    test->valid &= ctx->channels[1].repeat_count ==
+        (test->follow && line < sizeof counts ? counts[line] : 0);
+    test->valid &= !(ctx->channels[7].flags & SR_PPU_SCANOUT_HDMA_ACTIVE);
+    if (line >= 3) test->valid &= !(ctx->channels[4].flags & SR_PPU_SCANOUT_HDMA_ACTIVE);
+}
+
+static void check_scanout_mask_begin(void *user, SrRunnerHandle *runner,
+                                     const SrRunnerEvent *event) {
+    (void)runner;
+    MaskChangeTest *test = user;
+    /* One notification per set bit written to $420C, even for the
+     * suppressed channel. No extra begin events from rebuilding links. */
+    static const uint8_t order[] = {1,4,7, 1,4,7, 0,1,4,7, 1,7, 7, 1,7};
+    test->valid &= test->begins < sizeof order && event->type == SR_EVENT_DMA_BEGIN &&
+                   event->dma_channel == order[test->begins];
+    ++test->begins;
+}
+
+#if defined(SNESRECOMP_PLATFORM_HOOKS)
+static void ignore_mask_line(const Ppu *ppu, int line) { (void)ppu; (void)line; }
+#endif
+
+static int test_irq_hdma(const SnesRunnerApi *api, SrRunnerHandle *runner, Snes *snes,
+                         uint8_t *wram, bool follow, bool headless) {
+    MaskChangeTest test = {.snes = snes, .valid = true, .follow = follow};
+    SrPpuScanoutRequest request = {
+        .struct_size = SR_PPU_SCANOUT_REQUEST_V2_SIZE,
+        .lifetime_generation = snes->abiLifetimeGeneration,
+        .flags = follow ? SR_PPU_SCANOUT_IRQ_HDMA : 0u,
+        .hdma_suppress_mask = 1u << 7,
+        .irq_callback = change_scanout_mask,
+        .line_callback = headless ? NULL : check_scanout_mask_line,
+        .user_data = &test,
+    };
+    SrPpuScanoutResult result = {.struct_size = sizeof result};
+    SrEventSubscription sub = {.struct_size = sizeof sub, .event_mask = SR_EVENT_MASK_DMA,
+        .callback = check_scanout_mask_begin, .user_data = &test};
+    uint64_t id = 0;
+    dma_reset(snes->dma);
+    for (unsigned i = 0; i < 8; ++i) {
+        DmaChannel *c = &snes->dma->channel[i];
+        c->aBank = c->indBank = 0x7e;
+        c->aAdr = (uint16_t)(0x100 + 16 * i);
+        c->mode = c->bAdr = 0;
+        c->indirect = i == 1;
+        wram[c->aAdr] = 0x81;
+        wram[c->aAdr + 1] = i == 4 ? 0x85 : 0x88;
+        wram[c->aAdr + 2] = 0;
+    }
+    memcpy(wram + 0x110, (uint8_t[]){0x84, 0, 2, 0}, 4);
+    memcpy(wram + 0x200, (uint8_t[]){0x81, 0x82, 0x83, 0x84}, 4);
+    ppu_write(snes->ppu, 0, 0x80);
+    snes_writeReg(snes, 0x420c, 0);
+    snes->vTimer = 0;
+    snes->vIrqEnabled = true;
+    int failed = check((api->capabilities & SR_RUNNER_CAP_PPU_IRQ_HDMA) &&
+        api->subscribe_events(runner, &sub, &id) == SR_RESULT_OK, "missing IRQ HDMA support");
+#if defined(SNESRECOMP_PLATFORM_HOOKS)
+    if (headless) g_sr_ppu_scanout_line = ignore_mask_line;
+#endif
+    failed |= check(api->run_ppu_scanout(runner, &request, &result) == SR_RESULT_OK &&
+        test.valid && test.irqs == 7 && test.begins == 15u &&
+        test.lines == (headless ? 0u : SR_PPU_NATIVE_HEIGHT + 1u) &&
+        snes->ppu->inidisp == (follow ? 0x81 : 0x80), "IRQ HDMA mask, cursor or order mismatch");
+#if SNESRECOMP_HDMA_CLOCKS
+    if (follow) {
+        static const uint16_t expected[] = {0, 0, 82, 34, 58, 50, 0, 58, 0};
+        failed |= check(!memcmp(sr_hdma_line_clocks(), expected, sizeof expected),
+                        "IRQ HDMA clocks on the wrong scanline");
+    }
+#endif
+#if defined(SNESRECOMP_PLATFORM_HOOKS)
+    if (headless) g_sr_ppu_scanout_line = NULL;
+#endif
+    failed |= check(api->unsubscribe_events(runner, id) == SR_RESULT_OK, "IRQ HDMA unsubscribe");
     return failed;
 }
 
@@ -5252,6 +5357,11 @@ int main(void) {
                         !snes->dma->channel[2].hdmaActive,
                     "zero scanout request armed a hardware-disabled channel");
 
+    failed |= test_irq_hdma(api, runner, snes, wram, false, false);
+    failed |= test_irq_hdma(api, runner, snes, wram, true, false);
+#if defined(SNESRECOMP_PLATFORM_HOOKS)
+    failed |= test_irq_hdma(api, runner, snes, wram, true, true);
+#endif
 #if defined(SNESRECOMP_PLATFORM_HOOKS)
     failed |= test_headless_scanout(api, runner, snes, wram,
         SR_EVENT_MASK_DMA | SR_EVENT_MASK_REGISTER_ACCESS | SR_EVENT_MASK_MEMORY_WRITE);
