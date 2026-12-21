@@ -59,17 +59,22 @@ type function struct {
 
 type writer struct {
 	*routine
-	ordinary Calls
-	b        bytes.Buffer
-	resumes  []uint32
-	stops    map[int]bool
-	goes     map[int][]int // the blocks each one jumps to in this body
-	sites    strings.Builder
-	nextSite int
-	usesD    bool
-	usesDB   bool
-	usesFree bool
-	frame    string // the pointer S counts from here, sp or fp
+	ordinary     Calls
+	record       *recordSpan
+	exportRecord bool
+	reuse        *recordSpan
+	users        map[*Instr]bool
+	attempt      map[int]int
+	b            bytes.Buffer
+	resumes      []uint32
+	stops        map[int]bool
+	goes         map[int][]int // the blocks each one jumps to in this body
+	sites        strings.Builder
+	nextSite     int
+	usesD        bool
+	usesDB       bool
+	usesFree     bool
+	frame        string // the pointer S counts from here, sp or fp
 	// handed says that the address of the current instruction can turn out to
 	// be a register with a callback, which hands the block back. With exact it
 	// always is one, and CpuState is ready for that.
@@ -181,6 +186,9 @@ func (r *routine) parts() []*routine {
 // blocks writes the code of the listed blocks, then the ways out of them.
 func (r *routine) blocks(calls Calls, checking bool, list []int) *writer {
 	w := &writer{routine: r, ordinary: calls, checking: checking, stops: map[int]bool{}, goes: map[int][]int{}}
+	if r.recordsEnabled {
+		w.record = r.recordSpan()
+	}
 	for _, i := range list {
 		w.block(i)
 	}
@@ -211,40 +219,65 @@ func (w *writer) entered() []int {
 
 func (r *routine) write(calls Calls, checking bool) {
 	r.text.once.Do(func() {
-		var all []int
-		for i := range r.Blocks {
-			if r.in[i].seen {
-				all = append(all, i)
-			}
-		}
-		w := r.blocks(calls, checking, all)
-		if list := w.entered(); len(list) < len(all) {
-			w = r.blocks(calls, checking, list)
-		}
+		w := r.body(calls, checking)
 		var out strings.Builder
 		out.WriteString(w.sites.String())
 		fmt.Fprintf(&out, "SR_PROMOTED_CODE(%s)\n%s {\n", r.symbol(), r.signature())
-		fmt.Fprintf(&out, "    SR_PROMOTED_ENTERED(0x%08xu);\n", uint32(r.Key.M<<1|r.Key.X)<<24|r.Key.Address)
-		out.WriteString("    uint8 *const ram = cpu->ram;\n    uint32 a = 0, al = 0, ah = 0, x = 0, y = 0, nv = 0, zv = 0, c = 0, vv = 0;\n")
-		if w.usesDB {
-			out.WriteString("    uint32 db = cpu->DB;\n")
-		}
-		if w.usesD {
-			out.WriteString("    uint32 d = cpu->D;\n")
-		}
-		if w.usesFree {
-			if r.in[r.Entry].free {
-				out.WriteString("    uint8 *fp = ram + cpu->S;\n")
-			} else {
-				out.WriteString("    uint8 *fp = sp;\n")
-			}
-		}
-		out.WriteString(load(r.live[r.Entry], r.Blocks[r.Entry].M))
-		fmt.Fprintf(&out, "    goto B%d;\n", r.Entry)
-		out.WriteString(w.b.String())
-		out.WriteString("    SR_PROMOTED_UNUSED(ram, a, al, ah, x, y, nv, zv, c, vv);\n}\n")
+		out.WriteString(w.functionBody())
 		r.text.source, r.text.resumes, r.text.err = out.String(), w.resumes, w.err
 	})
+}
+
+func (r *routine) body(calls Calls, checking bool) *writer {
+	var all []int
+	for i := range r.Blocks {
+		if r.in[i].seen {
+			all = append(all, i)
+		}
+	}
+	w := r.blocks(calls, checking, all)
+	if list := w.entered(); len(list) < len(all) {
+		w = r.blocks(calls, checking, list)
+	}
+	return w
+}
+
+func (w *writer) functionBody() string {
+	r := w.routine
+	var out strings.Builder
+	fmt.Fprintf(&out, "    SR_PROMOTED_ENTERED(0x%08xu);\n", uint32(r.Key.M<<1|r.Key.X)<<24|r.Key.Address)
+	out.WriteString("    uint8 *const ram = cpu->ram;\n    uint32 a = 0, al = 0, ah = 0, x = 0, y = 0, nv = 0, zv = 0, c = 0, vv = 0;\n")
+	if w.usesDB {
+		out.WriteString("    uint32 db = cpu->DB;\n")
+	}
+	if w.usesD {
+		out.WriteString("    uint32 d = cpu->D;\n")
+	}
+	if w.usesFree {
+		if r.in[r.Entry].free {
+			out.WriteString("    uint8 *fp = ram + cpu->S;\n")
+		} else {
+			out.WriteString("    uint8 *fp = sp;\n")
+		}
+	}
+	out.WriteString(load(r.live[r.Entry], r.Blocks[r.Entry].M))
+	if w.reuse != nil {
+		fmt.Fprintf(&out, "    uint8 saved[%d]; int ready = 0;\n", w.reuse.end-w.reuse.first)
+	}
+	if rec := w.record; rec != nil {
+		size := rec.end - rec.first
+		if !w.exportRecord {
+			fmt.Fprintf(&out, "    uint8 record[%d];\n", size)
+		}
+		fmt.Fprintf(&out, "    const int resident = %s <= 0x%xu && sr_bus_peek_rom_span(((uint32)cpu->DB << 16) + %s + %du, record, %du);\n", indexName(rec.index), 0x10000-rec.end, indexName(rec.index), rec.first, size)
+		if w.exportRecord {
+			out.WriteString("    *hit = resident;\n")
+		}
+	}
+	fmt.Fprintf(&out, "    goto B%d;\n", r.Entry)
+	out.WriteString(w.b.String())
+	out.WriteString("    SR_PROMOTED_UNUSED(ram, a, al, ah, x, y, nv, zv, c, vv);\n}\n")
+	return out.String()
 }
 
 // descriptor writes the entry record the runtime checks.
@@ -592,6 +625,10 @@ func (w *writer) block(i int) {
 // does on this edge.
 func (w *writer) onward(i, e int, f *facts, m, x uint8) {
 	to := w.Blocks[i].Next[e]
+	if w.attempt != nil && w.attempt[i] != to.Target {
+		w.line("return 1;")
+		return
+	}
 	if !w.waits(i, to) {
 		if b := &w.Blocks[i]; b.Poll != "" && e == 1 && (f.db.kind != baseConst || f.db.c&0xfe == 0x7e) {
 			w.usesDB = true
@@ -672,6 +709,12 @@ func (w *writer) indirect(i int, f *facts, m, x uint8) {
 	}
 	w.commit(i, f.depth, m, x)
 	w.position(i)
+	if t := w.predicted[i]; t != nil && f.depth == 0 && !f.free && t.Key.M == m && t.Key.X == x {
+		w.line("if (x == 0) {")
+		w.line("const int hit = sr_promoted_try_jump(cpu, target, &%s_entry);", t.symbol())
+		w.line("if (hit) return hit;")
+		w.line("}")
+	}
 	w.line("return sr_promoted_jump(cpu, target, 0x%06xu, &sr_promoted_table);", site)
 	w.line("}")
 }
@@ -826,25 +869,49 @@ func (w *writer) direct(i int, f *facts, c call, m, x uint8) {
 	w.b.WriteString(store(dirty&t.entry, m))
 	w.syncWidths(w.widths[i], m, x)
 	next := w.Blocks[i].Next
-	site := w.site(t, siteWidths(&w.Blocks[i]), *c.op.SourcePC, *c.op.Target, c.op.Long)
-	for _, to := range next {
-		w.hand(to.resume()) // a rebuilt call returns there
+	callee := t.symbol()
+	args := ""
+	plain := false
+	if w.leavesEnabled && !w.Blocks[i].Banked && t.balancedLeaf() && w.inLoop(i) {
+		leaf := t.body(w.ordinary, w.checking)
+		if leaf.err == nil && leaf.sites.Len() == 0 {
+			callee = fmt.Sprintf("%s_leaf%d", w.symbol(), i)
+			params := ""
+			if leaf.record != nil && w.reuse == nil && len(next) == 1 {
+				if users := w.recordUsers(i, leaf.record); len(users) > 0 {
+					w.users, w.reuse = users, leaf.record
+					leaf.exportRecord = true
+					params = ", uint8 *record, int *hit"
+					args = ", saved, &ready"
+				}
+			}
+			fmt.Fprintf(&w.sites, "SR_PROMOTED_LEAF int %s(CpuState *cpu, uint8 *sp%s) {\n%s", callee, params, leaf.functionBody())
+			plain = len(leaf.resumes) == 0 && len(leaf.stops) == 0
+		}
 	}
-	w.line("{")
-	w.line("const int stopped = %s(cpu, sp - %d);", t.symbol(), f.depth+bytes)
-	if w.Blocks[i].Banked {
-		// The runtime takes this frame for the caller's only while it names
-		// the caller.
-		pc := *c.op.SourcePC & 0xffffff
-		w.line("if (SR_PROMOTED_UNLIKELY(stopped || sr_promoted_moved(sp - %d, 0x%06xu))) {", f.depth+1, w.bank()<<16|(pc+2)&0xffff)
+	if plain {
+		w.line("(void)%s(cpu, sp - %d%s);", callee, f.depth+bytes, args)
 	} else {
-		w.line("if (SR_PROMOTED_UNLIKELY(stopped)) {")
+		site := w.site(t, siteWidths(&w.Blocks[i]), *c.op.SourcePC, *c.op.Target, c.op.Long)
+		for _, to := range next {
+			w.hand(to.resume()) // a rebuilt call returns there
+		}
+		w.line("{")
+		w.line("const int stopped = %s(cpu, sp - %d%s);", callee, f.depth+bytes, args)
+		if w.Blocks[i].Banked {
+			// The runtime takes this frame for the caller's only while it names
+			// the caller.
+			pc := *c.op.SourcePC & 0xffffff
+			w.line("if (SR_PROMOTED_UNLIKELY(stopped || sr_promoted_moved(sp - %d, 0x%06xu))) {", f.depth+1, w.bank()<<16|(pc+2)&0xffff)
+		} else {
+			w.line("if (SR_PROMOTED_UNLIKELY(stopped)) {")
+		}
+		// What the callee neither needed nor touched is still only here.
+		w.b.WriteString(store(dirty&^(t.entry|t.writes), m))
+		w.line("return sr_promoted_unwind(cpu, &%s, stopped, sp - %d);", site, f.depth)
+		w.line("}")
+		w.line("}")
 	}
-	// What the callee neither needed nor touched is still only here.
-	w.b.WriteString(store(dirty&^(t.entry|t.writes), m))
-	w.line("return sr_promoted_unwind(cpu, &%s, stopped, sp - %d);", site, f.depth)
-	w.line("}")
-	w.line("}")
 	if t.movesPB {
 		// Only RTL routines do, and their caller gets its bank back.
 		w.line("cpu->PB = 0x%02xu;", w.bank())
@@ -955,7 +1022,11 @@ func (w *writer) ordinaryCall(i int, f *facts, c call, m, x uint8) {
 		}
 	}
 	site := w.behind(target, f, &w.Blocks[i])
-	w.left(i, fmt.Sprintf("sr_promoted_call_%s(cpu, sp - %d, &%s)", by, f.depth, site))
+	if early := w.earlyCall(i, c); early != "" {
+		w.left(i, fmt.Sprintf("sr_promoted_call_guarded(cpu, sp - %d, &%s, %s)", f.depth, site, early))
+	} else {
+		w.left(i, fmt.Sprintf("sr_promoted_call_%s(cpu, sp - %d, &%s)", by, f.depth, site))
+	}
 	w.resumed(i, w.popped(i, f))
 }
 

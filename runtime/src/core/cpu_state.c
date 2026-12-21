@@ -254,12 +254,15 @@ int sr_bus_peek_rom_span(uint32 start, void *dest, uint32 length) {
     const uint16 address = (uint16)start;
     /* The unbroken upper HiROM window also covers lower halves.
      * Else stay in a single ROM half-bank, away from WRAM and I/O. */
-    if (!(cart->type == SR_CART_MAPPING_HIROM && bank >= 0xc0u) &&
+    const SrCartMapping mapping = cart_bank_mapping(cart, bank);
+    const bool linear = mapping == SR_CART_MAPPING_HIROM && bank >= 0xc0u &&
+        (cart->type == SR_CART_MAPPING_HIROM || length <= 0x10000u - address);
+    if (!linear &&
         (bank == 0x7eu || bank == 0x7fu || address < 0x8000u ||
          length > 0x10000u - address)) return 0;
     if (cart_chip_window(cart, bank, address)) return 0;
     const SrCartAddress mapped = sr_cart_map_read_inline(
-        cart_bank_mapping(cart, bank), bank, address, cart->romSize, 0);
+        mapping, bank, address, cart->romSize, 0);
     if (mapped.region != SR_CART_REGION_ROM || length > cart->romSize - mapped.offset)
         return 0;
     if (g_rom) {

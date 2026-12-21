@@ -38,6 +38,12 @@ func (w *writer) read(to string, seg ir.SegRef, width int, at *facts, site uint3
 	case w.handed && w.ins.modifies():
 		w.ask(p, width)
 		w.line("const uint32 %s = %s;", to, loadExpression(p, width))
+	case w.reuse != nil && w.users[w.ins] && seg.Kind == ir.AbsoluteBank && seg.Index != nil && *seg.Index == w.reuse.index && seg.Offset >= w.reuse.first && seg.Offset+uint32(width) <= w.reuse.end:
+		w.line("const uint32 %s = ready ? %s : %s;", to, w.reuse.load("saved", seg.Offset, width), loadExpression(p, width))
+		w.refuse(to + " & SR_PROMOTED_HOST")
+	case w.record != nil && p.kind == placeBus && seg.Kind == ir.AbsoluteBank && seg.Index != nil && *seg.Index == w.record.index:
+		w.line("const uint32 %s = resident ? %s : %s;", to, w.record.load("record", seg.Offset, width), loadExpression(p, width))
+		w.refuse(to + " & SR_PROMOTED_HOST")
 	default:
 		w.line("const uint32 %s = %s;", to, loadExpression(p, width))
 		w.refuse(to + " & SR_PROMOTED_HOST")

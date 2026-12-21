@@ -78,9 +78,11 @@ type tail struct {
 // ordinary calls or hands blocks back by design, so it always owns one.
 type routine struct {
 	*Unit
-	assume assumption
-	reach  reach
-	start  facts // what the body expects on entry
+	predicted                                     map[int]*routine
+	leavesEnabled, recordsEnabled, returnsEnabled bool
+	assume                                        assumption
+	reach                                         reach
+	start                                         facts // what the body expects on entry
 	// piece numbers a function that only other promoted bodies enter. It has
 	// no activation, no entry check and no ordinary body of its own.
 	piece     int

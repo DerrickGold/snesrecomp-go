@@ -213,6 +213,15 @@ extern SrPromotedResume g_sr_promoted_resume;
 #endif
 #endif
 
+/* Small leaf copies are private to a loop in the same translation unit. */
+#ifndef SR_PROMOTED_LEAF
+#if defined(__GNUC__) || defined(__clang__)
+#define SR_PROMOTED_LEAF static inline __attribute__((always_inline))
+#else
+#define SR_PROMOTED_LEAF static inline
+#endif
+#endif
+
 /* Record one call on the way out of a stopped chain. Returns 1. A zero
  * reason means the callee finished but does not return to its caller. */
 int sr_promoted_unwind(CpuState *cpu, const SrPromotedSite *site, int reason, uint8 *sp);
@@ -225,6 +234,7 @@ int sr_promoted_call_row(CpuState *cpu, uint8 *sp, const SrPromotedCall *call); 
 int sr_promoted_call_site(CpuState *cpu, uint8 *sp, const SrPromotedCall *call);  /* SrCallSite */
 int sr_promoted_call_index(CpuState *cpu, uint8 *sp, const SrPromotedCall *call); /* SrPromotedIndex */
 int sr_promoted_call_open(CpuState *cpu, uint8 *sp, const SrPromotedCall *call);  /* SrPromotedOpen */
+int sr_promoted_call_guarded(CpuState *cpu, uint8 *sp, const SrPromotedCall *call, SrPromotedBody attempt);
 /* Store the flags at a plain return. Each gives the body's result, zero. */
 int sr_promoted_exit_nz(CpuState *cpu, uint32 nv, uint32 zv);
 int sr_promoted_exit_nzc(CpuState *cpu, uint32 nv, uint32 zv, uint32 c);
@@ -236,6 +246,8 @@ void sr_promoted_pull_status(CpuState *cpu, uint32 status);
 int sr_promoted_abandon(int result);                           /* nonlocal call result */
 int sr_promoted_return(CpuState *cpu, uint32 source, unsigned flags); /* unusual frame */
 int sr_promoted_jump(CpuState *cpu, uint32 target, uint32 source, const SrPromotedTable *table); /* computed JMP */
+/* Return zero to retry the ordinary computed transfer with the live target. */
+int sr_promoted_try_jump(CpuState *cpu, uint32 target, const SrPromoted *entry);
 int sr_promoted_goto(const SrPromoted *entry);                 /* JMP to a promoted routine */
 int sr_promoted_tail(CpuState *cpu, uint32 address);           /* routine in this bank */
 int sr_promoted_far(CpuState *cpu, RecompReturn (*target)(CpuState *cpu), uint32 address);

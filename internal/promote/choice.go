@@ -15,6 +15,11 @@ type Choice struct {
 	// by its own estimate, see weigh.
 	Limited bool
 	Budget  int
+	// Optional specialization of the selected promoted bodies.
+	Dispatch bool // Refill spare budget with shared indexed tails.
+	Leaves   bool // Inline balanced leaves.
+	Returns  bool // Guard read-only paths to early returns.
+	Records  bool // Coalesce indexed reads of resident ROM.
 	// Always and Never name routines. Always comes out of the budget first, and
 	// may exceed it. A nil function names none.
 	Always, Never func(ir.HandlerKey) bool
@@ -28,6 +33,15 @@ const (
 
 // PlanChoice is Plan for the routines of a choice.
 func PlanChoice(units []*Unit, canonical func(byte) byte, choice Choice) *Program {
+	result := selectBodies(units, canonical, choice)
+	for _, r := range result.order {
+		r.leavesEnabled, r.recordsEnabled = choice.Leaves, choice.Records
+		r.returnsEnabled = choice.Returns
+	}
+	return result
+}
+
+func selectBodies(units []*Unit, canonical func(byte) byte, choice Choice) *Program {
 	p := settle(units, canonical, nil)
 	p.Usage = p.usage()
 	if !choice.Limited && choice.Never == nil {
@@ -61,6 +75,29 @@ func PlanChoice(units []*Unit, canonical func(byte) byte, choice Choice) *Progra
 		}
 		over := q.Covered() - choice.Budget
 		if !choice.Limited || over <= 0 || room <= 0 {
+			// Sharing can make the final plan smaller than the sum of the
+			// independent estimates. Try one bounded refill using the exact
+			// remaining space. Reject the whole refill if the new cuts exceed it.
+			if choice.Dispatch && choice.Limited && over < 0 {
+				spare := -over
+				candidates := p.sharedDispatch(q)
+				before := spare
+				for _, t := range ranked {
+					if !candidates[t] || out[t.Key] != leftByBudget || t.covered() > spare {
+						continue
+					}
+					spare -= t.covered()
+					delete(out, t.Key)
+				}
+				if spare != before {
+					extra := settle(units, canonical, out)
+					if extra.Covered() <= choice.Budget {
+						extra.Usage = extra.usage()
+						extra.Usage.RAM, extra.Usage.Hardware = p.Usage.RAM, p.Usage.Hardware
+						return extra
+					}
+				}
+			}
 			return q
 		}
 		room -= max(over, choice.Budget/64, 1)

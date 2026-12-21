@@ -39,6 +39,18 @@ func (repo *repository) planPromoted(results map[byte][]*emitter.FunctionResult)
 	}
 	plan := promote.PlanChoice(units, func(bank byte) byte { return canonicalBank(repo.byBank, bank) }, repo.promoteChoice)
 	plan.Checking = repo.promoteCheck
+	if repo.promoteChoice.Dispatch {
+		plan.PredictDispatch(func(bank byte, addr uint16) (uint16, bool) {
+			if addr == 0xffff || !repo.image.IsROM(bank, addr) || !repo.image.IsROM(bank, addr+1) {
+				return 0, false
+			}
+			data, err := repo.image.Slice(bank, addr, 2)
+			if err != nil {
+				return 0, false
+			}
+			return uint16(data[0]) | uint16(data[1])<<8, true
+		})
+	}
 	return plan
 }
 

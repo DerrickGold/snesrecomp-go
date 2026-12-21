@@ -26,6 +26,10 @@ names or block history.
 | `share-call-exits` | Requires `direct-routes`. Share the activation pop and return on exceptional call exits. Also part of `shared-calls`. |
 | `promote-state` | Enabled by `-O2` and `-O3` in ordinary and compact output. Disable with `-fno-promote-state`. Requires `outline-function-entry` and a full regeneration. Gives each routine that the trace of the whole program reaches a second C body with registers and flags in locals, direct work RAM access and direct calls. Anything it cannot prove continues in the ordinary body. See [promoted code](PROMOTED_CODE.md). |
 | `drop-unreached` | Explicit opt-in at every level. Requires `promote-state`. Leaves out the width variants that trace never enters, where it enters the same routine at other widths. A transfer that gets there anyway reports the missing variant. |
+| `promote-dispatch` | Prefer shared indexed tail dispatchers in unused promotion space and guard a predicted first target with the live pointer. |
+| `promote-leaves` | Inline small closed leaves in loops. |
+| `promote-returns` | Try read-only paths to an early RTS before opening a call. |
+| `promote-records` | Read bounded, immutable indexed records together when resident. Requires `promote-state`, as do the three switches above. |
 | `promote-check` | Requires `promote-state`. Marks in the ordinary bodies where the host can look, so `runtime/tests/promoted` can play the host there. Not for shipping. |
 | `direct-wram` | Enabled by compact shipping. Replace provably in-range long-address transfers with direct WRAM operations. Disabling this pass leaves guarded region helpers independent. |
 | `ipl-streams` | Compact shipping, opt-in at every level. Enables `algorithm-ir` and [guarded startup sound transfers](ANALYSIS_USAGE.md#ordered-device-loops). Retains scalar polling on unsupported runtimes. |

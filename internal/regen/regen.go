@@ -802,6 +802,10 @@ func Run(options Options) (Report, error) {
 		}
 		repo.promoteChoice = choice
 	}
+	repo.promoteChoice.Dispatch = plan.Enabled["promote-dispatch"]
+	repo.promoteChoice.Leaves = plan.Enabled["promote-leaves"]
+	repo.promoteChoice.Returns = plan.Enabled["promote-returns"]
+	repo.promoteChoice.Records = plan.Enabled["promote-records"]
 	if options.PromotedReport != "" && !plan.Enabled["promote-state"] {
 		return Report{}, fmt.Errorf("--promoted-report requires -fpromote-state")
 	}

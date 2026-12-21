@@ -54,6 +54,35 @@ Any C11 compiler will do, on either byte order. Where the host is known to
 keep bytes in the guest's order, halves of the accumulator and words at even
 addresses take one access. `SNESRECOMP_PROMOTED_PORTABLE=1` turns that off.
 
+### Optional promotion passes
+
+Enable each switch separately for a full regeneration. These passes require
+promotion and default off. Use matching compiler and runtime sources.
+Compare the ordinary path with `-fpromote-check` and measure the linked
+image, including instruction cache cost and memory headroom.
+
+* `-fpromote-dispatch` can spend unused budget on a small indexed jump
+  routine with at least three selected callers. It checks the final size
+  after replanning and respects explicit exclusions. For a ROM table it
+  predicts the first target only if it already has an eligible promoted
+  entry. The generated code reads the actual pointer and checks the
+  selector, target, widths, bank, stack and observers before bypassing
+  lookup. A miss keeps the normal indirect transfer.
+* `-fpromote-leaves` requests inline copies of balanced direct leaves of
+  up to 64 instructions called inside loops. Copies retain guest return
+  writes and any necessary unwind code. Copies can increase host code
+  size without changing the guest instruction count in the report.
+* The independent switch `-fpromote-returns` tries up to 12
+  instructions of local arithmetic and proven RAM reads leading to RTS
+  before constructing a full call. A failed guard restarts at the callee
+  entry with the same guest return address. Measure this separately as
+  guard misses can make hot calls more expensive.
+* `-fpromote-records` groups at least three reads using a single stable
+  index and DB within at most eight bytes. It uses the non-faulting ROM
+  peek interface. A missing page, bank crossing, device or shadowed ROM
+  uses scalar reads. With leaf inlining, a caller can reuse the snapshot
+  along single-predecessor paths until the first possible invalidation.
+
 ## Choose the routines
 
 By default every routine that the planner can prove gets a fast body. That is

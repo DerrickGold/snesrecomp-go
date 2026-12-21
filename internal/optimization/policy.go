@@ -64,7 +64,7 @@ var packing = []string{"packed-narrow", "packed-flow", "packed-literals", "packe
 // Keep the parser and the pass list in both drivers' help in sync.
 var passNames = func() []string {
 	names := slices.Concat(sortedKeys(semantic), portable, sharing, packing,
-		[]string{"packed-runs", "native-relocated-loops", "direct-routes", "tuned-ir", "composed-ir", "direct-wram", "promote-state", "promote-check", "drop-unreached"})
+		[]string{"packed-runs", "native-relocated-loops", "direct-routes", "tuned-ir", "composed-ir", "direct-wram", "promote-state", "promote-check", "promote-dispatch", "promote-leaves", "promote-returns", "promote-records", "drop-unreached"})
 	slices.Sort(names)
 	return names
 }()
@@ -168,7 +168,7 @@ func requirements(name string) []string {
 		return []string{"outline-function-entry"}
 	case name == "drop-unreached":
 		return []string{"promote-state"} // whose trace it goes by
-	case name == "promote-check":
+	case name == "promote-check", name == "promote-dispatch", name == "promote-leaves", name == "promote-returns", name == "promote-records":
 		return []string{"promote-state"}
 	case name == "direct-routes", name == "direct-wram":
 		return []string{"compact-code", "shipping"}

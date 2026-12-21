@@ -591,6 +591,17 @@ int sr_promoted_jump(CpuState *cpu, uint32 target, uint32 source, const SrPromot
     return -1 - (int)sr_indirect_tail_transfer(cpu, context, target, source);
 }
 
+/* The computed pointer is still read. Only its lookup can be elided.
+ * Keep the same entry and disguised-return gates as sr_promoted_jump. */
+int sr_promoted_try_jump(CpuState *cpu, uint32 target, const SrPromoted *entry) {
+    if (target != (entry->pc_flags & 0xffffffu) || cpu->PB != (target >> 16) ||
+        (uint16)(cpu->S - (uint16)own_context()) - 2u <= 1u ||
+        sr_promoted_disabled || g_tailcall_context_valid || refusal(cpu, entry))
+        return 0;
+    SR_PROMOTED_TRANSFER('d', entry->pc_flags & 0x03ffffffu);
+    return sr_promoted_goto(entry);
+}
+
 SNESRECOMP_HOT_CODE(sr_promoted_goto)
 int sr_promoted_goto(const SrPromoted *entry) {
     g_jumped_to = entry;
@@ -743,6 +754,10 @@ int sr_promoted_jump(CpuState *cpu, uint32 target, uint32 source, const SrPromot
     (void)table;
     return sr_promoted_missing(cpu, source);
 }
+int sr_promoted_try_jump(CpuState *cpu, uint32 target, const SrPromoted *entry) {
+    (void)cpu; (void)target; (void)entry;
+    return 0;
+}
 int sr_promoted_goto(const SrPromoted *entry) { return sr_promoted_missing(&g_cpu, entry->pc_flags & 0xffffffu); }
 int sr_promoted_call_open(CpuState *cpu, uint8 *sp, const SrPromotedCall *call) {
     (void)sp;
@@ -753,6 +768,30 @@ int sr_promoted_call_index(CpuState *cpu, uint8 *sp, const SrPromotedCall *call)
     return sr_promoted_missing(cpu, call->resume);
 }
 #endif
+
+/* A short JSR with a side-effect-free path to RTS. Write the guest
+ * return address before even a direct-page read that could alias it.
+ * A miss leaves registers and RAM unchanged except those same two bytes. */
+int sr_promoted_call_guarded(CpuState *cpu, uint8 *sp, const SrPromotedCall *call,
+                             SrPromotedBody attempt) {
+#if SR_PROMOTED_ENABLED
+    const SrPromotedOpen *site = (const SrPromotedOpen *)call->site;
+    if (room_for_activation() && !sr_promoted_disabled && !observed()) {
+        const uint16 ret = (uint16)(site->pc_flags + 2u);
+        sp[0] = (uint8)(ret >> 8);
+        sp[-1] = (uint8)ret;
+        if (attempt(cpu, sp - 2) == 0) {
+            cpu->host_return_valid = 1;
+            cpu->S = (uint16)(sp - cpu->ram - 2);
+            cpu_trace_block(cpu, return_pc(site->entry));
+            return 0;
+        }
+    }
+#else
+    (void)attempt;
+#endif
+    return sr_promoted_call_open(cpu, sp, call);
+}
 
 #ifdef SNESRECOMP_PROMOTED_COUNTS
 SrPromotedCount g_sr_promoted_counts[SNESRECOMP_PROMOTED_COUNTS];
