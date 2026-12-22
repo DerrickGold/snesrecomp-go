@@ -256,21 +256,7 @@ func detectYieldHelper(window rom.BankWindow, target, fieldMax uint16) (yieldHel
 			break
 		}
 		instructions = append(instructions, yieldHelperInstruction{PC: pc, Instruction: instruction})
-		if instruction.Mnemonic == "SEP" {
-			if instruction.Operand&0x20 != 0 {
-				m = 1
-			}
-			if instruction.Operand&0x10 != 0 {
-				x = 1
-			}
-		} else if instruction.Mnemonic == "REP" {
-			if instruction.Operand&0x20 != 0 {
-				m = 0
-			}
-			if instruction.Operand&0x10 != 0 {
-				x = 0
-			}
-		}
+		m, x = instruction.REPSEPWidths(m, x)
 		if int(pc)+int(instruction.Length) >= 0x10000 {
 			break
 		}
@@ -342,12 +328,7 @@ func plausibilityScore(window rom.BankWindow, pc uint16, m, x uint8, limit int) 
 		if err != nil || instruction == nil || instruction.Mnemonic == "BRK" || instruction.Mnemonic == "COP" {
 			return count
 		}
-		if instruction.Mnemonic == "SEP" && instruction.Operand&0x20 != 0 {
-			m = 1
-		}
-		if instruction.Mnemonic == "REP" && instruction.Operand&0x20 != 0 {
-			m = 0
-		}
+		m, _ = instruction.REPSEPWidths(m, x)
 		count++
 		switch instruction.Mnemonic {
 		case "RTS", "RTL", "JMP", "BRA", "BRL", "JML":

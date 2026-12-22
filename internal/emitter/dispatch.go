@@ -124,17 +124,7 @@ func emitDispatchWithPlan(context *codegen.Context, instruction *cpu65816.Instru
 	isJSR := instruction.Mnemonic == "JSR"
 	isCallReturn := instruction.DispatchReturn != nil
 	isJSRLike := isJSR || isCallReturn
-	m, x := instruction.M&1, instruction.X&1
-	if instruction.DispatchTerminal {
-		m, x = 1, 1
-	} else {
-		if instruction.DispatchSEP&0x20 != 0 {
-			m = 1
-		}
-		if instruction.DispatchSEP&0x10 != 0 {
-			x = 1
-		}
-	}
+	m, x := instruction.DispatchWidths()
 	comment := "indirect dispatch terminator: cfg-resolved target list"
 	if isJSR {
 		comment = "indirect dispatch call: cfg-resolved target list"
@@ -241,17 +231,7 @@ func emitIndexedIndirectDispatch(context *codegen.Context, instruction *cpu65816
 	isJSR := instruction.Mnemonic == "JSR"
 	isCallReturn := instruction.DispatchReturn != nil
 	isJSRLike := isJSR || isCallReturn
-	m, x := instruction.M&1, instruction.X&1
-	if instruction.DispatchTerminal {
-		m, x = 1, 1
-	} else {
-		if instruction.DispatchSEP&0x20 != 0 {
-			m = 1
-		}
-		if instruction.DispatchSEP&0x10 != 0 {
-			x = 1
-		}
-	}
+	m, x := instruction.DispatchWidths()
 	if shared := emitSharedIndexedDispatch(context, instruction, local, m, x); shared != nil {
 		return shared
 	}

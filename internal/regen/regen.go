@@ -1921,7 +1921,7 @@ func discoverGraphDemandEvidenceWithPolicy(graph *decoder.Graph, siblingStarts m
 					target = uint32(byte(ins.Address>>16))<<16 | target&0xffff
 				}
 				if ins.DispatchMXProven {
-					m, x := dispatchTargetMX(ins)
+					m, x := ins.DispatchWidths()
 					add(codegen.Variant{Address: target, M: m, X: x}, variantDemandEvidence{
 						Canonical: true, Static: true, Kind: analysis.EntryComputed,
 						Sources: []string{"static.proven_dispatch"},
@@ -2000,20 +2000,6 @@ func discoverGraphDemands(graph *decoder.Graph, siblingStarts map[uint16]struct{
 		result[demand] = struct{}{}
 	}
 	return result
-}
-
-func dispatchTargetMX(instruction *cpu65816.Instruction) (uint8, uint8) {
-	m, x := instruction.M&1, instruction.X&1
-	if instruction.DispatchTerminal {
-		return 1, 1
-	}
-	if instruction.DispatchSEP&0x20 != 0 {
-		m = 1
-	}
-	if instruction.DispatchSEP&0x10 != 0 {
-		x = 1
-	}
-	return m, x
 }
 
 func (repo *repository) applyDemands(demands map[codegen.Variant]variantDemandEvidence) int {

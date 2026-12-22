@@ -855,17 +855,7 @@ func discoverShadowDemandEvidence(bank byte, graph *decoder.Graph, siblingStarts
 				if (instruction.Mnemonic == "JSL" || (instruction.Mnemonic == "JMP" && instruction.Mode == cpu65816.LONG)) && instruction.DispatchIndexReg == "" {
 					one(target, 1, 1, "static_computed_dispatch")
 				} else {
-					m, x := instruction.M&1, instruction.X&1
-					if instruction.DispatchTerminal {
-						m, x = 1, 1
-					} else {
-						if instruction.DispatchSEP&0x20 != 0 {
-							m = 1
-						}
-						if instruction.DispatchSEP&0x10 != 0 {
-							x = 1
-						}
-					}
+					m, x := instruction.DispatchWidths()
 					one(target, m, x, "static_computed_dispatch")
 				}
 			}
@@ -1536,20 +1526,8 @@ func shadowStraightLineReturn(image romimage.Image, bank byte, start, limit uint
 				return 0, false
 			}
 			return next, true
-		case "REP":
-			if instruction.Operand&0x20 != 0 {
-				m = 0
-			}
-			if instruction.Operand&0x10 != 0 {
-				x = 0
-			}
-		case "SEP":
-			if instruction.Operand&0x20 != 0 {
-				m = 1
-			}
-			if instruction.Operand&0x10 != 0 {
-				x = 1
-			}
+		case "REP", "SEP":
+			m, x = instruction.REPSEPWidths(m, x)
 		case "PLP", "XCE", "BRK", "COP":
 			return 0, false
 		}

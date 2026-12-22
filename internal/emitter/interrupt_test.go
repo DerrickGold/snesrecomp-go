@@ -11,6 +11,21 @@ import (
 	"github.com/DerrickGold/snesrecomp-go/internal/rom"
 )
 
+func TestSoftwareInterruptWidths(t *testing.T) {
+	image := make(rom.Image, 0x8000)
+	copy(image[0x7fe4:], []byte{0x00, 0x80, 0x20, 0x80}) // COP and BRK
+	for j, load := range []byte{0xa9, 0xa2} {            // LDA and LDX
+		copy(image[j*0x20:], []byte{
+			0xe2, 0x30, load, 0x12, load, 0x00, // a wide decode would land on BRK
+			0xc2, 0x30, load, 0x34, 0x00, // high byte would look like BRK
+			0x40, // RTI
+		})
+	}
+	if got := SoftwareInterrupts(image); !got.BRK || !got.COP {
+		t.Fatalf("lost handler after width changes: %+v", got)
+	}
+}
+
 func TestInterruptRoots(t *testing.T) {
 	image := make(rom.Image, 0x10000)
 	copy(image[0x7fea:], []byte{0, 0x80, 0, 0, 0x20, 0x80})

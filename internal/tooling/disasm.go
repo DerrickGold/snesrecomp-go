@@ -116,21 +116,7 @@ func BuildDisassembly(options DisassemblyOptions) (DisassemblyReport, error) {
 			report.StopReason = "flow_end"
 			return report, nil
 		}
-		if mnemonic == "SEP" {
-			if instruction.Operand&0x20 != 0 {
-				m = 1
-			}
-			if instruction.Operand&0x10 != 0 {
-				x = 1
-			}
-		} else if mnemonic == "REP" {
-			if instruction.Operand&0x20 != 0 {
-				m = 0
-			}
-			if instruction.Operand&0x10 != 0 {
-				x = 0
-			}
-		}
+		m, x = instruction.REPSEPWidths(m, x)
 		pc = uint32(bank)<<16 | uint32(address+uint16(instruction.Length))
 	}
 	report.StopReason = "count"

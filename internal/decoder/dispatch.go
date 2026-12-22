@@ -77,21 +77,8 @@ func brkContinuationLooksValid(code *rom.CodeMap, image rom.Image, bank byte, pc
 		switch instruction.Mnemonic {
 		case "RTS", "RTL", "RTI", "JMP", "JML", "BRA", "BRL", "BRK":
 			return true
-		case "REP":
-			if instruction.Operand&0x20 != 0 {
-				m = 0
-			}
-			if instruction.Operand&0x10 != 0 {
-				x = 0
-			}
-		case "SEP":
-			if instruction.Operand&0x20 != 0 {
-				m = 1
-			}
-			if instruction.Operand&0x10 != 0 {
-				x = 1
-			}
 		}
+		m, x = instruction.REPSEPWidths(m, x)
 		pc += uint16(instruction.Length)
 	}
 	return true
@@ -112,22 +99,7 @@ func ClassifyMappedHelper(code *rom.CodeMap, image rom.Image, bank byte, address
 			return ""
 		}
 		instructions = append(instructions, instruction)
-		if instruction.Mnemonic == "REP" {
-			if instruction.Operand&0x20 != 0 {
-				m = 0
-			}
-			if instruction.Operand&0x10 != 0 {
-				x = 0
-			}
-		}
-		if instruction.Mnemonic == "SEP" {
-			if instruction.Operand&0x20 != 0 {
-				m = 1
-			}
-			if instruction.Operand&0x10 != 0 {
-				x = 1
-			}
-		}
+		m, x = instruction.REPSEPWidths(m, x)
 		switch instruction.Mnemonic {
 		case "RTS", "RTL", "RTI", "BRA", "BRL", "JMP", "JML", "STP":
 			safety = 256
@@ -345,22 +317,7 @@ func autorecoverDP(code *rom.CodeMap, image rom.Image, bank byte, functionStart,
 		if instruction == nil {
 			return nil, ""
 		}
-		if instruction.Mnemonic == "REP" {
-			if instruction.Operand&0x20 != 0 {
-				m = 0
-			}
-			if instruction.Operand&0x10 != 0 {
-				x = 0
-			}
-		}
-		if instruction.Mnemonic == "SEP" {
-			if instruction.Operand&0x20 != 0 {
-				m = 1
-			}
-			if instruction.Operand&0x10 != 0 {
-				x = 1
-			}
-		}
+		m, x = instruction.REPSEPWidths(m, x)
 		if instruction.Mnemonic == "LDA" && (instruction.Mode == cpu65816.ABSX || instruction.Mode == cpu65816.LONGX) {
 			v := winner{uint16(instruction.Operand), "X"}
 			candidate = &v

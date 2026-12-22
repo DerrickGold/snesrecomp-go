@@ -46,10 +46,6 @@ func SoftwareInterrupts(image rom.Image) Software {
 			switch i.Mnemonic {
 			case "RTI":
 				return n > 0
-			case "SEP":
-				m, x = m|uint8(i.Operand>>5&1), x|uint8(i.Operand>>4&1)
-			case "REP":
-				m, x = m&^uint8(i.Operand>>5&1), x&^uint8(i.Operand>>4&1)
 			case "JMP", "BRA", "BRL":
 				if i.Mode != cpu65816.ABS && i.Mode != cpu65816.REL && i.Mode != cpu65816.REL16 {
 					return false
@@ -59,6 +55,7 @@ func SoftwareInterrupts(image rom.Image) Software {
 			case "BRK", "COP", "STP", "WDM", "RTS", "RTL", "JML":
 				return false
 			}
+			m, x = i.REPSEPWidths(m, x)
 			pc += uint16(i.Length)
 		}
 		return false

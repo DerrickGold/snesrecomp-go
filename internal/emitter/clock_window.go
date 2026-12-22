@@ -32,14 +32,7 @@ func windowCost(b *cfg.Block, node ir.FlowBlock) (codegen.ClockWindowBlock, bool
 		out.Cost.IORebate += cost.IORebate
 		out.Cost.Taken, out.Cost.Stop = cost.Taken, cost.Stop
 		pc += uint32(ins.Length)
-		switch ins.Opcode {
-		case 0xc2:
-			m &^= uint8(ins.Operand>>5) & 1
-			x &^= uint8(ins.Operand>>4) & 1
-		case 0xe2:
-			m |= uint8(ins.Operand>>5) & 1
-			x |= uint8(ins.Operand>>4) & 1
-		}
+		m, x = ins.REPSEPWidths(m, x)
 	}
 	out.End = pc
 	if pc>>16 != node.PC>>16 {

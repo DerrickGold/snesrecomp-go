@@ -27,12 +27,8 @@ func clockAt(k decoder.DecodeKey) clockKey { return clockKey{k.PC, k.M<<1 | k.X}
 // at the first wrap. Only comparisons with live PCs restore the bank.
 func clockFallthrough(k clockKey, i *cpu65816.Instruction) clockKey {
 	k.PC += uint32(i.Length)
-	switch i.Opcode {
-	case 0xc2:
-		k.MX &^= uint8(i.Operand>>4) & 3 // REP
-	case 0xe2:
-		k.MX |= uint8(i.Operand>>4) & 3 // SEP
-	}
+	m, x := i.REPSEPWidths(k.MX>>1, k.MX&1)
+	k.MX = m<<1 | x
 	return k
 }
 

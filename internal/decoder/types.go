@@ -4,6 +4,7 @@ import (
 	"sort"
 
 	"github.com/DerrickGold/snesrecomp-go/internal/cpu65816"
+	"github.com/DerrickGold/snesrecomp-go/internal/cpu65816/status"
 	"github.com/DerrickGold/snesrecomp-go/internal/rom"
 )
 
@@ -193,20 +194,9 @@ const maxPHPDepth = 8
 func PostState(instruction *cpu65816.Instruction, key DecodeKey) DecodeKey {
 	result := key
 	switch instruction.Mnemonic {
-	case "REP":
-		if instruction.Operand&0x20 != 0 {
-			result.M = 0
-		}
-		if instruction.Operand&0x10 != 0 {
-			result.X = 0
-		}
-	case "SEP":
-		if instruction.Operand&0x20 != 0 {
-			result.M = 1
-		}
-		if instruction.Operand&0x10 != 0 {
-			result.X = 1
-		}
+	case "REP", "SEP":
+		change := status.Update{Mask: byte(instruction.Operand), Set: instruction.Mnemonic == "SEP"}
+		result.M, result.X = change.Widths(key.M, key.X)
 	case "PHP":
 		if result.PDepth < maxPHPDepth {
 			shift := result.PDepth * 2

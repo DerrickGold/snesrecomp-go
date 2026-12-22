@@ -313,12 +313,7 @@ func auditShadowReturnContext(g *decoder.Graph, cfg *config.Config, calls *retur
 			if i.Operand&8 != 0 {
 				s.decimal = v
 			}
-			if i.Operand&0x20 != 0 {
-				nextM = uint8(v)
-			}
-			if i.Operand&0x10 != 0 {
-				nextX = uint8(v)
-			}
+			nextM, nextX = i.REPSEPWidths(nextM, nextX)
 		case "PHP":
 			v := uint16(s.key.M)<<6 | uint16(s.key.X)<<4 | uint16(s.decimal+1)<<2 | uint16(s.carry+1)
 			ok = s.push(returnWord{{kind: returnValueStatus, value: v}}, 1)

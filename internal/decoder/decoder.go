@@ -370,13 +370,7 @@ func decodePHADispatch(image rom.Image, bank byte, pc uint16, key DecodeKey, ins
 	instruction.DispatchTransferPC = phaDispatchTransferPC(options.Code, image, bank, pc, instruction.M, instruction.X)
 	instruction.DispatchReturn = auth.ReturnPC
 	instruction.DispatchTerminal = auth.ReturnPC == nil
-	m, x := instruction.M&1, instruction.X&1
-	if instruction.DispatchTerminal || auth.SEPMask&0x20 != 0 {
-		m = 1
-	}
-	if instruction.DispatchTerminal || auth.SEPMask&0x10 != 0 {
-		x = 1
-	}
+	m, x := instruction.DispatchWidths()
 	successors := dispatchSuccessors(options.Code, image, bank, entries, m, x)
 	if auth.ReturnPC != nil && options.Code.Contains(image, bank, *auth.ReturnPC) {
 		successors = append(successors, labeledSuccessor{DecodeKey{PC: Address24(bank, *auth.ReturnPC), M: m, X: x}, "jump"})
@@ -404,12 +398,7 @@ func phaDispatchTransferPC(code *rom.CodeMap, image rom.Image, bank byte, pc uin
 		case "RTS":
 			return Address24(bank, pc)
 		case "SEP":
-			if instruction.Operand&0x20 != 0 {
-				m = 1
-			}
-			if instruction.Operand&0x10 != 0 {
-				x = 1
-			}
+			m, x = instruction.REPSEPWidths(m, x)
 		case "NOP", "LDX", "LDY":
 		default:
 			return transfer

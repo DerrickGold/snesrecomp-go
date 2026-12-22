@@ -11,7 +11,54 @@ import (
 	"github.com/DerrickGold/snesrecomp-go/internal/cpu65816"
 	"github.com/DerrickGold/snesrecomp-go/internal/decoder"
 	"github.com/DerrickGold/snesrecomp-go/internal/emitter"
+	"github.com/DerrickGold/snesrecomp-go/internal/ir"
+	"github.com/DerrickGold/snesrecomp-go/internal/lowering"
 )
+
+// Exercise all 2,048 native REP/SEP transitions from bytes through lowering.
+// Derive the expected flags separately so a shared bug cannot pass by agreement.
+func TestREPSEPWidthAgreement(t *testing.T) {
+	for _, opcode := range []byte{0xc2, 0xe2} {
+		for mask := range 256 {
+			for mx := range uint8(4) {
+				k := decoder.DecodeKey{PC: 0x808000, M: mx >> 1, X: mx & 1, PDepth: 1, PStack: 3}
+				i, err := cpu65816.Decode([]byte{opcode, byte(mask)}, 0, 0x8000, 0x80, k.M, k.X)
+				if err != nil {
+					t.Fatal(err)
+				}
+				i.M, i.X = k.M, k.X
+				want := k
+				var bit uint8
+				if opcode == 0xe2 {
+					bit = 1
+				}
+				if mask&0x20 != 0 {
+					want.M = bit
+				}
+				if mask&0x10 != 0 {
+					want.X = bit
+				}
+				if got := decoder.PostState(i, k); got != want {
+					t.Fatalf("%s decoder got %+v, want %+v", i, got, want)
+				}
+				end := clockAt(want)
+				end.PC += 2
+				if got := clockFallthrough(clockAt(k), i); got != end {
+					t.Fatalf("%s clock got %+v, want %+v", i, got, end)
+				}
+				ops := lowering.Lower(i, nil)
+				if len(ops) != 1 {
+					t.Fatalf("%s lowered to %v", i, ops)
+				}
+				change, ok := ir.StatusFacts(ops[0])
+				m, x := change.Widths(k.M, k.X)
+				if !ok || m != want.M || x != want.X {
+					t.Fatalf("%s IR got %+v M%dX%d, want M%dX%d", i, ops, m, x, want.M, want.X)
+				}
+			}
+		}
+	}
+}
 
 func TestClockReport(t *testing.T) {
 	for _, compact := range []bool{false, true} {

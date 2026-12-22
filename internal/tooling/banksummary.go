@@ -7,6 +7,7 @@ import (
 
 	"github.com/DerrickGold/snesrecomp-go/internal/analysis"
 	"github.com/DerrickGold/snesrecomp-go/internal/cpu65816"
+	"github.com/DerrickGold/snesrecomp-go/internal/cpu65816/status"
 	"github.com/DerrickGold/snesrecomp-go/internal/decoder"
 	romimage "github.com/DerrickGold/snesrecomp-go/internal/rom"
 )
@@ -390,20 +391,8 @@ func evaluateShadowDBWithStackPolicy(p *shadowDBProgram, summaries map[decoder.V
 					continue
 				}
 				state.stack = state.stack[:len(state.stack)-count]
-			case 0xc2:
-				if n.operand&0x20 != 0 {
-					postM = 0
-				}
-				if n.operand&0x10 != 0 {
-					postX = 0
-				}
-			case 0xe2:
-				if n.operand&0x20 != 0 {
-					postM = 1
-				}
-				if n.operand&0x10 != 0 {
-					postX = 1
-				}
+			case 0xc2, 0xe2:
+				postM, postX = status.REPSEPWidths(n.op, byte(n.operand), postM, postX)
 			case 0x60, 0x6b:
 				if query != nil {
 					continue

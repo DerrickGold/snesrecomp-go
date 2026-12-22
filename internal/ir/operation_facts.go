@@ -1,5 +1,7 @@
 package ir
 
+import "github.com/DerrickGold/snesrecomp-go/internal/cpu65816/status"
+
 // ALUFacts describes the original operation, before liveness omissions.
 // Consumers that emit a reduced operation must also apply its Omit mask.
 // ADC and SBC consume both the carry and the decimal mode bit.
@@ -23,13 +25,11 @@ func ALUFacts(kind AluKind) (ALUFact, bool) {
 	return f, true
 }
 
+// StatusFact shares the CPU's masked update with pre-lowering analyses.
+type StatusFact = status.Update
+
 // StatusFacts decodes only masked status updates. A pull of P has an
 // unknown mask and cannot be treated as a constant REP or SEP.
-type StatusFact struct {
-	Mask byte
-	Set  bool
-}
-
 func StatusFacts(op Op) (StatusFact, bool) {
 	switch v := op.(type) {
 	case RepFlags:
@@ -38,21 +38,6 @@ func StatusFacts(op Op) (StatusFact, bool) {
 		return StatusFact{Mask: v.Mask, Set: true}, true
 	}
 	return StatusFact{}, false
-}
-
-func (s StatusFact) Apply(p byte) byte {
-	if s.Set {
-		return p | s.Mask
-	}
-	return p &^ s.Mask
-}
-func (s StatusFact) NarrowsIndex() bool { return s.Set && s.Mask&0x10 != 0 }
-
-// Widths applies only M/X. The owner still handles accumulator packing,
-// index truncation and any other status effects.
-func (s StatusFact) Widths(m, x uint8) (uint8, uint8) {
-	p := s.Apply(m<<5 | x<<4)
-	return p >> 5 & 1, p >> 4 & 1
 }
 
 type speculativeEffects struct {

@@ -284,16 +284,7 @@ func auditShadowFrameLifetime(g *decoder.Graph, cfg *config.Config, frame int) S
 				nextM, nextX = (value[0]-4)/2, (value[0]-4)%2
 			}
 		case "REP", "SEP":
-			v := uint8(0)
-			if i.Mnemonic == "SEP" {
-				v = 1
-			}
-			if i.Operand&0x20 != 0 {
-				nextM = v
-			}
-			if i.Operand&0x10 != 0 {
-				nextX = v
-			}
+			nextM, nextX = i.REPSEPWidths(nextM, nextX)
 		case "LDA", "LDX", "LDY":
 			reg, width := 0, m
 			if i.Mnemonic == "LDX" {
