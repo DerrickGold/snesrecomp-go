@@ -145,11 +145,11 @@ func (b *ExpressionBlock) mathGraph() (mathir.Graph, map[mathir.ID]MathExample) 
 		case "and", "or", "xor":
 			out = binary(mathir.Op(e.Op), arg(0), arg(1))
 		case "add", "sub":
-			// A binary ADC with C clear and SBC with C set lower directly
-			// to modular arithmetic. No other carry input can be omitted.
+			// The graph has no carry operand, so only modular arithmetic in
+			// binary mode lowers to it.
 			c, d := b.Values[e.Args[2]], b.Values[e.Args[3]]
-			if c.Op != "const" || e.Op == "add" && c.Immediate != 0 || e.Op == "sub" && c.Immediate != 1 ||
-				d.Op == "const" && d.Immediate != 0 {
+			plain, ok := ir.ModularCarry(ir.AluKind(e.Op))
+			if !ok || c.Op != "const" || c.Immediate != plain || d.Op == "const" && d.Immediate != 0 {
 				break
 			}
 			out = binary(mathir.Op(e.Op), arg(0), arg(1))

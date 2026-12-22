@@ -20,26 +20,15 @@ type AlgorithmPlan struct {
 func algorithmInstruction(ins []ir.Op, m, x uint8) (ir.RegionEffect, uint8, bool) {
 	e := ir.RegionEffect{M: m, NextM: m}
 	if len(ins) == 1 {
-		var set, mask uint8
 		switch v := ins[0].(type) {
-		case ir.RepFlags:
-			mask = v.Mask
-		case ir.SepFlags:
-			mask = v.Mask
-			set = 1
 		case ir.BitSetMem:
-			return e, x, v.Width == 2-int(m)
+			return e, x, v.Width == ir.AccumulatorWidth(m)
 		case ir.BitClearMem:
-			return e, x, v.Width == 2-int(m)
+			return e, x, v.Width == ir.AccumulatorWidth(m)
 		}
-		if mask != 0 {
-			if mask&0x20 != 0 {
-				e.NextM = set
-			}
-			if mask&0x10 != 0 {
-				x = set
-			}
-			return e, x, mask&^0x31 == 0
+		if status, ok := ir.StatusFacts(ins[0]); ok && status.Mask != 0 {
+			e.NextM, x = status.Widths(m, x)
+			return e, x, status.Mask&^0x31 == 0
 		}
 	}
 	e, ok := ir.MemoryInstruction(ins, m, x)

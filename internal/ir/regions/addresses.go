@@ -100,6 +100,17 @@ type addressEvent struct {
 	pointer, store, fixed bool
 }
 
+// plannedAccess is the data operand of an instruction the address plans
+// admit. TSB and TRB are legal only in an algorithm, which proves its own
+// windows, so they are explicitly no access here.
+func plannedAccess(op ir.Op) (s ir.SegRef, width int, read, write bool) {
+	switch op.(type) {
+	case ir.BitSetMem, ir.BitClearMem:
+		return
+	}
+	return ir.MemoryOperand(op)
+}
+
 // Local labels keep the actual incoming PB, even when a mapper mirror
 // supplied a different bank than the decoder used. A long call still has
 // to materialize that bank in its guest return image.
@@ -132,16 +143,8 @@ func (p *StatePlan) addressEvents(a *AddressPlan) [][]addressEvent {
 		for j, ins := range n.Body {
 			for k, op := range ins {
 				e := addressEvent{site: addressSite{i, j, k}}
-				var s ir.SegRef
-				var width int
-				switch v := op.(type) {
-				case ir.Read:
-					s, width = v.Seg, v.Width
-				case ir.Write:
-					s, width, e.store = v.Seg, v.Width, true
-				case ir.IncMem:
-					s, width, e.store = v.Seg, v.Width, true
-				default:
+				s, width, read, write := plannedAccess(op)
+				if e.store = write; !read && !write {
 					if e.kill = ir.RegionIndexWrites(op); e.kill != 0 {
 						if p.Recovery != nil {
 							e.delta = p.indexStep(n, j, op)

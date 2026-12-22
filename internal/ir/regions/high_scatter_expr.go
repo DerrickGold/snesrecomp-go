@@ -206,8 +206,16 @@ func (b *scatterBuilder) translate(s *scatterState, n *Node, block *ExpressionBl
 			if a == 0 || c == 0 {
 				return false
 			}
-			if e.Op == "add" && val[e.Args[2]] != b.zero || e.Op == "sub" && val[e.Args[2]] != b.one {
+			fx, ok := ir.ALUFacts(ir.AluKind(e.Op))
+			if !ok {
 				return false
+			}
+			if fx.CarryIn {
+				// A scatter value has no carry operand.
+				plain, ok := ir.ModularCarry(ir.AluKind(e.Op))
+				if !ok || len(e.Args) != 4 || val[e.Args[2]] != b.literal(uint32(plain)) || val[e.Args[3]] != b.zero {
+					return false
+				}
 			}
 			val[i] = b.intern(ScatterValue{Op: e.Op, A: a, B: c})
 		default:

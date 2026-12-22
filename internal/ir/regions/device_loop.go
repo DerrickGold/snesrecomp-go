@@ -237,19 +237,14 @@ func (n *Node) retryRead(id int) (DevicePoll, bool) {
 		len(n.Body) != 2 || len(n.Body[0]) != 3 || n.Start.M > 1 || n.Start.X > 1 {
 		return DevicePoll{}, false
 	}
-	ins := n.Body[0]
-	read, r := ins[0].(ir.Read)
-	reg, a := ins[1].(ir.ReadReg)
-	cmp, c := ins[2].(ir.Alu)
-	width := 2 - int(n.Start.X)
-	if reg.Reg == ir.A {
-		width = 2 - int(n.Start.M)
-	} else if reg.Reg != ir.X && reg.Reg != ir.Y {
+	f, ok := ir.CompareFacts(n.Body[0])
+	read, reg := f.Read, f.Reg
+	if !ir.IsGeneralRegister(reg.Reg) {
 		return DevicePoll{}, false
 	}
-	if !r || !a || !c || !absolutePort(read.Seg) || read.Width != width || read.SiteParameter != nil ||
-		read.SitePC != 0 && read.SitePC != n.Start.Address || cmp.Kind != ir.Compare || cmp.Width != width || cmp.Omit != 0 || cmp.Out != nil ||
-		cmp.LHS != reg.Out || cmp.RHS != read.Out || read.Out == reg.Out {
+	width := ir.RegisterWidth(reg.Reg, n.Start.M, n.Start.X)
+	if !ok || f.Immediate || f.RegisterFirst || !absolutePort(read.Seg) || read.Width != width || read.SiteParameter != nil ||
+		read.SitePC != 0 && read.SitePC != n.Start.Address || f.ALU.Omit != 0 {
 		return DevicePoll{}, false
 	}
 	return DevicePoll{Address: uint16(read.Seg.Offset), Token: reg.Reg, Width: width}, true
@@ -301,20 +296,19 @@ func (g *Graph) deviceLoop(i int) *DeviceLoop {
 			if last && (n.Last.M != m || n.Last.X != root.Start.X) {
 				return nil
 			}
-			if len(ins) > 0 && isIndexedStreamLoad(ins, n, slot, m) {
-				read := ins[0].(ir.Read)
-				e.Kind, e.Reg, e.Width, e.Offset = "load-indexed", ir.Y, read.Width, read.Seg.Offset
-				e.LoadNZ = len(ins) == 3
-			} else if len(ins) == 2 {
-				src, a := ins[0].(ir.ReadReg)
-				dst, b := ins[1].(ir.Write)
-				width := 2 - int(n.Start.X)
-				if src.Reg == ir.A {
-					width = 2 - int(m)
-				} else if src.Reg != ir.X && src.Reg != ir.Y {
+			var pc uint32
+			if slot < len(n.PCs) {
+				pc = n.PCs[slot]
+			}
+			if load, ok := indexedStreamLoad(ins, pc, ir.AccumulatorWidth(m)); ok {
+				e.Kind, e.Reg, e.Width, e.Offset = "load-indexed", ir.Y, load.Read.Width, load.Read.Seg.Offset
+				e.LoadNZ = load.NZ
+			} else if store, ok := ir.StoreFacts(ins); ok && !store.Immediate {
+				src, dst := store.Source, store.Write
+				if !ir.IsGeneralRegister(src.Reg) {
 					return nil
 				}
-				if !a || !b || !absolutePort(dst.Seg) || dst.Src != src.Out || dst.Width != width {
+				if !absolutePort(dst.Seg) || dst.Width != ir.RegisterWidth(src.Reg, m, n.Start.X) {
 					return nil
 				}
 				e.Kind, e.Reg, e.Width, e.Offset = "write", src.Reg, dst.Width, dst.Seg.Offset
@@ -326,12 +320,10 @@ func (g *Graph) deviceLoop(i int) *DeviceLoop {
 					}
 					e.Kind, e.Width, e.Delta, e.Offset = "step-memory", op.Width, op.Delta, op.Seg.Offset
 				case ir.IncReg:
-					e.Kind, e.Reg, e.Width, e.Delta = "step", op.Reg, 2-int(n.Start.X), op.Delta
-					if op.Reg == ir.A {
-						e.Width = 2 - int(m)
-					} else if op.Reg != ir.X && op.Reg != ir.Y {
+					if !ir.IsGeneralRegister(op.Reg) {
 						return nil
 					}
+					e.Kind, e.Reg, e.Width, e.Delta = "step", op.Reg, ir.RegisterWidth(op.Reg, m, n.Start.X), op.Delta
 				case ir.RepFlags:
 					if op.Mask != 0x20 || m != 1 {
 						return nil
@@ -410,13 +402,5 @@ func (g *Graph) deviceLoop(i int) *DeviceLoop {
 }
 
 func directStep(op ir.IncMem, m uint8) bool {
-	return op.Seg.Offset <= 255 && op.Seg == (ir.SegRef{Kind: ir.Direct, Offset: op.Seg.Offset}) && op.Width == 2-int(m)
-}
-
-func isIndexedStreamLoad(body []ir.Op, n *Node, slot int, m uint8) bool {
-	ld, ok := body[0].(ir.Read)
-	return ok && ld.Seg.Kind == ir.DPIndirectLong && ld.Seg.Offset <= 255 && ld.Seg.Bank == nil &&
-		ld.Seg.Index != nil && *ld.Seg.Index == ir.Y && ld.Seg.AddressParameter == nil && ld.SiteParameter == nil &&
-		(ld.SitePC == 0 || slot < len(n.PCs) && n.PCs[slot] == ld.SitePC) &&
-		ld.Width == 2-int(m) && readerLoad(body, ir.A, ld.Out, ld.Width)
+	return op.Seg.Offset <= 255 && op.Seg == (ir.SegRef{Kind: ir.Direct, Offset: op.Seg.Offset}) && op.Width == ir.AccumulatorWidth(m)
 }

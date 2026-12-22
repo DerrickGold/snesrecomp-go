@@ -5,9 +5,9 @@ import "github.com/DerrickGold/snesrecomp-go/internal/ir"
 // Selection restricts which additional proofs to attempt. An observation
 // can never establish legality or relax an entry or continuation guard.
 type Selection struct {
-	Profile                     *Profile
-	Countdown, Stack, MultiExit bool
-	Hot                         map[ir.HandlerKey]bool
+	Profile                             *Profile
+	Countdown, Stack, MultiExit, Rounds bool
+	Hot                                 map[ir.HandlerKey]bool
 }
 
 func (s Selection) allow(k ir.HandlerKey) bool { return s.Hot == nil || s.Hot[k] }

@@ -33,7 +33,7 @@ func (f *indexFacts) step(ins []ir.Op, depth *int) {
 		for i := 0; i < op.Width; i++ {
 			var b byte
 			if token != 0 && f.changed&bit == 0 {
-				b = token + byte(op.Width-1-i)
+				b = token + byte(ir.PushedByte(op.Width, i))
 			}
 			f.saved[*depth+i] = b
 		}
@@ -43,7 +43,7 @@ func (f *indexFacts) step(ins []ir.Op, depth *int) {
 	*depth -= op.Width
 	f.changed &^= bit
 	for i := 0; i < op.Width; i++ {
-		if f.saved[*depth+i] != token+byte(op.Width-1-i) {
+		if f.saved[*depth+i] != token+byte(ir.PushedByte(op.Width, i)) {
 			f.changed |= bit
 		}
 		f.saved[*depth+i] = 0
@@ -100,6 +100,7 @@ func (g *Graph) setupIndex(owner, head int) (int, []ir.Op) {
 	seen := map[int]bool{}
 	id := -1
 	var seed []ir.Op
+	var reg ir.Reg
 	for i := owner; i != head; {
 		n := &g.Nodes[i]
 		if seen[i] || n.Owner != owner || n.Site != nil || n.StateBarrier || n.Boundary != "" || len(n.External) != 0 || len(n.Next) != 1 {
@@ -107,15 +108,11 @@ func (g *Graph) setupIndex(owner, head int) (int, []ir.Op) {
 		}
 		seen[i] = true
 		for _, ins := range n.Body {
-			if seed != nil && writesIndex([][]ir.Op{ins}, seed[1].(ir.WriteReg).Reg) {
+			if seed != nil && writesIndex([][]ir.Op{ins}, reg) {
 				id, seed = -1, nil
 			}
-			if len(ins) < 2 {
-				continue
-			}
-			dst, ok := ins[1].(ir.WriteReg)
-			if _, lit := ins[0].(ir.ConstI); lit && ok && (dst.Reg == ir.X || dst.Reg == ir.Y) {
-				id, seed = i, ins
+			if load, ok := ir.LoadFacts(ins); ok && load.Immediate && (load.Destination.Reg == ir.X || load.Destination.Reg == ir.Y) {
+				id, seed, reg = i, ins, load.Destination.Reg
 			}
 		}
 		i = n.Next[0]

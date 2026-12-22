@@ -79,7 +79,11 @@ func (f RoutineFlow) callbackComponent(part []int) *CallbackLoop {
 		return nil
 	}
 	p := &CallbackLoop{Root: -1, Members: part, M: first.M, X: first.X}
-	lengths := map[int]int{}
+	type blockProof struct {
+		length int
+		stores bool
+	}
+	proofs := make(map[int]blockProof, len(part))
 	branches, steps := 0, 0
 	for _, i := range part {
 		b := f.Blocks[i]
@@ -105,7 +109,7 @@ func (f RoutineFlow) callbackComponent(part []int) *CallbackLoop {
 			for _, e := range b.Exit.Edges {
 				if e.Target < 0 || e.Target >= len(f.Blocks) || e.M > 1 || e.X > 1 ||
 					(e.Kind != FlowResume && e.Kind != FlowDispatch) ||
-					e.PC != (*c.SourcePC&0xff0000)|uint32(uint16(*c.SourcePC+3)) {
+					e.PC != CallFrameAt(*c.SourcePC, false).Target() {
 					return nil
 				}
 				dest := f.Blocks[e.Target]
@@ -135,21 +139,13 @@ func (f RoutineFlow) callbackComponent(part []int) *CallbackLoop {
 		} else if len(b.Exit.Edges) == 2 {
 			branches++
 		}
-		lengths[i] = length
-		steps += len(b.Instructions)
-		for _, ins := range b.Instructions[:length] {
-			if _, ok := f.scalarInstruction(ins, true); !ok {
-				return nil
-			}
-			for _, op := range ins {
-				switch v := op.(type) {
-				case Alu:
-					p.Binary = p.Binary || v.Kind == Add || v.Kind == Sub
-				case IncMem:
-					return nil // read-modify-write needs an indivisible preflight
-				}
-			}
+		proof, ok := f.speculativeBody(b.Instructions[:length])
+		if !ok {
+			return nil
 		}
+		proofs[i] = blockProof{length, proof.Stores != 0}
+		p.Binary = p.Binary || proof.Binary
+		steps += len(b.Instructions)
 	}
 	if p.Root < 0 || branches == 0 || steps < 5 || steps > 56 {
 		return nil
@@ -185,14 +181,17 @@ func (f RoutineFlow) callbackComponent(part []int) *CallbackLoop {
 		point[id] = j
 		p.Nodes = append(p.Nodes, CallbackNode{})
 		var n CallbackNode
+		hasWrite := false
 		for k, hops := id, 0; ; hops++ {
 			if hops >= len(part) {
 				return 0, false
 			}
 			b := f.Blocks[k]
 			n.PC = b.PC
-			n.Body = append(n.Body, b.Instructions[:lengths[k]]...)
-			total += lengths[k]
+			proof := proofs[k]
+			hasWrite = hasWrite || proof.stores
+			n.Body = append(n.Body, b.Instructions[:proof.length]...)
+			total += proof.length
 			if total > 64 {
 				return 0, false
 			}
@@ -210,7 +209,7 @@ func (f RoutineFlow) callbackComponent(part []int) *CallbackLoop {
 				continue
 			}
 			if len(b.Exit.Edges) == 2 {
-				v := b.Instructions[lengths[k]][0].(CondBranch)
+				v := b.Instructions[proof.length][0].(CondBranch)
 				n.Branch = &v
 			}
 			for _, e := range b.Exit.Edges {
@@ -224,14 +223,6 @@ func (f RoutineFlow) callbackComponent(part []int) *CallbackLoop {
 		}
 		// No decline can follow a committed store. Only the final linear
 		// path can write, and all its addresses must be known up front.
-		hasWrite := false
-		for _, ins := range n.Body {
-			for _, o := range ins {
-				if _, ok := o.(Write); ok {
-					hasWrite = true
-				}
-			}
-		}
 		if hasWrite && n.Call == nil {
 			return 0, false
 		}
@@ -291,19 +282,19 @@ func callbackBounds(body [][]Op, m, x uint8) (WRAMBlock, bool) {
 	var b WRAMBlock
 	for _, ins := range body {
 		for _, raw := range ins {
-			var seg SegRef
-			var width int
-			switch op := raw.(type) {
-			case Read:
-				seg, width = op.Seg, op.Width
+			seg, width, read, write := MemoryOperand(raw)
+			if read && write {
+				return WRAMBlock{}, false
+			}
+			if read {
 				b.Reads++
-			case Write:
-				seg, width = op.Seg, op.Width
+			}
+			if write {
 				b.Writes++
-			case Transfer:
+			}
+			if op, ok := raw.(Transfer); ok {
 				source := from[op.Source]
-				wide := op.Destination == A && m == 0 || op.Destination != A && x == 0
-				if !wide {
+				if t, ok := TransferFacts(op, m, x); !ok || t.Width != 2 {
 					source = ""
 				}
 				from[op.Destination] = source

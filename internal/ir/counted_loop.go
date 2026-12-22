@@ -60,15 +60,9 @@ func (p *CountedLoop) induction(br CondBranch) bool {
 		}
 	}
 	if len(last) == 3 && !p.Negative {
-		a, okA := last[0].(ReadReg)
-		b, okB := last[1].(ConstI)
-		if !okA && !okB && p.allowConstantFirst {
-			a, okA = last[1].(ReadReg)
-			b, okB = last[0].(ConstI)
-		}
-		cmp, okC := last[2].(Alu)
-		if !okA || !okB || !okC || cmp.Kind != Compare || cmp.LHS != a.Out || cmp.RHS != b.Out || cmp.Omit.Has(ZF) ||
-			cmp.Width != 2-int(p.X) || b.Width != cmp.Width || b.Value >= (1<<(8*b.Width)) {
+		f, ok := CompareFacts(last)
+		a, b, cmp := f.Reg, f.Literal, f.ALU
+		if !ok || !f.Immediate || !f.RegisterFirst && !p.allowConstantFirst || cmp.Omit.Has(ZF) || cmp.Width != IndexWidth(p.X) || b.Value >= 1<<(8*b.Width) {
 			return false
 		}
 		p.Limit = b.Value
@@ -116,7 +110,8 @@ func (p *CountedLoop) fill() *LoopFill {
 	if p.Step != len(p.Body)-1 || len(p.Body) > 3 || len(p.Body[0]) != 2 {
 		return nil
 	}
-	store, ok := p.Body[0][1].(Write)
+	s, ok := StoreFacts(p.Body[0])
+	store := s.Write
 	if !ok || store.Seg.Index == nil {
 		return nil
 	}
@@ -136,19 +131,17 @@ func (p *CountedLoop) fill() *LoopFill {
 		return nil
 	}
 	fill := &LoopFill{Address: store.Seg, Width: store.Width}
-	switch value := p.Body[0][0].(type) {
-	case ReadReg:
-		if value.Reg != A || value.Out != store.Src || store.Width != 1 {
+	if s.Immediate {
+		v := s.Literal.Value
+		if store.Width == 2 && uint8(v) != uint8(v>>8) {
+			return nil
+		}
+		fill.Byte = uint8(v)
+	} else {
+		if s.Source.Reg != A || store.Width != 1 {
 			return nil
 		}
 		fill.FromA = true
-	case ConstI:
-		if value.Width != store.Width || value.Out != store.Src || store.Width == 2 && uint8(value.Value) != uint8(value.Value>>8) {
-			return nil
-		}
-		fill.Byte = uint8(value.Value)
-	default:
-		return nil
 	}
 	return fill
 }
@@ -242,7 +235,7 @@ func (f RoutineFlow) countedLoopAt(root int, clockOnly bool) *CountedLoop {
 	p.Fill = p.fill()
 	// A changes on every trip. A store from A itself would need a
 	// different byte per iteration, and cannot be replaced by memset.
-	if p.Counter == A && (p.Fill == nil || p.Fill.FromA || p.Fill.Width != 2-int(p.M)) {
+	if p.Counter == A && (p.Fill == nil || p.Fill.FromA || p.Fill.Width != AccumulatorWidth(p.M)) {
 		return nil
 	}
 	return p

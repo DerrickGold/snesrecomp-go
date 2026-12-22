@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"github.com/DerrickGold/snesrecomp-go/internal/ir"
+	"github.com/DerrickGold/snesrecomp-go/internal/ir/value"
 )
 
 // TraversalPlan preflights all arms, including nested calls, before the
@@ -55,7 +56,7 @@ func canonicalLowRAM(ins []ir.Op) ([]ir.Op, bool) {
 		default:
 			continue
 		}
-		if s.Kind != ir.Long || s.Bank == nil || *s.Bank&0x40 != 0 || s.Index != nil || s.AddressParameter != nil ||
+		if s.Kind != ir.Long || s.Bank == nil || !ir.SystemBank(*s.Bank) || s.Index != nil || s.AddressParameter != nil ||
 			w < 1 || w > 2 || s.Offset > 0x2000-uint32(w) {
 			continue
 		}
@@ -163,16 +164,16 @@ func indexLimit(b StateNode, at int, r ir.Reg) (uint32, bool) {
 		if b.Widths[i] != 0 {
 			break
 		}
-		if mask, reg, ok := immediateALU(ins, ir.And); ok && reg == ir.A && ins[0].(ir.ConstI).Width == 2 && ins[3].(ir.WriteReg).Width != 1 && mask <= 0xffff>>shift {
-			return mask << shift, true
+		if f, ok := immediateOp(ins, ir.And); ok && f.Reg.Reg == ir.A && f.Literal.Width == 2 && f.Destination.Width != 1 && f.Literal.Value <= 0xffff>>shift {
+			// The mask bounds A whatever it held. No later shift wraps.
+			bound := ir.ArithmeticBounds(ir.And, 2, value.Below(2), value.Exactly(f.Literal.Value), -1, false)
+			if shift > 0 {
+				bound = ir.ShiftBounds(ir.ASL, 2, shift, bound)
+			}
+			return bound.Max, true
 		}
-		if len(ins) != 3 {
-			break
-		}
-		read, a := ins[0].(ir.ReadReg)
-		op, c := ins[1].(ir.Shift)
-		write, d := ins[2].(ir.WriteReg)
-		if !a || !c || !d || read.Reg != ir.A || op.Kind != ir.ASL || op.Width != 2 || write.Reg != ir.A || write.Width == 1 || read.Out != op.Src || op.Out != write.Src {
+		op, write, ok := ir.ShiftFacts(ins)
+		if !ok || op.Kind != ir.ASL || op.Width != 2 || write.Reg != ir.A || write.Width == 1 {
 			break
 		}
 		shift++
@@ -203,17 +204,8 @@ func (g *Graph) planTraversal(p *StatePlan, cycle bool, l *IndexedLoop) bool {
 				continue
 			}
 			for k, v := range ops {
-				var s ir.SegRef
-				var width int
-				store := false
-				switch op := v.(type) {
-				case ir.Read:
-					s, width = op.Seg, op.Width
-				case ir.Write:
-					s, width, store = op.Seg, op.Width, true
-				case ir.IncMem:
-					s, width, store = op.Seg, op.Width, true
-				default:
+				s, width, read, store := plannedAccess(v)
+				if !read && !store {
 					facts.changed |= ir.RegionIndexWrites(v)
 					continue
 				}

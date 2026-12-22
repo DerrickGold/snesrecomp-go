@@ -2679,6 +2679,13 @@ The following boundaries describe the current migration.
 | 7. Bounded search | `ir.SearchLogic` synthesizes immediate masks over AND, OR and XOR. | Search consumes at most six same-width instructions. It tries one and two operations, in that order, with at most 42 immediate-bit assignments covering all bit positions in parallel. It preserves the final flag producer and rejects dispatch boundaries. |
 | 8. Local scheduling | `-fsemantic-rounds` tries two orders on an immutable block and accepts strict reductions. | Search, fusion and forwarding run inside the loop. Library pairing and state analysis operate on the winner. |
 | 9. Late compaction | `-fsemantic-compact` shares dependency and template checks. | Native helper discovery and packed handler selection have separate costs and budgets. |
+| 10. Migration inventory | `go run ./cmd/semanticaudit` reports source evidence. Add `-passes` for dependencies and profiles. | Direct syntax and calls are review leads. See [the audit guide](IR_OPERATION_AUDIT.md#semantic-migration-inventory). |
+| 11. Instruction facts | Load, store, compare, immediate ALU, shift, bit test, branch and poll facts bind SSA operands within an instruction. | Consumers prove eligibility across instructions, modes, memory spaces and CFG edges. |
+| 12. Graph rounds | A reverse worklist invalidates predecessor facts on accepted changes. `-fsemantic-rounds` also revisits private state regions when region planning is enabled. | Calls, retries, restarts and public exits retain their own observation contracts. |
+| 13. Selection | `internal/ir/cost` shares scoring, ranking and admission across native plans, packed templates and promotion. | Resource units and legal fallbacks are specific to each decision. |
+| 14. Register writes | `ir.WriteFacts` and `ir.TransferFacts` give the bytes a write or transfer delivers and whether B survives. `ir.FieldEffects` lists uses and definitions with one field for each accumulator byte. `value.Word` and `Bounds.High` pack and split B:A. `ir.ValueUses` lists the low bytes of each temporary an operation consumes. | Promotion, lookup identity and possible bits, expression blocks, selector, clock, callback and compact-state facts, and scalar and region liveness. Each keeps its own domain and rejection rules. |
+| 15. Stack and bases | `ir.StackEffect` gives the direction and byte count of register, address, call, return and interrupt traffic. `value.Stack` holds proved bytes and joins them only on full agreement. `ir.CallFrameAt`, `ir.ReturnTarget` and `ir.ReturnWord` define a return image. `ir.AddressChanges` reports DB, D and S replacement. `ir.WorkRAMBank` maps a constant bank to its work RAM window. `ir.ImplicitRead` and `ir.IndirectPointer` describe PEI and pointer fetches. | Promotion, region and dispatch planners, interrupt and nested call analysis, effect inventory and the emitters that build a frame. Depth limits, stack buffers, entry guards and observers stay with the consumer. |
+| 16. Control flow | `ir.FlagSource` records the register behind the live N, Z and C. Its `Refine` gives what each branch edge proves. `Bounds.Widen` and `Bounds.Interval` are the loop join. `value.Possible`, `ir.PossibleBits` and `ir.PossibleShift` evaluate possible one bits. `ir.ModularCarry` and `ImmediateFact.Displacement` describe binary ADC and SBC steps. `ir.ReplacesPackedNZ` names the writers of packed N and Z. | Promotion branches and joins, `IndexBounds`, lookup proofs, scatter translation, affine steps and script status. The owner decides when to widen and which operations it admits. |
 
 For `-fregion-countdown`, the maximum number of backedges before a memory
 access is `(counter - minimum) / decrement`. BNE requires a nonzero aligned
@@ -2731,14 +2738,16 @@ and remaining independent matchers.
 
 | Existing consumer | Shared today | Still decided locally |
 | --- | --- | --- |
-| Promotion | `promote/num.go` aliases the common value domain. `promote/facts.go` uses its range check. `record_loop.go` shares index deltas with region latches. | Transfer functions, record layout, activation cost and call eligibility |
-| Algorithm and region discovery | `ir.MemoryOperand` feeds effects, layout and window analysis. Copy and counted loops share index update validation with separate stride limits. Fixed trip counts share the width mask. | Path coverage, loop shape and register preservation. Older `fixedTripCount` and `ClassifyCopyLoop` still recognize their own forms. |
+| Promotion | Shared arithmetic and comparison bounds, index deltas, status effects, indexed reads, address changes, stores, weighted work and budget accounting. Since phases 14 to 16 also register writes and B:A packing, field uses and definitions, stack traffic and pushed bytes, return targets, bank windows, branch refinement and the join of bases. | Stack depth and buffer policy, the number of visits before widening, object and bank guesses, record layout, activation cost and call eligibility |
+| Callback loops and threaded handlers | `RoutineFlow.speculativeBody` validates a span and summarizes reads, ordinary stores and binary arithmetic. | Continuation ownership, rollback protocol, store buffering and address preflight |
+| Interrupt and display writes | `StackFacts`, `StatusFacts` and `StoredValueFacts` identify stack traffic, masked mode changes and direct, split or fused stores. | Restore matching, hardware register ranges, latch order and observer gates |
+| Algorithm and region discovery | `ir.MemoryOperand` feeds effects, layout and window analysis. Copy and counted loops use instruction facts for loads, stores and comparisons. Fixed trip counts share the width mask and literal proof. Lookup, expression, scatter and affine analysis share write, transfer, flag, carry and possible-bit facts. | Path coverage, loop shape and register preservation. Lookup payload identity, scatter guards and signed affine offsets are symbolic and stay local. |
 | Stores and loads | Same-base disjointness for WRAM forwarding, lookup spills and pointer slots | Mapping, width and observation checks. Scatter, device and call guards retain their own semantics. |
-| Beam and peripheral polling | Promoted and ordinary code share the beam checker and optional predicate normalizer. | Existing BIT and LSR checks and APU polling. Keep device effects explicit. |
+| Beam and peripheral polling | Shared beam predicates and typed bit, shift and APU poll facts. | Device mapping, upload contracts, scheduling boundaries and control edges. |
 | Fusion and search | Both use the same typed SSA matcher and bitwise evaluator. | Fusion chooses adjacent pairs. Search synthesizes shorter pure logic windows. |
-| Template selection | Existing semantic pairs use the same read and write summaries as the late compactor. Native macro scoring uses `ir.MacroWeight`. | Pair cost, native helper budgets, linked run handling and backend emission stay local. |
+| Template selection | Existing semantic pairs use the same read and write summaries as the late compactor. Native macros and packed pairs share the savings model. | Body weights, handler limits, linked run handling and backend emission. |
 | Indexed transfers | `ir.SelectorBounds` reuses width, mask, range and stride facts for the program report. | Discovery and dispatch admission remain separate. A plausible probe alone cannot add a target. |
-| Region planning | Existing state, recovery and address proofs are reused for the additional candidates. | Dispatch, fill, lookup selection, clone costs and promotion budgets retain specialized rules. The profile ranks only the three new region families. |
+| Region planning | Existing state, recovery and address proofs are reused for the additional candidates. | Dispatch, fill and lookup paths retain distinct legality checks. The profile ranks only the three new region families. |
 
 Independent flags select a set through the prerequisite resolver. The last
 override of a single flag wins. Explicitly requesting a pass while disabling
@@ -2791,3 +2800,147 @@ hardware timing boundaries, live widths, return identity and fallback paths.
 Existing dispatch ABIs remain a constraint. Price headers, wrapper calls,
 guards, literal pools and alignment as well as body size. Verify each choice
 against linked sections, heap headroom, cache effects and replay timing.
+
+## Graph and region rounds
+
+The local scheduler and the state solver operate at different scopes.
+`-fgraph-state` retains its existing iterative policy. On an accepted edit,
+only changed blocks rebuild their transfer functions. The solver resets
+their transitive predecessors to the original lattice bound before solving
+again. This matters when a cycle loses its last consumer. Rebuild the solver
+after any change to the graph's edges.
+
+With `-fsemantic-rounds`, enabled state-region planners can erase another
+whole pure instruction after its consumer disappears. A private region
+uses the least solution seeded by its explicit observations. The ordinary
+graph starts fully live. Each successful private wave erases at least one
+instruction and preserves the guest slots. The final pass applies partial
+flag rewrites. Reads, writes, stack actions, mode changes and recovery masks
+remain visible. Enabling rounds alone does not enable region planning.
+
+## Comparing legal alternatives
+
+The common estimate prices saved work minus setup and retry per use.
+Static code growth is charged once. Shared templates measure the difference
+between inlining and calling at the surviving sites, then deduct the body.
+The profile and pattern selectors compare benefit per growth using full
+integer products. Promotion uses fractional execution estimates per guest
+instruction. A failed reservation leaves the remaining budget intact.
+Required promotions can overdraw it. The settled plan still has to account
+for shared code and any extra continuations.
+
+Each planner retains its thresholds and units. A profile hit, a guest
+instruction and a linked byte cannot be added into one score. The model
+does not infer target cycle counts, change optimization levels or relax
+proofs. Verify linked size and runtime behavior separately.
+
+## Shared arithmetic and memory proofs
+
+The promotion interpreter and expression regions use `ir.ArithmeticBounds`,
+`ir.ShiftBounds` and `ir.CompareBounds`. Selector analysis shares the logic
+and shift queries. A carry input of -1 means both values are possible.
+ADC and SBC require binary arithmetic. If decimal mode is possible, their
+result covers the entire width. `ALUFacts` describes the flags produced by
+the original operation. A consumer that supports dead-flag annotations
+applies the omission mask after obtaining these facts.
+
+The interval implementation retains endpoints if the whole interval wraps
+by the same number of moduli. For a word, shifting [0x8000, 0x8002] left
+once gives [0, 4] with an even low bit. When only one endpoint wraps,
+the interval widens. Region joins project onto endpoints and retain their
+existing widening rule. Promotion can also use congruence and exclusion
+facts. An address range alone never proves that a bus access is safe.
+
+`IndexedBankRead` checks the displacement, width, index and site annotations
+of an explicit DB-relative read. `AddressChanges` identifies register or
+mapping changes that can invalidate a saved record. To reuse a record the
+consumer still checks the physical mapping, index stability, predecessor
+agreement and intervening memory operations. Lookup analysis also checks
+each access against the full bank or direct-page window using widened
+address arithmetic.
+
+A split load and store use different instruction-local SSA namespaces.
+`StoredValueFacts` connects them through a single matching register and
+width. In a fused operation the store must consume the actual loaded value.
+The PPU table planner retains its slot and last-flag constraints. The
+register program can accept fused forms. Neither proof permits a DMA
+start, an observer, or a branch into a combined write span.
+
+## Shared register, stack and control-flow facts
+
+These producers hold the 65C816 rules that several analyses used to state
+separately. A consumer supplies its own abstract value and keeps its own
+acceptance tests. Pass a mode above one for a width that is not established.
+
+**Register writes.** `WriteFacts` resolves an explicit width or the live
+one. A byte written to A keeps B. A byte written to X or Y clears the high
+byte, so the result is the whole register. `TransferFacts` adds the source.
+The destination width selects the bytes that move: TAX with a wide X reads
+B even when M is set, and TCD, TCS, TDC and TSC move a word in every mode.
+An unknown live width is rejected. It is never taken for a word.
+
+`FieldEffects` has separate fields for the two accumulator bytes. `Def`
+lists the bytes certainly replaced. `Maybe` adds those replaced at one of
+two unknown widths, and both index registers for PLP, whose restored X
+flag can clear their high bytes. Whole-register liveness projects it: a write that may keep
+one accumulator byte also reads the register. `ValueUses` gives the low
+bytes of each temporary an operation consumes. Width zero means the whole
+value must be kept.
+
+Promotion packs B:A with `value.Word(hi, lo)`, which keeps both byte
+ranges. After `LDA #0`, `XBA`, an 8-bit load and `TAX` with a wide X the
+index is at most 255. The earlier promotion rule kept only the low-bit
+congruence of that word. An indexed access behind such a transfer can now
+be shown to stay away from the next bank and needs no index test.
+
+**Stack and bases.** `StackEffect` covers PHx and PLx, PEA, PEI and PER,
+calls, returns, BRK and COP. The width is zero when it depends on a mode
+that is not established. A word goes on the stack high byte first, which
+`PushedByte` and `value.Stack` encode once. `value.Stack` never changes a
+stack in place and joins two of them only if every byte agrees. A partial
+match could pair the halves of two addresses. `CallFrameAt` gives the
+image a JSR or JSL pushes. `ReturnTarget` adds one inside the bank, and
+`ReturnWord` is its inverse for code that builds a return by hand.
+
+`AddressChanges` reports a new DB, D or S and the cases that invalidate a
+saved record. `WorkRAMBank` returns the base and the limit of a constant
+bank in the 128 KiB array: all of $7E and $7F, and $0000 to $1FFF of a bank
+with bit 6 clear. An access must end below the limit. The window says
+nothing about an observer, a dynamic DB or an address that wraps.
+`ImplicitRead` is the direct-page word PEI fetches. `IndirectPointer` is
+the operand that holds the pointer of an indirect access.
+
+**Control flow.** `FlagSource` names the register and width that the live
+N, Z and C describe, with the compared constant or the value before a
+decrement. `Refine` applies `CompareBounds` or the wrapped-decrement rule
+to one branch edge. The owner drops the source at a write of that register
+or of a flag, at a join and at a width change. In promotion the source is
+part of the block facts that decide whether a block is visited again.
+A block reached by two paths therefore never keeps the comparison of one.
+
+`Bounds.Widen` is a join in which a moving endpoint goes to the machine
+limit. `Bounds.Interval` drops congruence and exclusions. When to widen
+remains policy: `IndexBounds` widens on every revisit and promotion after
+a fixed number of visits. `value.Possible` holds the bits that any path
+may set. `PossibleBits` and `PossibleShift` evaluate AND, OR, ADC and
+shifts on it. `ModularCarry` is the carry input that makes a binary ADC or
+SBC a plain sum or difference. `ShiftCarry` is the bit one shift moves
+into C. `ReplacesPackedNZ` is true for the two operations that write N
+and Z into packed P together with the mirrors.
+
+The promotion trace asks whether code sets a width before anything
+depends on it, and follows a call into the first block of its target.
+It keeps the questions that are still open. Meeting one again means a
+call cycle that never sets the width, and the answer is unknown.
+
+**What stays local.** Lookup payload identity and its pending-load serial,
+the scale and offset algebra of a lookup index, guarded scatter stores,
+signed affine offsets, device order, checkpoint ownership and continuation
+eligibility are symbolic or structural. The clock guard keeps a bound that
+names the entry register it came from, which `value.Bounds` cannot express.
+A numeric bound alone never authorizes a bus access.
+
+Three status updates outside the IR still decode REP and SEP from decoded
+instructions before lowering: `emitter/interrupt.go`,
+`emitter/clock_window.go` and `regen/clock_report.go`. They repeat one
+rule. A shared form belongs in `internal/cpu65816`.

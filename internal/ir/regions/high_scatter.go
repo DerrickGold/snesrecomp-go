@@ -135,8 +135,8 @@ func (p *Program) Scatter(index int) *ScatterPlan {
 		var branch ir.CondBranch
 		switch {
 		case len(n.Exit.Edges) == 2:
-			c, ok := single[ir.CondBranch](n.Body[cut-1])
-			if !ok || (c.Flag != ir.ZF && c.Flag != ir.C) || c.TakeIf < 0 || c.TakeIf > 1 || n.Exit.Edges[0].Kind != ir.FlowNext || n.Exit.Edges[1].Kind != ir.FlowTaken || n.Exit.Edges[0].Target < 0 {
+			c, ok := ir.BranchFacts(n.Body[cut-1])
+			if !ok || (c.Flag != ir.ZF && c.Flag != ir.C) || n.Exit.Edges[0].Kind != ir.FlowNext || n.Exit.Edges[1].Kind != ir.FlowTaken || n.Exit.Edges[0].Target < 0 {
 				return nil
 			}
 			branch = c
@@ -264,27 +264,30 @@ func (b *scatterBuilder) tail(ops [][]ir.Op) bool {
 	if !ok || from.Source != ir.Y || from.Destination != ir.A {
 		return false
 	}
-	clc, ok := single[ir.SetFlag](t[1])
-	if !ok || clc.Flag != ir.C || clc.Value != 0 {
+	carry, ok := single[ir.SetFlag](t[1])
+	if !ok || carry.Flag != ir.C {
 		return false
 	}
-	d, r, ok := immediateALU(t[2], ir.Add)
-	if !ok || r != ir.A || d == 0 || d >= 0x2000 || t[2][2].(ir.Alu).Width != 2 || t[2][2].(ir.Alu).Omit.Has(ir.V) || t[2][3].(ir.WriteReg).Width == 1 {
+	add, ok := immediateOp(t[2], ir.Add)
+	// Only a clear carry makes the addition a plain step of the literal.
+	d, exact := add.Displacement(carry.Value)
+	if !ok || !exact || add.Reg.Reg != ir.A || d <= 0 || d >= 0x2000 || uint32(d) != add.Literal.Value ||
+		add.ALU.Width != 2 || add.ALU.Omit.Has(ir.V) || add.Destination.Width == 1 {
 		return false
 	}
 	to, ok := single[ir.Transfer](t[3])
 	if !ok || to.Source != ir.A || to.Destination != ir.Y || len(t[4]) != 3 {
 		return false
 	}
-	rd, ok := t[4][0].(ir.Read)
-	wr, w := t[4][1].(ir.WriteReg)
-	nz, z := t[4][2].(ir.SetNZ)
-	if !ok || !w || !z || rd.Width != 2 || rd.Seg.Kind != ir.AbsoluteBank || rd.Seg.Index == nil || *rd.Seg.Index != ir.Y || rd.Seg.Offset != 0 ||
-		wr.Reg != ir.A || wr.Width == 1 || nz.Width != 2 || rd.Out != wr.Src || rd.Out != nz.Src {
+	load, ok := ir.LoadFacts(t[4])
+	rd, wr := load.Read, load.Destination
+	if !ok || load.Immediate || !load.NZ || rd.Width != 2 || rd.Seg.Kind != ir.AbsoluteBank || rd.Seg.Index == nil || *rd.Seg.Index != ir.Y || rd.Seg.Offset != 0 ||
+		wr.Reg != ir.A || wr.Width == 1 {
 		return false
 	}
-	stop, r, ok := immediateALU(t[5], ir.Compare)
-	if !ok || r != ir.A || stop > 0xffff || t[5][2].(ir.Alu).Width != 2 || t[5][2].(ir.Alu).Omit != 0 {
+	cmp, ok := immediateOp(t[5], ir.Compare)
+	stop, r := cmp.Literal.Value, cmp.Reg.Reg
+	if !ok || r != ir.A || stop > 0xffff || cmp.ALU.Width != 2 || cmp.ALU.Omit != 0 {
 		return false
 	}
 	for _, ins := range t {
@@ -292,6 +295,6 @@ func (b *scatterBuilder) tail(ops [][]ir.Op) bool {
 			return false
 		}
 	}
-	b.InputStride, b.Sentinel = int(d), stop
+	b.InputStride, b.Sentinel = d, stop
 	return true
 }

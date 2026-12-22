@@ -28,33 +28,10 @@ func (f *facts) reg(r ir.Reg, m uint8) *num {
 	return f.index(r)
 }
 
-func sum(a, b num, carry int8, width int) num {
-	m := mask(width)
-	r := num{Max: m}
-	if carry < 0 {
-		if a.Max+b.Max+1 <= m {
-			r.Min, r.Max = a.Min+b.Min, a.Max+b.Max+1
-		}
-		return r
-	}
-	r.Bits = min(a.Bits, b.Bits)
-	r.Rem = (a.Rem + b.Rem + uint32(carry)) & (1<<r.Bits - 1)
-	if a.Max+b.Max+uint32(carry) <= m {
-		r.Min, r.Max = a.Min+b.Min+uint32(carry), a.Max+b.Max+uint32(carry)
-	}
-	return r
-}
-
 // step applies one operation and returns the widths after it. Control
 // transfers and their effects on the facts belong to the caller.
 func (f *facts) step(raw ir.Op, v *values, m, x uint8, pb uint32) (uint8, uint8) {
-	wa, wx := 2-int(m), 2-int(x)
-	regWidth := func(r ir.Reg) int {
-		if r == ir.A {
-			return wa
-		}
-		return wx
-	}
+	regWidth := func(r ir.Reg) int { return ir.RegisterWidth(r, m, x) }
 	_, def, _ := effects(raw, m, x)
 	if def&(sNZ|sC) != 0 {
 		f.forget()
@@ -76,55 +53,28 @@ func (f *facts) step(raw ir.Op, v *values, m, x uint8, pb uint32) (uint8, uint8)
 			v.num[op.Out.ID], v.reg[op.Out.ID] = *f.reg(op.Reg, m), op.Reg
 		}
 	case ir.WriteReg:
-		w := regWidth(op.Reg)
-		*f.reg(op.Reg, m) = v.of(op.Src, w)
+		if w, ok := ir.WriteFacts(op.Reg, op.Width, m, x); ok && ir.IsGeneralRegister(op.Reg) {
+			f.assign(w, v.of(op.Src, w.Width), m)
+		}
 	case ir.Alu:
 		lhs, rhs := v.of(op.LHS, op.Width), v.of(op.RHS, op.Width)
-		switch op.Kind {
-		case ir.Compare:
+		if op.Kind == ir.Compare {
 			if r, ok := v.reg[op.LHS.ID]; ok && rhs.Known() && op.Width == regWidth(r) {
-				f.test, f.bound, f.compare = r, rhs.Min, true
+				f.flags = ir.CompareSource(r, op.Width, rhs.Min)
 			}
+		} else {
+			v.num[op.Out.ID] = ir.ArithmeticBounds(op.Kind, op.Width, lhs, rhs, f.carry, f.decimal)
+		}
+		if fx, ok := ir.ALUFacts(op.Kind); !ok || fx.Flags.Has(ir.C) {
 			f.carry = -1
-		case ir.Add:
-			v.num[op.Out.ID] = sum(lhs, rhs, f.carry, op.Width)
-			if f.decimal {
-				v.num[op.Out.ID] = below(op.Width)
-			}
-			f.carry = -1
-		case ir.Sub:
-			out := below(op.Width)
-			if f.carry >= 0 && rhs.Known() && !f.decimal {
-				out = lhs.Add(-int(rhs.Min)-1+int(f.carry), op.Width)
-			}
-			v.num[op.Out.ID] = out
-			f.carry = -1
-		case ir.And:
-			switch {
-			case rhs.Known():
-				v.num[op.Out.ID] = lhs.And(rhs.Min)
-			default:
-				v.num[op.Out.ID] = num{Max: min(lhs.Max, rhs.Max)}
-			}
-		default:
-			v.num[op.Out.ID] = below(op.Width)
 		}
 	case ir.Shift:
-		src := v.of(op.Src, op.Width)
-		switch op.Kind {
-		case ir.ASL:
-			v.num[op.Out.ID] = src.Shl(op.Width)
-		case ir.LSR:
-			v.num[op.Out.ID] = src.Shr()
-		default:
-			v.num[op.Out.ID] = below(op.Width)
-		}
+		v.num[op.Out.ID] = ir.ShiftBounds(op.Kind, op.Width, 1, v.of(op.Src, op.Width))
 		f.carry = -1
 	case ir.IncReg:
-		r := f.reg(op.Reg, m)
-		f.test, f.bound = op.Reg, 0
-		f.dec, f.decFrom = op.Delta == -1, *r
-		*r = r.Add(op.Delta, regWidth(op.Reg))
+		r, width := f.reg(op.Reg, m), regWidth(op.Reg)
+		f.flags = ir.StepSource(op, width, *r)
+		*r = r.Add(op.Delta, width)
 	case ir.SetFlag:
 		switch op.Flag {
 		case ir.C:
@@ -132,89 +82,73 @@ func (f *facts) step(raw ir.Op, v *values, m, x uint8, pb uint32) (uint8, uint8)
 		case ir.DF:
 			f.decimal = op.Value != 0
 		}
-	case ir.RepFlags:
+	case ir.RepFlags, ir.SepFlags:
 		f.forget()
-		if op.Mask&0x01 != 0 {
-			f.carry = 0
+		change, _ := ir.StatusFacts(op)
+		if change.Mask&1 != 0 {
+			f.carry = int8(change.Apply(0) & 1)
 		}
-		f.decimal = f.decimal && op.Mask&0x08 == 0
-		if op.Mask&0x20 != 0 {
-			f.setM(m, 0)
-			m = 0
+		if change.Mask&8 != 0 {
+			f.decimal = change.Set
 		}
-		if op.Mask&0x10 != 0 {
-			x = 0
-		}
-	case ir.SepFlags:
-		f.forget()
-		if op.Mask&0x01 != 0 {
-			f.carry = 1
-		}
-		f.decimal = f.decimal || op.Mask&0x08 != 0
-		if op.Mask&0x20 != 0 {
-			f.setM(m, 1)
-			m = 1
-		}
-		if op.Mask&0x10 != 0 {
+		nextM, nextX := change.Widths(m, x)
+		f.setM(m, nextM)
+		if change.NarrowsIndex() {
 			f.narrowIndexes()
-			x = 1
 		}
+		m, x = nextM, nextX
 	case ir.ExchangeAccumulatorBytes:
 		f.lo, f.hi = f.hi, f.lo
 		f.a = below(2)
 	case ir.PushReg:
+		s, _ := ir.StackEffect(op, m, x)
+		v := below(s.Width)
 		switch op.Reg {
 		case ir.A, ir.X, ir.Y:
-			f.push(*f.reg(op.Reg, m), regWidth(op.Reg))
+			v = *f.reg(op.Reg, m)
 		case ir.DB:
-			v := below(1)
 			if f.db.kind == baseConst {
 				v = exactly(f.db.c)
 			}
-			f.push(v, 1)
 		case ir.PB:
-			f.push(exactly(pb), 1)
+			v = exactly(pb)
 		case ir.D:
-			v := below(2)
-			if f.d.kind == baseConst {
-				v = exactly(f.d.c)
-			}
-			f.push(v, 2)
-		default:
-			f.push(below(1), 1)
+			v = f.word(ir.D, m)
 		}
+		f.push(v, s.Width)
 	case ir.PullReg:
+		s, _ := ir.StackEffect(op, m, x)
+		n := f.pull(s.Width)
 		switch op.Reg {
 		case ir.A, ir.X, ir.Y:
-			w := regWidth(op.Reg)
-			*f.reg(op.Reg, m) = f.pull(w)
+			if w, ok := ir.WriteFacts(op.Reg, s.Width, m, x); ok {
+				f.assign(w, n, m)
+			}
 		case ir.DB:
 			f.db, f.entryDB = base{}, false
-			if n := f.pull(1); n.Known() {
+			if n.Known() {
 				f.db = base{baseConst, n.Min}
 			}
 		case ir.D:
-			f.d, f.entryD, f.restored = base{}, false, false
-			if n := f.pull(2); n.Known() {
+			f.d, f.entryD, f.restored = base{}, false, !n.Known()
+			if n.Known() {
 				f.d = base{baseConst, n.Min}
-			} else {
-				f.restored = true
 			}
 		case ir.P:
-			f.pull(1)
 			f.carry, f.decimal = -1, false
 		}
 	case ir.PushEffectiveAddress:
+		s, _ := ir.StackEffect(op, m, x)
+		v := below(s.Width)
 		if op.Seg.Kind == ir.AbsoluteBank {
-			f.push(exactly(op.Seg.Offset&0xffff), 2)
-		} else {
-			f.push(below(2), 2)
+			v = exactly(op.Seg.Offset & 0xffff)
 		}
+		f.push(v, s.Width)
 	case ir.Transfer:
 		f.transfer(op, m, x)
 	case ir.BlockMove:
 		f.a, f.lo, f.hi = exactly(0xffff), exactly(0xff), exactly(0xff)
-		f.x, f.y = below(wx), below(wx)
+		f.x, f.y = below(regWidth(ir.X)), below(regWidth(ir.Y))
 		f.db, f.entryDB, f.pushed = base{baseConst, uint32(op.DestinationBank)}, false, nil
 		f.forget()
 	}
@@ -222,45 +156,16 @@ func (f *facts) step(raw ir.Op, v *values, m, x uint8, pb uint32) (uint8, uint8)
 }
 
 func (f *facts) transfer(op ir.Transfer, m, x uint8) {
-	full := f.a
-	if m != 0 {
-		full = num{Max: 0xffff, Rem: f.lo.Rem, Bits: f.lo.Bits}
-		if f.lo.Known() && f.hi.Known() {
-			full = exactly(f.hi.Min<<8 | f.lo.Min)
-		}
+	t, ok := ir.TransferFacts(op, m, x)
+	if !ok {
+		return // effects rejects it, so no block with one is ever run
 	}
-	var src num
-	switch op.Source {
-	case ir.A:
-		src = full
-	case ir.X, ir.Y:
-		src = *f.index(op.Source)
-	case ir.D:
-		src = below(2)
-		if f.d.kind == baseConst {
-			src = exactly(f.d.c)
-		}
-	default:
-		src = below(2)
-	}
+	src := f.word(op.Source, m)
 	switch op.Destination {
-	case ir.X, ir.Y:
-		if x != 0 {
-			src = src.Low()
-		}
-		*f.index(op.Destination) = src
-		f.test, f.bound = op.Destination, 0
-	case ir.A:
-		switch {
-		case m == 0:
-			f.a = src
-		case op.Source == ir.D || op.Source == ir.S:
-			f.lo, f.hi = src.Low(), below(1)
-			if src.Known() {
-				f.hi = exactly(src.Min >> 8)
-			}
-		default:
-			f.lo = src.Low()
+	case ir.A, ir.X, ir.Y:
+		f.assign(t.RegisterWrite, src, m)
+		if op.Destination != ir.A {
+			f.flags = ir.ResultSource(op.Destination, t.Width)
 		}
 	case ir.D:
 		f.d, f.entryD, f.restored = base{}, false, false
@@ -292,31 +197,11 @@ func (f facts) returnsHome(op ir.Transfer, m, x uint8) bool {
 }
 
 // refine narrows the tested register along one side of a branch.
-func (f *facts) refine(flag ir.Reg, value int, m, x uint8) {
-	if f.test == "" {
+func (f *facts) refine(flag ir.Reg, set bool, m, x uint8) {
+	s := f.flags
+	if s.Reg == "" || s.Width != ir.RegisterWidth(s.Reg, m, x) {
 		return
 	}
-	r := f.reg(f.test, m)
-	limit := uint32(0xffff)
-	if f.test == ir.A && m != 0 || f.test != ir.A && x != 0 {
-		limit = 0xff
-	}
-	switch {
-	case flag == ir.C && f.compare && value == 1:
-		*r = r.Clamp(f.bound, limit)
-	case flag == ir.C && f.compare && f.bound > 0:
-		*r = r.Clamp(0, f.bound-1)
-	case flag == ir.ZF && value == 1:
-		*r = exactly(f.bound)
-	case flag == ir.ZF:
-		if r.Max == f.bound && f.bound > 0 {
-			*r = r.Clamp(0, f.bound-1)
-		}
-		if r.Min == f.bound {
-			*r = r.Clamp(f.bound+1, limit)
-		}
-	case flag == ir.N && f.dec && value == 0 && f.decFrom.Max > 0 && f.decFrom.Max <= limit/2+1:
-		// A wrapped decrement would have been negative.
-		*r = r.Clamp(0, f.decFrom.Max-1)
-	}
+	r := f.reg(s.Reg, m)
+	*r = s.Refine(*r, flag, set)
 }

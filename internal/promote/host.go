@@ -60,23 +60,12 @@ func (u use) registers() []span {
 // uses lists the accesses of an operation that go through the bus. A pointer
 // is fetched before the access it is for.
 func uses(raw ir.Op) (seg ir.SegRef, width int, u use, ok bool) {
-	switch op := raw.(type) {
-	case ir.Read:
-		return op.Seg, op.Width, use{reads: true}, true
-	case ir.Write:
-		return op.Seg, op.Width, use{writes: true}, true
-	case ir.IncMem:
-		return op.Seg, op.Width, use{true, true}, true
-	case ir.BitSetMem:
-		return op.Seg, op.Width, use{true, true}, true
-	case ir.BitClearMem:
-		return op.Seg, op.Width, use{true, true}, true
-	case ir.PushEffectiveAddress:
-		if op.Seg.Kind != ir.AbsoluteBank { // PEI reads, PEA does not
-			return ir.SegRef{Kind: ir.Direct, Offset: op.Seg.Offset}, 2, use{reads: true}, true
-		}
+	s, w, read, write := ir.MemoryOperand(raw)
+	if read || write {
+		return s, w, use{reads: read, writes: write}, true
 	}
-	return seg, 0, u, false
+	s, w, ok = ir.ImplicitRead(raw)
+	return s, w, use{reads: ok}, ok
 }
 
 // extent bounds the 24-bit addresses an operand can have. The last one is not
@@ -138,7 +127,7 @@ func (f *facts) extent(s ir.SegRef, width int) (first, last uint32, paged, known
 // meets reports a register in a range of addresses.
 func meets(first, last uint32, paged bool, registers []span) bool {
 	hit := func(bank, low, high uint32) bool {
-		return bank&0x40 == 0 && slices.ContainsFunc(registers, func(r span) bool { return low <= r.last && high >= r.first })
+		return ir.SystemBank(byte(bank)) && slices.ContainsFunc(registers, func(r span) bool { return low <= r.last && high >= r.first })
 	}
 	if paged {
 		if first > 0xffff {
@@ -197,7 +186,7 @@ func (f *facts) hosts(s ir.SegRef, width int, u use) hostReach {
 func (r *routine) reachOf(i int, ins *Instr, raw ir.Op, at *facts) hostReach {
 	if move, ok := raw.(ir.BlockMove); ok {
 		// Length and direction are only known when it runs.
-		if move.SourceBank&0x40 == 0 || move.DestinationBank&0x40 == 0 {
+		if ir.SystemBank(move.SourceBank) || ir.SystemBank(move.DestinationBank) {
 			return hostMaybe
 		}
 		return hostNever
@@ -206,7 +195,7 @@ func (r *routine) reachOf(i int, ins *Instr, raw ir.Op, at *facts) hostReach {
 	if _, ok := raw.(ir.IndirectGoto); ok && b.Indirect != 0 && ins == b.last() {
 		first, last := uint32(b.Operand), uint32(b.Operand)+2
 		if b.Indirect == 0x7c { // in the program's bank, the others are in bank zero
-			if b.PC>>16&0x40 != 0 {
+			if !ir.SystemBank(byte(b.PC >> 16)) {
 				return hostNever
 			}
 			first, last = first+at.x.Min, last-1+at.x.Max
@@ -224,7 +213,7 @@ func (r *routine) reachOf(i int, ins *Instr, raw ir.Op, at *facts) hostReach {
 		u = use{reads: true, writes: true}
 	}
 	reach := at.hosts(seg, width, u)
-	if inner, ok := pointer(seg); ok && at.hosts(inner, 3, use{reads: true}) != hostNever {
+	if inner, ok := ir.IndirectPointer(seg); ok && at.hosts(inner, 3, use{reads: true}) != hostNever {
 		reach = hostMaybe
 	}
 	if reach == hostAlways && (u.reads && u.writes || !plain(raw)) {
@@ -237,11 +226,8 @@ func (r *routine) reachOf(i int, ins *Instr, raw ir.Op, at *facts) hostReach {
 
 // plain says that an operation is nothing but an access.
 func plain(raw ir.Op) bool {
-	switch raw.(type) {
-	case ir.Read, ir.Write:
-		return true
-	}
-	return false
+	_, _, read, write := ir.MemoryOperand(raw)
+	return read != write
 }
 
 // modifies says that an instruction reads memory and writes it back in two
@@ -249,11 +235,10 @@ func plain(raw ir.Op) bool {
 func (ins *Instr) modifies() bool {
 	reads, writes := false, false
 	for _, raw := range ins.Ops {
-		switch raw.(type) {
-		case ir.Read:
-			reads = true
-		case ir.Write:
-			writes = true
+		_, _, read, write := ir.MemoryOperand(raw)
+		if read != write {
+			reads = reads || read
+			writes = writes || write
 		}
 	}
 	return reads && writes
@@ -296,7 +281,7 @@ func (r *routine) alone(i int) bool {
 			switch op := raw.(type) {
 			case ir.ConstI, ir.ReadReg, ir.WriteReg, ir.SetNZ, ir.CondBranch, ir.Nop:
 			case ir.Alu:
-				if op.Kind == ir.Add || op.Kind == ir.Sub {
+				if f, _ := ir.ALUFacts(op.Kind); f.Decimal {
 					return false // the decimal flag decides how
 				}
 			default:
@@ -348,7 +333,7 @@ func (f *facts) hostGap(s ir.SegRef, width int, u use, moved uint32) (gap, bool)
 	out, found := gap{}, false
 	for bank := base >> 16; bank <= base>>16+1; bank++ {
 		for _, r := range u.registers() {
-			if bank&0x40 != 0 || bank<<16|r.last < base {
+			if !ir.SystemBank(byte(bank)) || bank<<16|r.last < base {
 				continue
 			}
 			g := gap{Hi: min(bank<<16|r.last-base, 0xffff)}

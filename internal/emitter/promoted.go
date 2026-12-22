@@ -194,8 +194,8 @@ func promotedUnit(name string, graph *decoder.Graph, natural *cfg.Graph, shuttle
 			case cpu65816.ABS:
 				p.PollsDevice = read.Operand&0xffff >= 0x2000
 			case cpu65816.LONG:
-				bank := byte(read.Operand >> 16)
-				if bank&0xfe != 0x7e && (bank&0x40 != 0 || read.Operand&0xffff >= 0x2000) {
+				window, _ := ir.WorkRAMBank(byte(read.Operand >> 16))
+				if _, ram := window.Address(read.Operand & 0xffff); !ram {
 					p.Poll = ""
 				}
 			}

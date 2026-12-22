@@ -1,6 +1,9 @@
 package promote
 
-import "slices"
+import (
+	pricing "github.com/DerrickGold/snesrecomp-go/internal/ir/cost"
+	"slices"
+)
 
 // A loop is taken to run this often, and no nest counts more than maxNest deep.
 const (
@@ -276,13 +279,9 @@ func components(n int, next func(node int, visit func(int))) (group []int, membe
 
 // average is the mean of the weights of its blocks over its instructions.
 func (r *routine) average(within []float64) float64 {
-	sum, n := 0.0, 0
+	var work pricing.WeightedWork
 	for i := range r.Blocks {
-		sum += within[i] * float64(len(r.Blocks[i].Code))
-		n += len(r.Blocks[i].Code)
+		work.Add(len(r.Blocks[i].Code), within[i])
 	}
-	if n == 0 {
-		return 0
-	}
-	return sum / float64(n)
+	return work.Density()
 }

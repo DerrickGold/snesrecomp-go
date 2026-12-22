@@ -1,6 +1,7 @@
 package regions
 
 import (
+	pricing "github.com/DerrickGold/snesrecomp-go/internal/ir/cost"
 	"math/bits"
 
 	"github.com/DerrickGold/snesrecomp-go/internal/ir"
@@ -236,7 +237,7 @@ func (g *Graph) addSegments() {
 		}
 		p.Exit, p.End = p.Exits[0].Node, p.Exits[0].Key
 		p.exitState(g)
-		if !p.solveState() {
+		if !p.solveStateRounds(g.Policy.Rounds) {
 			g.Segments["no-state-saving"]++
 			return
 		}
@@ -278,9 +279,9 @@ func (p *StatePlan) WorthCloning() bool {
 	// If all memory accesses were proved up front, there is no
 	// rollback log. Require one extra dead write per cloned block.
 	if p.Addresses != nil && p.Addresses.NoRetry {
-		return p.CrossBlockWrites >= len(p.Blocks)
+		return pricing.Estimate{Saved: p.CrossBlockWrites, Setup: len(p.Blocks)}.Net(1) >= 0
 	}
 	// Otherwise charge both sides of the state snapshot and the
 	// control transfer through each possible continuation.
-	return p.CrossBlockWrites > 2*(len(p.Blocks)+len(p.Exits))
+	return pricing.Estimate{Saved: p.CrossBlockWrites, Setup: 2 * len(p.Blocks), Retry: 2 * len(p.Exits)}.Net(1) > 0
 }

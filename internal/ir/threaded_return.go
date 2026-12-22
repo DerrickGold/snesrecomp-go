@@ -38,7 +38,7 @@ func (f RoutineFlow) ThreadedReturn() *ThreadedReturn {
 			plain := 0
 			for _, ins := range n.Body {
 				for _, op := range ins {
-					if _, ok := op.(Write); ok {
+					if _, _, read, write := MemoryOperand(op); write && !read {
 						plain++
 					}
 				}

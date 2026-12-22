@@ -15,6 +15,28 @@ type SharedContinuation struct {
 	Key    string
 }
 
+// liveWidthWrite names the register whose write takes its width from the live
+// M or X. It is empty if both modes write the same bytes.
+func liveWidthWrite(raw Op) Reg {
+	write := func(mode uint8) (w RegisterWrite, ok bool) {
+		switch op := raw.(type) {
+		case IncReg:
+			return WriteFacts(op.Reg, 0, mode, mode)
+		case Transfer:
+			t, ok := TransferFacts(op, mode, mode)
+			return t.RegisterWrite, ok
+		case WriteReg:
+			return WriteFacts(op.Reg, op.Width, mode, mode)
+		}
+		return w, false
+	}
+	wide, ok := write(0)
+	if narrow, _ := write(1); !ok || wide.Width == narrow.Width {
+		return ""
+	}
+	return wide.Reg
+}
+
 func (f RoutineFlow) SharedContinuations() []SharedContinuation {
 	var paths []SharedContinuation
 	for _, r := range f.wramRegions(sharedPaths) {
@@ -40,18 +62,7 @@ func (f RoutineFlow) SharedContinuations() []SharedContinuation {
 			}
 			for _, ins := range b.Instructions[:effect.Body] {
 				for _, raw := range ins {
-					var reg Reg
-					switch op := raw.(type) {
-					case IncReg:
-						reg = op.Reg
-					case Transfer:
-						reg = op.Destination
-					case WriteReg:
-						if op.Width == 0 {
-							reg = op.Reg
-						}
-					}
-					switch reg {
+					switch liveWidthWrite(raw) {
 					case A:
 						fmt.Fprintf(&key, "A width %d\n", b.M)
 					case X, Y:

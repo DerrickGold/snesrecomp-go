@@ -19,8 +19,7 @@ func (b *block) deadCachedNZ() map[uint16]bool {
 		}
 		n := 0
 		for _, op := range lowering.Lower(i, func() ir.Value { n++; return ir.Value{ID: n} }) {
-			switch op.(type) {
-			case ir.SetNZ, ir.Transfer:
+			if ir.ReplacesPackedNZ(op) {
 				writes[pc] = true
 				kills[pc] = true
 			}

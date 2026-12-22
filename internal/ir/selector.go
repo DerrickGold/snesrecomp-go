@@ -6,7 +6,7 @@ import "github.com/DerrickGold/snesrecomp-go/internal/ir/value"
 // unknown entry registers. This is a report-only overapproximation. An
 // unknown call, width change or unsupported operation forgets the prefix.
 func SelectorBounds(body [][]Op, m, x uint8) value.Bounds {
-	aw, xw := 2-int(m), 2-int(x)
+	aw, xw := RegisterWidth(A, m, x), RegisterWidth(X, m, x)
 	a, index := value.Below(aw), value.Below(xw)
 	reset := func() { a, index = value.Below(aw), value.Below(xw) }
 	for _, ins := range body {
@@ -15,28 +15,28 @@ func SelectorBounds(body [][]Op, m, x uint8) value.Bounds {
 			continue
 		}
 		if s, ok := immediateLogic(ins); ok && s.op.Width == aw && s.op.Kind == And {
-			a = a.And(s.k.Value & value.Mask(aw))
+			a = ArithmeticBounds(And, aw, a, value.Exactly(s.k.Value&value.Mask(aw)), -1, false)
 			continue
 		}
 		if len(ins) == 1 {
 			switch op := ins[0].(type) {
 			case Transfer:
-				if op.Destination == X && op.Source == A {
-					// TAX reads B:A when X is wide, even with an eight-bit A.
-					if x == 1 {
-						index = a.Low()
-					} else if m == 0 {
-						index = a
-					} else {
-						// B is unknown, but it cannot change any of the low bits.
-						index = value.Bounds{Min: a.Min, Max: 0xff00 + a.Max, Bits: a.Bits, Rem: a.Rem}
+				if t, ok := TransferFacts(op, m, x); ok && (op.Source == A && op.Destination == X || op.Source == X && op.Destination == A) {
+					src := index
+					if op.Source == A {
+						src = a
+						if aw == 1 && t.Width == 2 {
+							// B is unknown, but it cannot change any of the low bits.
+							src = value.Word(value.Below(1), a)
+						}
 					}
-					continue
-				}
-				if op.Destination == A && op.Source == X {
-					a = index
-					if m == 1 {
-						a = a.Low()
+					if t.Width == 1 {
+						src = src.Low()
+					}
+					if op.Destination == A {
+						a = src // tracks the low byte alone when M is set
+					} else {
+						index = src
 					}
 					continue
 				}
@@ -49,49 +49,32 @@ func SelectorBounds(body [][]Op, m, x uint8) value.Bounds {
 				continue
 			}
 		}
-		if len(ins) == 2 || len(ins) == 3 {
-			if dst, ok := ins[1].(WriteReg); ok {
-				v := value.Below(2)
-				switch src := ins[0].(type) {
-				case ConstI:
-					v = value.Exactly(src.Value & value.Mask(src.Width))
-				case Read:
-					v = value.Below(src.Width)
-				default:
-					reset()
-					continue
-				}
-				switch dst.Reg {
-				case X:
-					index = v
-					if x == 1 {
-						index = index.Low()
-					}
-				case A:
-					a = v
-					if m == 1 {
-						a = a.Low()
-					}
-				case Y:
-				default:
-					reset()
-				}
-				continue
+		if load, ok := LoadFacts(ins); ok {
+			dst := load.Destination
+			var v value.Bounds
+			if load.Immediate {
+				v = value.Exactly(load.Literal.Value & value.Mask(load.Literal.Width))
+			} else {
+				v = value.Below(load.Read.Width)
 			}
+			if w, ok := WriteFacts(dst.Reg, dst.Width, m, x); ok && w.Width == 1 {
+				v = v.Low()
+			}
+			switch dst.Reg {
+			case X:
+				index = v
+			case A:
+				a = v
+			case Y:
+			default:
+				reset()
+			}
+			continue
 		}
-		if len(ins) == 3 {
-			read, r := ins[0].(ReadReg)
-			shift, s := ins[1].(Shift)
-			dst, d := ins[2].(WriteReg)
-			if r && s && d && read.Reg == A && dst.Reg == A && shift.Width == aw && shift.Src == read.Out && dst.Src == shift.Out {
-				switch shift.Kind {
-				case ASL:
-					a = a.Shl(aw)
-					continue
-				case LSR:
-					a = a.Shr()
-					continue
-				}
+		if shift, dst, ok := ShiftFacts(ins); ok && dst.Reg == A && shift.Width == aw {
+			if shift.Kind == ASL || shift.Kind == LSR {
+				a = ShiftBounds(shift.Kind, aw, 1, a)
+				continue
 			}
 		}
 		reset()

@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"fmt"
+	pricing "github.com/DerrickGold/snesrecomp-go/internal/ir/cost"
 	"sort"
 	"strings"
 
@@ -159,7 +160,7 @@ func (catalog *CompactCatalog) RepeatedMacros() map[string]bool {
 		if t, ok := catalog.compactCosts[name]; ok {
 			// Estimate saved calls less argument materialization and the
 			// single out-of-line body. Count distinct guest PCs only.
-			score := len(sites)*(2*(t.length-1)+1-t.args) - t.body - 4
+			score := pricing.Shared(len(sites), 2*(t.length-1)+1, t.args, t.body+4)
 			if len(sites) >= 6 && score > 0 {
 				templates = append(templates, candidate{name, score})
 			}

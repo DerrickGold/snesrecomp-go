@@ -177,12 +177,12 @@ func (c *CompactCatalog) RegionHelper(p *regions.StatePlan) (string, error) {
 			return "", fmt.Errorf("region stack at %06x", n.PC)
 		}
 		if n.CallBytes != 0 {
-			word := uint16(n.Last) + uint16(n.CallBytes)
-			if n.CallBytes == 3 {
-				fmt.Fprintf(&b, "        low[-%d] = 0x%02xu;\n", depth+1, n.Last>>16)
+			frame := ir.CallFrameAt(n.Last, n.CallBytes == 3)
+			if frame.Bytes == 3 {
+				fmt.Fprintf(&b, "        low[-%d] = 0x%02xu;\n", depth+1, frame.Bank)
 			}
-			depth += n.CallBytes
-			fmt.Fprintf(&b, "        low[-%d] = 0x%02xu; low[-%d] = 0x%02xu;\n", depth-1, word>>8, depth, byte(word))
+			depth += frame.Bytes
+			fmt.Fprintf(&b, "        low[-%d] = 0x%02xu; low[-%d] = 0x%02xu;\n", depth-1, frame.Word>>8, depth, byte(frame.Word))
 		}
 		if n.Return {
 			b.WriteString("        returned = 1;\n")
@@ -367,27 +367,21 @@ func regionInstruction(b *strings.Builder, ins []ir.Op, m, x uint8, stack bool, 
 			fmt.Fprintf(b, "          %s v = (%s)(%s + (%d));\n          sr_write_wram%d(real, %s, v);\n", ctype(op.Width), ctype(op.Width), old, op.Delta, 8*op.Width, name)
 			lines = setNZNoP("v", op.Width)
 		case ir.RepFlags, ir.SepFlags:
-			var mask, value uint8
-			switch v := raw.(type) {
-			case ir.RepFlags:
-				mask = v.Mask
-			case ir.SepFlags:
-				mask, value = v.Mask, 1
+			change, _ := ir.StatusFacts(raw)
+			nextM, nextX := change.Widths(m, x)
+			if change.Mask&1 != 0 {
+				fmt.Fprintf(b, "          cpu->_flag_C = %d;\n", change.Apply(0)&1)
 			}
-			if mask&1 != 0 {
-				fmt.Fprintf(b, "          cpu->_flag_C = %d;\n", value)
+			if change.Mask&0x20 != 0 {
+				fmt.Fprintf(b, "          cpu->m_flag = %d;\n", nextM)
 			}
-			if mask&0x20 != 0 {
-				m = value
-				fmt.Fprintf(b, "          cpu->m_flag = %d;\n", m)
-			}
-			if mask&0x10 != 0 && value != x {
-				x = value
-				fmt.Fprintf(b, "          cpu->x_flag = %d;\n", x)
-				if x != 0 {
+			if nextX != x {
+				fmt.Fprintf(b, "          cpu->x_flag = %d;\n", nextX)
+				if change.NarrowsIndex() {
 					b.WriteString("          cpu->X &= 255u; cpu->Y &= 255u;\n")
 				}
 			}
+			m, x = nextM, nextX
 			xbit := ""
 			if x != 0 {
 				xbit = "CPU_P_X | "
@@ -423,20 +417,8 @@ func mathBank(s ir.SegRef) string {
 // those bases, not the contents. Each read still sees every preceding store
 // including aliases from another field or from the guest stack.
 func algorithmMemory(b *strings.Builder, raw ir.Op, name string) bool {
-	var s ir.SegRef
-	var w int
-	switch v := raw.(type) {
-	case ir.Read:
-		s, w = v.Seg, v.Width
-	case ir.Write:
-		s, w = v.Seg, v.Width
-	case ir.IncMem:
-		s, w = v.Seg, v.Width
-	case ir.BitSetMem:
-		s, w = v.Seg, v.Width
-	case ir.BitClearMem:
-		s, w = v.Seg, v.Width
-	default:
+	s, w, reads, writes := ir.MemoryOperand(raw)
+	if !reads && !writes {
 		return false
 	}
 	addr := wramOffset(s)

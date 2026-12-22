@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/DerrickGold/snesrecomp-go/internal/ir"
+	"github.com/DerrickGold/snesrecomp-go/internal/ir/value"
 )
 
 // StructuredLoop records a local cycle, its call sites and transitive effects.
@@ -92,11 +93,13 @@ func (p *Program) recurrence(l *StructuredLoop, effects []FunctionEffects) strin
 	if !ok || n.Next[1] != l.Header || len(n.Body) < 2 {
 		return "latch-shape"
 	}
+	width := ir.RegisterWidth(ir.X, n.Last.M, n.Last.X)
 	end := len(n.Body) - 1
-	stop, r, compare := immediateALU(n.Body[end-1], ir.Compare)
+	testFact, compare := immediateOp(n.Body[end-1], ir.Compare)
+	stop, r := testFact.Literal.Value, testFact.Reg.Reg
 	if compare {
-		c := n.Body[end-1][2].(ir.Alu)
-		if c.Width != 2-int(n.Last.X) || c.Omit != 0 {
+		c := testFact.ALU
+		if c.Width != width || c.Omit != 0 {
 			return "compare-width-or-flags"
 		}
 		end--
@@ -111,7 +114,7 @@ func (p *Program) recurrence(l *StructuredLoop, effects []FunctionEffects) strin
 		return "non-index"
 	}
 	step, end := latchStep(n.Body[:end], r, compare)
-	limit := uint32(0xffff) >> (8 * n.Last.X)
+	limit := value.Mask(width)
 	if step == 0 || step > int(limit) || step < -int(limit) {
 		return "step-range"
 	}

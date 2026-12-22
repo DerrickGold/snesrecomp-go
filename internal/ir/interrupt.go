@@ -55,7 +55,10 @@ func (f RoutineFlow) InterruptCall() (uint32, bool) {
 		return 0, false
 	}
 	b := f.Blocks[edge.Target]
-	if b.PC != a.PC+4 || edge.PC != b.PC || len(b.Instructions) != 1 ||
+	// A call in the last bytes of a bank resumes at its start. The wrapper
+	// does not cover that layout.
+	resume := CallFrameAt(a.PC, true).Target()
+	if resume < a.PC || b.PC != resume || edge.PC != b.PC || len(b.Instructions) != 1 ||
 		b.Exit.Frame != InterruptFrame || !interruptReturn(b, true) {
 		return 0, false
 	}
@@ -77,38 +80,6 @@ func interruptReturn(b FlowBlock, rti bool) bool {
 		((rti && b.Exit.Frame == InterruptFrame) || (!rti && b.Exit.Frame == CallerFrame && !b.Exit.Opaque))
 }
 
-func interruptStack(ins []Op) (RegisterStack, bool) {
-	if p, ok := CallStackOp(ins); ok {
-		return p, true
-	}
-	if len(ins) != 1 {
-		return RegisterStack{}, false
-	}
-	var p RegisterStack
-	switch op := ins[0].(type) {
-	case PushReg:
-		p.Reg = op.Reg
-	case PullReg:
-		p.Reg, p.Pull = op.Reg, true
-	default:
-		return p, false
-	}
-	switch p.Reg {
-	case P, DB:
-		p.Width = 1
-	case D:
-		p.Width = 2
-	case PB:
-		if p.Pull {
-			return p, false
-		}
-		p.Width = 1
-	default:
-		return p, false
-	}
-	return p, true
-}
-
 // Keep mode changes in their original IR. Include an adjacent PHK / PLB
 // in the save run, preserving its stack write, DB and final NZ. The
 // transient slot must be overwritten by a later push in the same run.
@@ -123,15 +94,14 @@ func interruptSaves(code [][]Op) (InterruptRun, []RegisterStack) {
 		if len(ins) != 1 {
 			break
 		}
-		switch ins[0].(type) {
-		case RepFlags, SepFlags:
+		if _, ok := StatusFacts(ins[0]); ok {
 			if len(saved) > 2 {
 				return run, saved
 			}
 			run = InterruptRun{Start: i + 1}
 			continue
 		}
-		p, ok := interruptStack(ins)
+		p, ok := StackFacts(ins)
 		if !ok || p.Pull {
 			break
 		}
@@ -139,8 +109,8 @@ func interruptSaves(code [][]Op) (InterruptRun, []RegisterStack) {
 			if i+2 >= len(code) {
 				break
 			}
-			plb, ok := interruptStack(code[i+1])
-			next, more := interruptStack(code[i+2])
+			plb, ok := StackFacts(code[i+1])
+			next, more := StackFacts(code[i+2])
 			if !ok || !plb.Pull || plb.Reg != DB || !more || next.Pull || next.Reg == PB {
 				break
 			}
@@ -160,7 +130,7 @@ func interruptRestores(b FlowBlock, rti bool) InterruptRun {
 	start := len(code) - 1
 	run := InterruptRun{Restore: true, RTI: rti}
 	for start > 0 && len(code)-1-start < maxInterruptOps {
-		p, ok := interruptStack(code[start-1])
+		p, ok := StackFacts(code[start-1])
 		if !ok || !p.Pull || p.Reg == P && start != len(code)-1 {
 			break
 		}
@@ -169,7 +139,7 @@ func interruptRestores(b FlowBlock, rti bool) InterruptRun {
 	}
 	run.Start = start
 	for _, ins := range code[start : len(code)-1] {
-		p, _ := interruptStack(ins)
+		p, _ := StackFacts(ins)
 		run.Stack = append(run.Stack, p)
 	}
 	return run

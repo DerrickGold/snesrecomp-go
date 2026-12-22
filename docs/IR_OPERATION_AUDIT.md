@@ -283,3 +283,61 @@ adjacent DMA, PPU and timer plans and a range failure in a later plan.
 The other fixtures exercise changes to an index, incompatible widths,
 a transfer trigger, the last legal word in the mirror, mixed pass order,
 worker count, shared helpers, incomplete returns and stale profiles.
+
+## Semantic migration inventory
+
+Run from the compiler root. These reports use Go source and the pass
+registry. They need no project configuration or game image.
+
+```sh
+go run ./cmd/semanticaudit > /tmp/semantic-functions.csv
+go run ./cmd/semanticaudit -passes > /tmp/semantic-passes.csv
+go test ./cmd/semanticaudit
+```
+
+The first report indexes named functions under `internal` by source file,
+receiver, name and line. It records distinct IR types in assertions and
+type switches, decoded field names, direct IR function calls, option
+references and selected guard fields. An operation is a struct in `ir.go`
+or any struct of package `ir` that `EmitOperation` has a case for, such as
+`ShiftRun`. The type argument of a generic helper counts as a check of
+its caller, as in `single[ir.Return]`. Add `-core` for the narrower scope
+of the reports before phase 17, which saw only `ir.go` and no generic
+helpers. Compare counts within one scope. Functions with no evidence are
+omitted. Use `-root /path/to/another/checkout` to compare source trees
+with the same scanner. Join on file and qualified function name, ignoring
+line movement. Type dispatch can be necessary in fact producers, reporting
+and final lowering. A call into IR can be unrelated to selection. Field
+names such as Mode may also occur on unrelated types. This is a syntactic
+inventory and does not follow function pointers or transitive callers.
+
+The second report enumerates the running compiler's pass registry, with
+requirements resolved for the full set and defaults resolved independently
+for each compact shipping level without native exceptions. Conditional
+requirements can differ in other builds. References include the switch
+adapter and semantic option decoder. For an actual configuration use its
+optimization manifest to check enablement and exercise. The operation
+snapshot above separately tracks sampled forms and explicit checks in
+its audited packages.
+
+### Shared producers and remaining direct checks
+
+Phases 14 to 16 added producers that own a 65C816 rule and enumerate the
+operations it applies to: `FieldEffects`, `ValueUses`, `StackEffect`,
+`ImplicitRead` and `ReplacesPackedNZ`. They appear in the source inventory
+like any other function with direct checks. A consumer that calls one of
+them no longer needs its own case list, so its entry shrinks or disappears.
+`StackFacts`, `accumulatorShift`, `writeLeafStatus` and `beginLookupLocals`
+left the inventory this way.
+
+A direct check that remains is not a migration defect by itself. The
+census records one row per listed function in
+`results/semantic-ownership-functions.csv`, with its owner and one purpose:
+shared fact, emission, analysis policy, target constraint, report, or a
+rule that is still decided twice. `results/semantic-ownership-passes.csv`
+gives the same status for each registered switch and each unconditional
+step. A row marked as duplicated names the rule and what blocks replacing
+it. Read a function before trusting its row. The table carries the type
+count of both scopes. The scanner does not see a rule in a function with
+no type check, a numeric literal that stands for a shared constant, or a
+mask decoded from an instruction before lowering.

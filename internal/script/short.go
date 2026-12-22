@@ -17,15 +17,11 @@ func shortLoad(i *instruction, reg ir.Reg) (ir.SegRef, bool) {
 	}
 	id := 0
 	ops := lowering.Lower(i, func() ir.Value { id++; return ir.Value{ID: id} })
-	if len(ops) != 3 {
+	f, ok := ir.LoadFacts(ops)
+	if !ok || f.Immediate || !f.NZ || f.Read.Width != 2 || f.Destination.Reg != reg || f.Destination.Width != 0 {
 		return ir.SegRef{}, false
 	}
-	r, ok := ops[0].(ir.Read)
-	if !ok || r.Width != 2 || ops[1] != (ir.WriteReg{Reg: reg, Src: r.Out}) ||
-		ops[2] != (ir.SetNZ{Src: r.Out, Width: 2}) {
-		return ir.SegRef{}, false
-	}
-	return r.Seg, true
+	return f.Read.Seg, true
 }
 
 // An otherwise opaque handler can still have a self-contained short exit.

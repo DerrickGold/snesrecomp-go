@@ -10,7 +10,7 @@ import (
 // guard. Callers separately check the exact backedge, flag producer, index
 // preservation and width on each path. No profiling data enters this proof.
 func proveInduction(r ir.Reg, x uint8, step int, compare bool, stop uint32, flag ir.Reg) (*Induction, string) {
-	limit := value.Mask(2 - int(x))
+	limit := value.Mask(ir.RegisterWidth(ir.X, 0, x))
 	if x > 1 || (r != ir.X && r != ir.Y) || step == 0 || step > int(limit) || step < -int(limit) {
 		return nil, "step-range"
 	}

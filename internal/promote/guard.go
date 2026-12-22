@@ -164,11 +164,8 @@ func (r *routine) findObjects() {
 						r.fields |= register(*seg.Index, 0)
 					}
 				}
-				switch raw.(type) {
-				case ir.Write, ir.IncMem, ir.BitSetMem, ir.BitClearMem:
-					if seg, _, _ := operand(raw); seg.Index != nil && ins.X == 0 && (seg.Kind == ir.AbsoluteBank || seg.Kind == ir.Direct) {
-						stores[i] |= register(*seg.Index, 0) &^ replaces[i]
-					}
+				if seg, _, _, write := ir.MemoryOperand(raw); write && seg.Index != nil && ins.X == 0 && (seg.Kind == ir.AbsoluteBank || seg.Kind == ir.Direct) {
+					stores[i] |= register(*seg.Index, 0) &^ replaces[i]
 				}
 				if _, step := raw.(ir.IncReg); !step {
 					_, def, _ := effects(raw, ins.M, ins.X)

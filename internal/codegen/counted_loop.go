@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/DerrickGold/snesrecomp-go/internal/ir"
+	guestvalue "github.com/DerrickGold/snesrecomp-go/internal/ir/value"
 )
 
 // CountedLoopHelper is shared by native blocks and guarded packed streams.
@@ -39,7 +40,7 @@ func (c *CompactCatalog) CountedLoopHelper(p *ir.CountedLoop, lastPC uint32, hea
 	if p.X == 1 {
 		b.WriteString("    if ((cpu->X | cpu->Y) > 255u) return 0;\n")
 	}
-	mask := (1 << (8 * (2 - int(p.X)))) - 1
+	mask, accumulatorMask := int(guestvalue.Mask(ir.IndexWidth(p.X))), int(guestvalue.Mask(ir.AccumulatorWidth(p.M)))
 	// The address index always uses X width, even when A is the
 	// counter. Its high byte is not part of an 8-bit countdown.
 	counterMask := mask
@@ -48,7 +49,7 @@ func (c *CompactCatalog) CountedLoopHelper(p *ir.CountedLoop, lastPC uint32, hea
 		if p.Fill == nil || p.Fill.FromA || !p.Negative {
 			return ""
 		}
-		counterMask = 0xffff >> (8 * p.M)
+		counterMask = accumulatorMask
 		if p.M == 1 {
 			value = lowByte(value)
 		}
@@ -119,7 +120,7 @@ func (c *CompactCatalog) CountedLoopHelper(p *ir.CountedLoop, lastPC uint32, hea
 		fmt.Fprintf(&b, "        memset(real->ram + %s, %s, count * %du);\n", start, value, fill.Width)
 		for _, reg := range []ir.Reg{ir.X, ir.Y} {
 			if d := p.Stride[reg]; d != 0 {
-				fmt.Fprintf(&b, "        %s = (%s)(%s + ((int)count * (%d)));\n", regName(reg), ctype(2-int(p.X)), regName(reg), d)
+				fmt.Fprintf(&b, "        %s = (%s)(%s + ((int)count * (%d)));\n", regName(reg), ctype(ir.IndexWidth(p.X)), regName(reg), d)
 			}
 		}
 		if p.Counter == ir.A {
@@ -135,7 +136,7 @@ func (c *CompactCatalog) CountedLoopHelper(p *ir.CountedLoop, lastPC uint32, hea
 			if i == p.Step && i == len(p.Body)-1 {
 				// The preflight proved the counter width and that no
 				// later iteration observes the intermediate N/Z.
-				fmt.Fprintf(&b, "          %s = (%s)(%s + (%d));\n", value, ctype(2-int(p.X)), value, p.Delta)
+				fmt.Fprintf(&b, "          %s = (%s)(%s + (%d));\n", value, ctype(ir.IndexWidth(p.X)), value, p.Delta)
 				continue
 			}
 			lines, err := WRAMInstruction(ins, p.M, p.X)

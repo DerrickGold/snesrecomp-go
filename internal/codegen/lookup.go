@@ -74,7 +74,12 @@ func (c *CompactCatalog) LookupHelper(p *regions.LookupPlan) (string, error) {
 }
 
 func lookupOp(b *strings.Builder, raw ir.Op, bank byte, m, x *byte, local *lookupLocals) error {
-	base := uint32(bank&1) << 16
+	// The plan admits only the two banks that are entirely work RAM.
+	window, ok := ir.FullWorkRAMBank(bank)
+	if !ok {
+		return fmt.Errorf("lookup bank %02x is not work RAM", bank)
+	}
+	base := window.Base
 	if local != nil {
 		switch v := raw.(type) {
 		case ir.Read:
@@ -96,29 +101,21 @@ func lookupOp(b *strings.Builder, raw ir.Op, bank byte, m, x *byte, local *looku
 		}
 	}
 	switch v := raw.(type) {
-	case ir.RepFlags:
-		if v.Mask&0x20 != 0 {
-			*m = 0
-			b.WriteString("          cpu->m_flag = 0;\n")
+	case ir.RepFlags, ir.SepFlags:
+		change, _ := ir.StatusFacts(raw)
+		*m, *x = change.Widths(*m, *x)
+		if change.Mask&0x20 != 0 {
+			fmt.Fprintf(b, "          cpu->m_flag = %d;\n", *m)
 		}
-		if v.Mask&0x10 != 0 {
-			*x = 0
-			b.WriteString("          cpu->x_flag = 0;\n")
+		if change.Mask&0x10 != 0 {
+			fmt.Fprintf(b, "          cpu->x_flag = %d;", *x)
+			if change.NarrowsIndex() {
+				b.WriteString(" cpu->X &= 255u; cpu->Y &= 255u;")
+			}
+			b.WriteString("\n")
 		}
-		if v.Mask&1 != 0 {
-			b.WriteString("          cpu->_flag_C = 0;\n")
-		}
-	case ir.SepFlags:
-		if v.Mask&0x20 != 0 {
-			*m = 1
-			b.WriteString("          cpu->m_flag = 1;\n")
-		}
-		if v.Mask&0x10 != 0 {
-			*x = 1
-			b.WriteString("          cpu->x_flag = 1; cpu->X &= 255u; cpu->Y &= 255u;\n")
-		}
-		if v.Mask&1 != 0 {
-			b.WriteString("          cpu->_flag_C = 1;\n")
+		if change.Mask&1 != 0 {
+			fmt.Fprintf(b, "          cpu->_flag_C = %d;\n", change.Apply(0)&1)
 		}
 	case ir.Read:
 		if v.Seg.Kind == ir.DPIndirect {

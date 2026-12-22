@@ -10,17 +10,9 @@ type logicStep struct {
 }
 
 func immediateLogic(s []Op) (logicStep, bool) {
-	if len(s) != 4 {
-		return logicStep{}, false
-	}
-	k, a := s[0].(ConstI)
-	read, b := s[1].(ReadReg)
-	op, c := s[2].(Alu)
-	wr, d := s[3].(WriteReg)
-	return logicStep{k, read, op, wr}, a && b && c && d && op.Out != nil &&
-		(op.Kind == And || op.Kind == Or || op.Kind == Xor) && k.Width == op.Width &&
-		(op.Width == 1 || op.Width == 2) && read.Reg == A && wr.Reg == A && wr.Width >= 0 && wr.Width <= 2 &&
-		op.LHS == read.Out && op.RHS == k.Out && wr.Src == *op.Out && k.Out != read.Out && *op.Out != read.Out && *op.Out != k.Out
+	f, ok := ImmediateFacts(s)
+	k := f.ALU.Kind
+	return logicStep{f.Literal, f.Reg, f.ALU, f.Destination}, ok && !f.NZ && f.Reg.Reg == A && (k == And || k == Or || k == Xor)
 }
 
 // FuseSemantic applies to consecutive instructions inside one basic block,
@@ -39,29 +31,20 @@ func FuseSemantic(first, second []Op) ([]Op, string) {
 		k.Value = logicValue(rhs.op.Kind, lhs.k.Value, k.Value)
 		return []Op{k, rhs.read, rhs.op, rhs.write}, "LOGIC_CHAIN"
 	}
-	if len(first) != 2 && len(first) != 3 {
-		return nil, ""
-	}
-	wr, ok := first[1].(WriteReg)
+	load, ok := LoadFacts(first)
+	wr := load.Destination
 	if !ok || wr.Reg != A || wr.Width != rhs.write.Width {
 		return nil, ""
 	}
-	var v Value
-	switch a := first[0].(type) {
-	case Read:
-		if a.SitePC != 0 || a.SiteParameter != nil || a.Seg.AddressParameter != nil || a.Width != rhs.op.Width {
+	if load.Immediate {
+		if load.Literal.Width != rhs.op.Width {
 			return nil, ""
 		}
-		v = a.Out
-	case ConstI:
-		if a.Width != rhs.op.Width {
-			return nil, ""
-		}
-		v = a.Out
-	default:
+	} else if a := load.Read; a.SitePC != 0 || a.SiteParameter != nil || a.Seg.AddressParameter != nil || a.Width != rhs.op.Width {
 		return nil, ""
 	}
-	if v != wr.Src || v == rhs.k.Out || v == *rhs.op.Out {
+	v := wr.Src
+	if v == rhs.k.Out || v == *rhs.op.Out {
 		return nil, ""
 	}
 	if rhs.op.Width == 2 && wr.Width != 2 {
@@ -73,12 +56,8 @@ func FuseSemantic(first, second []Op) ([]Op, string) {
 		}
 	}
 	out := []Op{first[0]}
-	if len(first) == 3 {
-		nz, ok := first[2].(SetNZ)
-		if !ok || nz.Src != v || nz.Width != rhs.op.Width {
-			return nil, ""
-		}
-		out = append(out, nz)
+	if load.NZ {
+		out = append(out, first[2])
 	}
 	op := rhs.op
 	op.LHS = v

@@ -969,7 +969,7 @@ func Run(options Options) (Report, error) {
 		return report, err
 	}
 	if loops != nil {
-		loops.Policy = regions.Selection{Profile: regionProfile, Countdown: semantic.RegionCountdown, Stack: semantic.RegionStack, MultiExit: semantic.RegionMultiExit}
+		loops.Policy = regions.Selection{Profile: regionProfile, Rounds: semantic.Rounds, Countdown: semantic.RegionCountdown, Stack: semantic.RegionStack, MultiExit: semantic.RegionMultiExit}
 	}
 	if semantic.AlgorithmIR {
 		loops.Algorithms = loops.Lift()

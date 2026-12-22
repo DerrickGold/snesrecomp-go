@@ -18,7 +18,7 @@ func beamBank(b *Block, normalize bool) string {
 	}
 	bank := "db"
 	if read, ok := ops[0][0].(ir.Read); ok && read.Seg.Kind == ir.Long {
-		if read.Seg.Bank == nil || *read.Seg.Bank&0x40 != 0 {
+		if read.Seg.Bank == nil || !ir.SystemBank(*read.Seg.Bank) {
 			return ""
 		}
 		bank = fmt.Sprintf("0x%02xu", *read.Seg.Bank)

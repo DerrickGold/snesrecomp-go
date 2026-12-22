@@ -15,13 +15,12 @@ type recordSpan struct {
 	reads      int
 }
 
-func (s *recordSpan) add(op ir.Read) bool {
-	seg := op.Seg
-	if seg.Kind != ir.AbsoluteBank || seg.Bank != nil || seg.AddressParameter != nil || seg.Index == nil ||
-		(*seg.Index != ir.X && *seg.Index != ir.Y) || op.SiteParameter != nil ||
-		(op.Width != 1 && op.Width != 2) || seg.Offset > 0x10000-uint32(op.Width) {
+func (s *recordSpan) add(raw ir.Op) bool {
+	op, ok := ir.IndexedBankRead(raw)
+	if !ok {
 		return false
 	}
+	seg := op.Seg
 	if s.reads == 0 {
 		s.index = *seg.Index
 		s.first = seg.Offset
@@ -47,8 +46,7 @@ func (r *routine) recordSpan() *recordSpan {
 		valid := true
 		f := r.checked(i)
 		r.run(i, &f, func(_ *Instr, raw ir.Op, at *facts, _, _ uint8) {
-			switch raw.(type) {
-			case ir.BlockMove, ir.Break:
+			if change := ir.AddressChanges(raw); change.Barrier || change.DataBank {
 				valid = false
 				return
 			}
@@ -60,8 +58,7 @@ func (r *routine) recordSpan() *recordSpan {
 			if ok && p.kind == placeRAM {
 				return
 			}
-			read, isRead := raw.(ir.Read)
-			if !ok || p.kind != placeBus || !isRead || !span.add(read) {
+			if !ok || p.kind != placeBus || !span.add(raw) {
 				valid = false
 			}
 		})
@@ -116,29 +113,24 @@ func (r *routine) recordUsers(site int, rec *recordSpan) map[*Instr]bool {
 				valid = false
 				return
 			}
-			switch v := op.(type) {
-			case ir.SepFlags:
-				if v.Mask&0x10 != 0 {
-					valid = false
-				}
-			case ir.BlockMove, ir.Break, ir.PullReg, ir.Transfer:
+			changes := ir.AddressChanges(op)
+			if changes.Barrier || changes.Pull || changes.Transfer || changes.NarrowIndex || changes.DataBank {
 				valid = false
-			case ir.Read:
-				if p, ok := at.classify(v.Seg, v.Width); ok && p.kind == placeRAM {
-					return
-				}
-				span := *rec
-				if !span.add(v) || span.first != rec.first || span.end != rec.end {
-					valid = false
-					return
-				}
-				users[ins] = true
-			default:
-				if seg, width, ok := operand(op); ok {
-					p, known := at.classify(seg, width)
-					valid = known && p.kind == placeRAM
-				}
+				return
 			}
+			seg, width, access := operand(op)
+			if !access {
+				return
+			}
+			if p, ok := at.classify(seg, width); ok && p.kind == placeRAM {
+				return
+			}
+			span := *rec
+			if !span.add(op) || span.first != rec.first || span.end != rec.end {
+				valid = false
+				return
+			}
+			users[ins] = true
 		})
 		if !valid {
 			return

@@ -72,7 +72,10 @@ func collectROMReadHints(image rom.Image, graphs []*decoder.Graph, issues int) R
 				dynamic[d.Key.PC] = true
 				continue
 			}
-			if seg.Kind != ir.Long || seg.Bank == nil || *seg.Bank == 0x7e || *seg.Bank == 0x7f {
+			if seg.Kind != ir.Long || seg.Bank == nil {
+				continue
+			}
+			if _, ram := ir.FullWorkRAMBank(*seg.Bank); ram {
 				continue
 			}
 			// Only admit the mapper's unambiguous ROM windows. In particular,
@@ -91,7 +94,7 @@ func collectROMReadHints(image rom.Image, graphs []*decoder.Graph, issues int) R
 			site.Base = uint32(*seg.Bank)<<16 | seg.Offset
 			site.Index = *seg.Index
 			site.MaxDecodedReadBytes = max(site.MaxDecodedReadBytes, op.Width)
-			site.MaxDecodedIndexBytes = max(site.MaxDecodedIndexBytes, 2-int(d.Key.X&1))
+			site.MaxDecodedIndexBytes = max(site.MaxDecodedIndexBytes, ir.IndexWidth(d.Key.X&1))
 			sites[d.Key.PC] = site
 		}
 	}

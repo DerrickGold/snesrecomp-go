@@ -10,11 +10,11 @@ func ResolveLongWRAM(ops []Op) (resolved int) {
 			seg.AddressParameter != nil || seg.Offset > 0xffff || (width != 1 && width != 2) {
 			return seg, false
 		}
-		bank := *seg.Bank
-		if bank != 0x7e && bank != 0x7f {
+		w, ok := FullWorkRAMBank(*seg.Bank)
+		if !ok {
 			return seg, false
 		}
-		offset := uint32(bank-0x7e)<<16 | seg.Offset
+		offset, _ := w.Address(seg.Offset)
 		last := offset + uint32(width) - 1
 		if seg.Index != nil {
 			if *seg.Index != X && *seg.Index != Y {
@@ -22,7 +22,7 @@ func ResolveLongWRAM(ops []Op) (resolved int) {
 			}
 			last += 0xffff
 		}
-		if last >= 0x20000 {
+		if last >= w.Limit {
 			return seg, false
 		}
 		return SegRef{Kind: WorkRAM, Offset: offset, Index: seg.Index}, true

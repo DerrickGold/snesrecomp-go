@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"github.com/DerrickGold/snesrecomp-go/internal/ir"
+	pricing "github.com/DerrickGold/snesrecomp-go/internal/ir/cost"
 	"sort"
 )
 
@@ -82,8 +83,8 @@ func applyRunPairs(names []string, runs map[string]compactRun, keys map[handlerP
 func compactSemanticPairs(names []string, runs map[string]compactRun) (map[string]compactRun, int) {
 	const maxHandlers = 12
 	type candidate struct {
-		pair        handlerPair
-		count, cost int
+		pair               handlerPair
+		count, cost, score int
 	}
 	byKey := map[handlerPair]*candidate{}
 	for _, name := range names {
@@ -128,14 +129,15 @@ func compactSemanticPairs(names []string, runs map[string]compactRun) (map[strin
 	}
 	var ranked []*candidate
 	for _, p := range byKey {
-		if p.cost > 0 && p.count > p.cost {
+		p.score = pricing.Shared(p.count, 1, 0, p.cost)
+		if p.cost > 0 && p.score > 0 {
 			ranked = append(ranked, p)
 		}
 	}
 	sort.Slice(ranked, func(i, j int) bool {
 		a, b := ranked[i], ranked[j]
-		if a.count-a.cost != b.count-b.cost {
-			return a.count-a.cost > b.count-b.cost
+		if a.score != b.score {
+			return a.score > b.score
 		}
 		if a.pair[0] != b.pair[0] {
 			return a.pair[0] < b.pair[0]
@@ -164,7 +166,7 @@ func compactSemanticPairs(names []string, runs map[string]compactRun) (map[strin
 		total := 0
 		before := len(chosen)
 		for k := range chosen {
-			if used[k] <= byKey[k].cost {
+			if pricing.Shared(used[k], 1, 0, byKey[k].cost) <= 0 {
 				delete(chosen, k)
 			} else {
 				total += used[k]

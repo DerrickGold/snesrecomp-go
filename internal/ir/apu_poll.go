@@ -1,25 +1,44 @@
 package ir
 
-// AccumulatorPoll proves a fixed APU port read compared against unchanged A.
-// The caller must also prove that the taken edge returns to this very read
-// at the same widths, with no hooks or dispatch boundaries in between.
+// PollFact describes the value responsible for the tested flags. A caller
+// must still prove the CFG retry edge, device contract and observer guards.
+type PollFact struct {
+	Read     Read
+	Register Reg
+	Compare  bool
+	Branch   CondBranch
+}
+
+func PollFacts(producer, branch []Op) (PollFact, bool) {
+	br, ok := BranchFacts(branch)
+	if !ok {
+		return PollFact{}, false
+	}
+	p := PollFact{Branch: br}
+	if load, ok := LoadFacts(producer); ok && !load.Immediate && load.NZ {
+		if br.Flag != ZF && br.Flag != N {
+			return PollFact{}, false
+		}
+		p.Read, p.Register = load.Read, load.Destination.Reg
+	} else if c, ok := CompareFacts(producer); ok && !c.Immediate && !c.RegisterFirst && br.Flag == ZF && c.ALU.Omit == 0 {
+		p.Read, p.Register, p.Compare = c.Read, c.Reg.Reg, true
+	} else {
+		return PollFact{}, false
+	}
+	r := p.Read
+	return p, IsGeneralRegister(p.Register) && r.SitePC == 0 && r.SiteParameter == nil && r.Seg.Index == nil && r.Seg.AddressParameter == nil
+}
+
+func (p PollFact) APU() bool {
+	s := p.Read.Seg
+	return p.Branch.Flag == ZF && p.Read.Width >= 1 && p.Read.Width <= 2 && s.Offset >= 0x2140 && s.Offset <= 0x2144-uint32(p.Read.Width) &&
+		(s.Kind == AbsoluteBank && s.Bank == nil || s.Kind == Long && s.Bank != nil && SystemBank(*s.Bank))
+}
+
 func AccumulatorPoll(compare, branch []Op) (Read, bool) {
-	if len(compare) != 3 || len(branch) != 1 {
+	p, ok := PollFacts(compare, branch)
+	if !ok || !p.APU() || p.Read.Seg.Kind != Long || !p.Compare || p.Register != A {
 		return Read{}, false
 	}
-	read, r := compare[0].(Read)
-	reg, a := compare[1].(ReadReg)
-	cmp, c := compare[2].(Alu)
-	br, b := branch[0].(CondBranch)
-	seg := read.Seg
-	if !r || !a || !c || !b || read.SitePC != 0 || read.SiteParameter != nil ||
-		seg.Kind != Long || seg.Bank == nil || *seg.Bank&0x40 != 0 ||
-		seg.Index != nil || seg.AddressParameter != nil ||
-		(read.Width != 1 && read.Width != 2) || seg.Offset < 0x2140 || seg.Offset > 0x2144-uint32(read.Width) ||
-		reg.Reg != A || read.Out == reg.Out || cmp.LHS != reg.Out || cmp.RHS != read.Out ||
-		cmp.Kind != Compare || cmp.Out != nil || cmp.Width != read.Width || cmp.Omit != 0 ||
-		br.Flag != ZF || (br.TakeIf != 0 && br.TakeIf != 1) {
-		return Read{}, false
-	}
-	return read, true
+	return p.Read, true
 }

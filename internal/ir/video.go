@@ -7,26 +7,13 @@ func byteLoad(ops []Op) (Read, bool, bool) {
 }
 
 func byteLoadInto(ops []Op, reg Reg) (Read, bool, bool) {
-	if len(ops) != 2 && len(ops) != 3 {
+	load, ok := LoadFacts(ops)
+	read, w := load.Read, load.Destination
+	if !ok || load.Immediate || read.Width != 1 || read.SitePC != 0 || read.SiteParameter != nil ||
+		read.Seg.AddressParameter != nil || read.Seg.Bank != nil || w.Reg != reg || reg == A && w.Width == 2 {
 		return Read{}, false, false
 	}
-	read, r := ops[0].(Read)
-	write, w := ops[1].(WriteReg)
-	// With X=1, width specialization can store the zero-extended byte
-	// into a full index register. A must always preserve its high byte.
-	if !r || !w || read.Width != 1 || read.SitePC != 0 || read.SiteParameter != nil ||
-		read.Seg.AddressParameter != nil || read.Seg.Bank != nil ||
-		write.Reg != reg || write.Src != read.Out || write.Width < 0 || write.Width > 2 ||
-		(reg == A && write.Width == 2) {
-		return Read{}, false, false
-	}
-	if len(ops) == 3 {
-		nz, ok := ops[2].(SetNZ)
-		if !ok || nz.Width != 1 || nz.Src != read.Out {
-			return Read{}, false, false
-		}
-	}
-	return read, len(ops) == 3, true
+	return read, load.NZ, true
 }
 
 // BeamPoll proves that another iteration reading the same status byte
@@ -36,8 +23,8 @@ func BeamPoll(block [][]Op) bool {
 	if len(block) < 2 || len(block) > 3 || len(block[0]) == 0 || len(block[len(block)-1]) != 1 {
 		return false
 	}
-	br, ok := block[len(block)-1][0].(CondBranch)
-	if !ok || (br.TakeIf != 0 && br.TakeIf != 1) {
+	br, ok := BranchFacts(block[len(block)-1])
+	if !ok {
 		return false
 	}
 	first := block[0]
@@ -47,9 +34,8 @@ func BeamPoll(block [][]Op) bool {
 		return false
 	}
 	if len(first) == 2 && len(block) == 2 {
-		if bit, ok := first[1].(BitTest); ok {
-			return !bit.ZOnly && bit.Width == 1 && bit.Operand == read.Out &&
-				(br.Flag == ZF || br.Flag == N || br.Flag == V)
+		if _, ok := BitFacts(first); ok {
+			return br.Flag == ZF || br.Flag == N || br.Flag == V
 		}
 	}
 	if br.Flag == C && len(block) == 3 {
@@ -60,11 +46,8 @@ func BeamPoll(block [][]Op) bool {
 		if !load || len(test) != 3 {
 			return false
 		}
-		src, a := test[0].(ReadReg)
-		shift, b := test[1].(Shift)
-		dst, c := test[2].(WriteReg)
-		return a && b && c && src.Reg == A && shift.Kind == LSR && shift.Width == 1 && shift.Src == src.Out &&
-			dst.Reg == A && dst.Src == shift.Out && (dst.Width == 0 || dst.Width == 1)
+		shift, dst, ok := ShiftFacts(test)
+		return ok && dst.Reg == A && shift.Kind == LSR && shift.Width == 1 && dst.Width != 2
 	}
 	if br.Flag != ZF && br.Flag != N {
 		return false
@@ -75,10 +58,8 @@ func BeamPoll(block [][]Op) bool {
 		}
 		test := block[1]
 		if len(test) == 2 {
-			k, a := test[0].(ConstI)
-			bit, b := test[1].(BitTest)
-			return a && b && bit.ZOnly && br.Flag == ZF && bit.Width == 1 &&
-				k.Width == 1 && bit.Operand == k.Out
+			bit, ok := BitFacts(test)
+			return ok && bit.ZOnly && br.Flag == ZF && bit.Width == 1
 		}
 		step, match := immediateLogic(test)
 		return match && step.op.Kind == And && step.op.Width == 1 &&
@@ -127,28 +108,6 @@ type PPUWrite struct {
 	Zero   bool
 }
 
-func ppuStore(ops []Op) (PPUWrite, bool) {
-	if len(ops) != 2 {
-		return PPUWrite{}, false
-	}
-	w, ok := ops[1].(Write)
-	if !ok || w.Width != 1 || w.Seg.Offset < 0x2101 || w.Seg.Offset > 0x2133 ||
-		w.Seg != (SegRef{Kind: AbsoluteBank, Offset: w.Seg.Offset}) {
-		// $2100 can invoke a game callback. DMA, APU and WRAM ports
-		// have their own semantics and are also outside this range.
-		return PPUWrite{}, false
-	}
-	out := PPUWrite{Port: w.Seg.Offset - 0x2100}
-	switch v := ops[0].(type) {
-	case ReadReg:
-		return out, v.Reg == A && v.Out == w.Src
-	case ConstI:
-		out.Zero = true
-		return out, v.Width == 1 && v.Value == 0 && v.Out == w.Src
-	}
-	return PPUWrite{}, false
-}
-
 // PlanPPUWrites stops before the first unsupported operation. Record only
 // prefixes whose last load defines both the accumulator and the final NZ.
 // The runtime validates the entire source range before its first write.
@@ -158,37 +117,32 @@ func PlanPPUWrites(code [][]Op) (PPUWriteRun, bool) {
 	loads := 0
 	lastNZ := false
 	for len(code) > 0 {
-		n := 1
-		w, store := ppuStore(code[0])
-		if !store || !w.Zero {
-			if len(code) < 2 {
+		store, n := programStore(code)
+		if n == 0 || store.Width != 1 || store.Address > 0x2133 {
+			break
+		}
+		w := PPUWrite{Port: store.Address - 0x2100}
+		if store.Load == nil {
+			if store.Reg != "" || store.Constant != 0 {
 				break
 			}
-			r, nz, ok := byteLoad(code[0])
-			if !ok {
-				break
-			}
-			s := r.Seg
-			if !(s.Kind == Direct && s.Offset < 0x100 ||
-				(s.Kind == AbsoluteBank || s.Kind == WorkRAM) && s.Offset < 0x2000) {
+			w.Zero = true
+		} else {
+			// The table emitter consumes original source slots, so a
+			// forwarded single instruction belongs to the program emitter.
+			s := store.Load.Source
+			if n != 2 || s.Kind == "" || store.Reg != A {
 				break
 			}
 			var index Reg
 			if s.Index != nil {
 				index = *s.Index
-				if index != X && index != Y {
-					break
-				}
 			}
 			if loads > 0 && (p.Direct != (s.Kind == Direct) || p.Index != index) {
 				break
 			}
-			w, store = ppuStore(code[1])
-			if !store || w.Zero {
-				break
-			}
 			w.Offset, p.Direct, p.Index = s.Offset, s.Kind == Direct, index
-			n, lastNZ = 2, nz
+			lastNZ = store.Load.NZ
 			loads++
 		}
 		p.Writes = append(p.Writes, w)

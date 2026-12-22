@@ -1,5 +1,7 @@
 package ir
 
+import "github.com/DerrickGold/snesrecomp-go/internal/ir/value"
+
 // ClockGuard is a sufficient condition for deferring a device checkpoint.
 // Tags are shared over all widths. Intersecting their conditions may reject
 // a safe execution but must never turn a possible device into ordinary RAM.
@@ -42,10 +44,14 @@ func (s *ClockSafety) Append(next ClockSafety) {
 	s.Changed |= next.Changed
 }
 
+// clockBound keeps the largest value only. A minimum or a congruence would
+// admit further accesses, and value.Bounds cannot name the entry register.
 type clockBound struct {
 	input uint8 // original register that still bounds the live value, or zero
 	upper uint16
 }
+
+func (b clockBound) bounds() value.Bounds { return value.Bounds{Max: uint32(b.upper)} }
 
 type ClockProof struct {
 	ClockSafety
@@ -68,17 +74,18 @@ func (p *ClockProof) register(r Reg) clockBound {
 	return clockBound{upper: 65535}
 }
 
-func (p *ClockProof) assign(r Reg, v clockBound, m, x uint8) {
-	if x == 1 && (r == X || r == Y) {
-		v.upper = min(v.upper, 255)
+func (p *ClockProof) assign(r Reg, width int, v clockBound, m, x uint8) {
+	w, ok := WriteFacts(r, width, m, x)
+	switch {
+	case !ok || w.KeepsHigh:
+		// B survives and is not bounded by the new low byte, even if a
+		// later transfer widens the index.
+		v = clockBound{upper: 65535}
+	case w.Width == 1:
+		v.upper = uint16(v.bounds().Low().Max)
 	}
 	switch r {
 	case A:
-		// An 8-bit write preserves B. The high byte is not bounded by
-		// the immediate, even if a later transfer widens the index.
-		if m == 1 {
-			v = clockBound{upper: 65535}
-		}
 		p.a = v
 		p.Changed |= ClockA
 	case X:
@@ -104,60 +111,58 @@ func (p *ClockProof) Observe(ops []Op, m, x uint8, possible bool) {
 	}
 	covered := false
 	unknown := clockBound{upper: 65535}
-	var known Value
-	value := unknown
+	var known Value // the temporary that result bounds
+	result := unknown.bounds()
 	for _, raw := range ops {
 		switch op := raw.(type) {
-		case Read:
-			if possible && !p.access(op.Seg, op.Width, false) {
-				p.Exact = true
-			}
-			covered = true
-		case Write:
-			if possible && !p.access(op.Seg, op.Width, true) {
-				p.Exact = true
-			}
-			covered = true
-		case IncMem:
-			// Includes a read and a write. Never apply the write-only
-			// multiply exemption to a read-modify-write instruction.
-			if possible && (!p.access(op.Seg, op.Width, false) || !p.access(op.Seg, op.Width, true)) {
+		case Read, Write, IncMem:
+			// Prove both directions of a read-modify-write. The multiply
+			// exemption covers writes only. TSB and TRB are not admitted.
+			seg, width, read, write := MemoryOperand(op)
+			if possible && (read && !p.access(seg, width, false) || write && !p.access(seg, width, true)) {
 				p.Exact = true
 			}
 			covered = true
 		case ConstI:
-			value, known = clockBound{upper: uint16(op.Value)}, op.Out
+			result, known = value.Exactly(op.Value), op.Out
 		case Alu:
-			if op.Kind == And && op.Out != nil && op.RHS == known {
-				known = *op.Out // a mask bounds the result for every possible LHS
-			} else {
-				value = unknown
+			if op.Out != nil {
+				// A mask bounds the result for every possible LHS. Decimal
+				// mode and the carry are not tracked.
+				all := value.Below(op.Width)
+				rhs := all
+				if op.RHS == known {
+					rhs = result
+				}
+				result, known = ArithmeticBounds(op.Kind, op.Width, all, rhs, -1, true), *op.Out
 			}
 		case WriteReg:
 			v := unknown
 			if op.Src == known {
-				v = value
+				v.upper = uint16(result.Max)
 			}
-			p.assign(op.Reg, v, m, x)
+			p.assign(op.Reg, op.Width, v, m, x)
 		case Transfer:
-			p.assign(op.Destination, p.register(op.Source), m, x)
+			// The destination selects the width. TSC and TDC write a
+			// word in either mode.
+			t, _ := TransferFacts(op, m, x)
+			p.assign(op.Destination, t.Width, p.register(op.Source), m, x)
 		case PullReg:
-			p.assign(op.Reg, unknown, m, x)
+			p.assign(op.Reg, 0, unknown, m, x)
 		case IncReg:
-			v := unknown
-			if op.Delta == 1 {
-				// Wrap to zero only decreases the upper bound.
-				v.upper = uint16(min(65535, int(p.register(op.Reg).upper)+1))
-			}
-			p.assign(op.Reg, v, m, x)
+			// The step may wrap, which gives up the bound. The assignment
+			// then applies the live width. The entry register no longer
+			// bounds the result.
+			next := p.register(op.Reg).bounds().Add(op.Delta, 2)
+			p.assign(op.Reg, 0, clockBound{upper: uint16(next.Max)}, m, x)
 		case ExchangeAccumulatorBytes:
-			p.assign(A, unknown, m, x)
-		case SepFlags:
-			if op.Mask&0x10 != 0 {
-				p.assign(X, p.x, m, 1)
-				p.assign(Y, p.y, m, 1)
+			p.assign(A, 0, unknown, m, x)
+		case RepFlags, SepFlags:
+			if change, _ := StatusFacts(op); change.NarrowsIndex() {
+				p.assign(X, 0, p.x, m, 1)
+				p.assign(Y, 0, p.y, m, 1)
 			}
-		case ReadReg, SetNZ, SetFlag, RepFlags, Shift, BitTest, Push, PushReg, Nop:
+		case ReadReg, SetNZ, SetFlag, Shift, BitTest, Push, PushReg, Nop:
 		default:
 			// A future lowering must not silently preserve register facts.
 			p.a, p.x, p.y = unknown, unknown, unknown

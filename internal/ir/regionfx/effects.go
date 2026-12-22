@@ -106,14 +106,13 @@ func (e *Effects) access(s ir.SegRef, width int, read, write bool) {
 			return
 		}
 		bank := uint32(*s.Bank)
+		w, ram := ir.WorkRAMBank(*s.Bank)
 		switch {
-		case bank >= 0x7e && bank <= 0x7f && (bank-0x7e)*65536+r.End <= 0x20000:
+		case ram && w.Base+r.End <= w.Limit:
 			r.Space = "wram"
-			r.Start += (bank - 0x7e) * 65536
-			r.End += (bank - 0x7e) * 65536
-		case bank&0x7f < 0x40 && r.End <= 0x2000:
-			r.Space = "wram"
-		case bank&0x7f < 0x40 && r.Start >= 0x2000 && r.End <= 0x8000:
+			r.Start += w.Base
+			r.End += w.Base
+		case ir.SystemBank(*s.Bank) && r.Start >= 0x2000 && r.End <= 0x8000:
 			e.Device = true
 			r.Space = "io"
 			// A result read can observe operand writes at a different address.
@@ -152,41 +151,48 @@ func (e *Effects) access(s ir.SegRef, width int, read, write bool) {
 	}
 }
 
+func stackRegister(operation ir.Op) bool {
+	switch operation.(type) {
+	case ir.PushReg, ir.PullReg:
+		return true
+	}
+	return false
+}
+
 func (e *Effects) observe(operation ir.Op) {
+	if s, ok := ir.StackEffect(operation, 2, 2); ok {
+		e.StackRead = e.StackRead || s.Pull
+		e.StackWrite = e.StackWrite || !s.Pull
+	} else if stackRegister(operation) {
+		e.unknown("unmodeled-op") // no such push or pull exists
+	}
+	if ir.AddressChanges(operation).StackPointer {
+		e.unknown("stack-pointer")
+	}
+	if s, width, read, write := ir.MemoryOperand(operation); read || write {
+		e.access(s, width, read, write)
+		return
+	}
+	if s, width, ok := ir.ImplicitRead(operation); ok {
+		e.access(s, width, true, false)
+	}
+	if change, ok := ir.StatusFacts(operation); ok {
+		e.ChangesI = e.ChangesI || change.Mask&0x04 != 0
+		return
+	}
 	switch op := operation.(type) {
-	case ir.Read:
-		e.access(op.Seg, op.Width, true, false)
-	case ir.Write:
-		e.access(op.Seg, op.Width, false, true)
-	case ir.IncMem:
-		e.access(op.Seg, op.Width, true, true)
-	case ir.BitSetMem:
-		e.access(op.Seg, op.Width, true, true)
-	case ir.BitClearMem:
-		e.access(op.Seg, op.Width, true, true)
-	case ir.PushReg, ir.Push:
-		e.StackWrite = true
+	case ir.PushReg, ir.Push, ir.Pull, ir.PushEffectiveAddress:
 	case ir.PullReg:
-		e.StackRead = true
 		if op.Reg == ir.P {
 			e.ChangesI = true
 			e.unknown("restored-status")
 		}
-	case ir.Pull:
-		e.StackRead = true
-	case ir.PushEffectiveAddress:
-		e.StackWrite = true
-		if op.Seg.Kind == ir.DPIndirect {
-			e.access(ir.SegRef{Kind: ir.Direct, Offset: op.Seg.Offset}, 2, true, false)
-		}
 	case ir.Call:
-		e.StackWrite = true
 		if op.Indirect || op.Target == nil {
 			e.unknown("indirect-call")
 			e.Device = true
 		}
 	case ir.Return:
-		e.StackRead = true
 		if op.Interrupt {
 			e.ChangesI = true
 		}
@@ -195,17 +201,12 @@ func (e *Effects) observe(operation ir.Op) {
 		}
 	case ir.SetFlag:
 		e.ChangesI = e.ChangesI || op.Flag == ir.I
-	case ir.SepFlags:
-		e.ChangesI = e.ChangesI || op.Mask&4 != 0
-	case ir.RepFlags:
-		e.ChangesI = e.ChangesI || op.Mask&4 != 0
 	case ir.ExchangeCarryEmulation:
 		e.unknown("emulation-mode")
 	case ir.Stop:
 		e.Wait = true
 		e.unknown("stop")
 	case ir.Break:
-		e.StackWrite = true
 		e.ChangesI = true
 		e.unknown("software-interrupt")
 	case ir.BlockMove:
@@ -215,17 +216,8 @@ func (e *Effects) observe(operation ir.Op) {
 		e.Device = true
 		e.unknown("indirect-jump")
 	case ir.WriteReg:
-		switch op.Reg {
-		case ir.S:
-			e.unknown("stack-pointer")
-		case ir.P, ir.I:
-			e.ChangesI = true
-		}
-	case ir.Transfer:
-		if op.Destination == ir.S {
-			e.unknown("stack-pointer")
-		}
-	case ir.ReadReg, ir.ConstI, ir.Alu, ir.Shift, ir.IncReg, ir.BitTest, ir.SetNZ, ir.CondBranch, ir.Goto, ir.ExchangeAccumulatorBytes, ir.Nop:
+		e.ChangesI = e.ChangesI || op.Reg == ir.P || op.Reg == ir.I
+	case ir.Transfer, ir.ReadReg, ir.ConstI, ir.Alu, ir.Shift, ir.IncReg, ir.BitTest, ir.SetNZ, ir.CondBranch, ir.Goto, ir.ExchangeAccumulatorBytes, ir.Nop:
 	default:
 		e.unknown("unmodeled-op")
 	}

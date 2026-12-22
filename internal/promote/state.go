@@ -83,23 +83,17 @@ func (r *routine) summarize() {
 		m, x := r.run(i, &f, func(_ *Instr, raw ir.Op, at *facts, m, x uint8) {
 			_, def, _ := effects(raw, m, x)
 			r.writes |= def
-			switch op := raw.(type) {
-			case ir.PullReg:
-				r.writesDB = r.writesDB || op.Reg == ir.DB
-				r.writesD = r.writesD || op.Reg == ir.D
-			case ir.PushReg:
+			change := ir.AddressChanges(raw)
+			r.writesDB, r.writesD = r.writesDB || change.DataBank, r.writesD || change.DirectPage
+			if op, ok := raw.(ir.PushReg); ok {
 				r.needPB = r.needPB || op.Reg == ir.PB
-			case ir.Transfer:
-				r.writesD = r.writesD || op.Destination == ir.D
-			case ir.BlockMove:
-				r.writesDB = true
 			}
 			if at.free {
 				return // the blocks test their own pointer
 			}
 			r.low = max(r.low, at.depth)
 			if seg, width, ok := operand(raw); ok {
-				if inner, ok := pointer(seg); ok {
+				if inner, ok := ir.IndirectPointer(seg); ok {
 					seg, width = inner, 2
 				}
 				if seg.Kind == ir.Stack {
@@ -107,11 +101,8 @@ func (r *routine) summarize() {
 				}
 			}
 			if op, ok := raw.(ir.PullReg); ok {
-				bytes := 1
-				if op.Reg == ir.D || op.Reg == ir.A && m == 0 || (op.Reg == ir.X || op.Reg == ir.Y) && x == 0 {
-					bytes = 2
-				}
-				r.above = max(r.above, bytes-at.depth)
+				s, _ := ir.StackEffect(op, m, x)
+				r.above = max(r.above, s.Width-at.depth)
 			}
 		})
 		if r.narrows(i) {
@@ -156,10 +147,7 @@ func (r *routine) summarize() {
 		if c.kind == callNone {
 			continue
 		}
-		bytes := 2
-		if c.op.Long {
-			bytes = 3
-		}
+		bytes := ir.CallFrameAt(b.last().PC, c.op.Long).Bytes
 		r.low = max(r.low, f.depth+bytes)
 		if c.kind != callDirect && (c.kind != callTable || !c.direct(b.Table)) {
 			why := "indexed call"

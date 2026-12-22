@@ -139,33 +139,38 @@ func (c *wramCursor) append(b *WRAMBlock, ops []Op, reads int) bool {
 	delta, unknown := c.delta, c.unknown
 	b.Reads += reads
 	for _, raw := range ops {
-		switch op := raw.(type) {
-		case Read:
-			if !b.include(op.Seg, op.Width, delta, unknown) {
+		if seg, width, read, write := MemoryOperand(raw); read || write {
+			if !b.include(seg, width, delta, unknown) {
 				return false
 			}
-		case Write:
-			if !b.include(op.Seg, op.Width, delta, unknown) {
-				return false
+			if write {
+				b.Writes++
 			}
-			b.Writes++
-		case IncMem:
-			if !b.include(op.Seg, op.Width, delta, unknown) {
-				return false
+			if read && write {
+				b.Steps++
 			}
-			b.Writes++
-			b.Steps++
-		case WriteReg:
-			unknown[op.Reg] = true
-		case Transfer:
-			unknown[op.Destination] = true
-		case IncReg:
+			continue
+		}
+		// An increment keeps the relation to the index on entry.
+		if op, ok := raw.(IncReg); ok {
 			delta[op.Reg] += op.Delta
 			if op.Delta != 0 {
 				b.Steps++
 			}
-		case Alu:
-			b.Binary = b.Binary || op.Kind == Add || op.Kind == Sub
+			continue
+		}
+		effect, ok := FieldEffects(raw, unknownMode, unknownMode)
+		if !ok {
+			return false
+		}
+		for _, r := range [...]Reg{X, Y} {
+			if effect.Maybe&RegisterFields(r, unknownMode) != 0 {
+				unknown[r] = true
+			}
+		}
+		if op, ok := raw.(Alu); ok {
+			arithmetic, _ := ALUFacts(op.Kind)
+			b.Binary = b.Binary || arithmetic.Decimal
 		}
 	}
 	return true

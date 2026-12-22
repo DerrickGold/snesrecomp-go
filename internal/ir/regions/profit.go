@@ -3,6 +3,7 @@ package regions
 import (
 	"cmp"
 	"github.com/DerrickGold/snesrecomp-go/internal/ir"
+	pricing "github.com/DerrickGold/snesrecomp-go/internal/ir/cost"
 	"slices"
 )
 
@@ -40,7 +41,7 @@ func (p *Profile) rank(plans []*StatePlan) (map[ir.HandlerKey]bool, []ProfitDeci
 		decisions = append(decisions, ProfitDecision{Key: k, Hits: p.Hits[k], Cost: cost})
 	}
 	slices.SortFunc(decisions, func(a, b ProfitDecision) int {
-		return cmp.Or(cmp.Compare(uint64(b.Hits)*uint64(a.Cost), uint64(a.Hits)*uint64(b.Cost)), cmp.Compare(a.Key.Address, b.Key.Address), cmp.Compare(a.Key.M, b.Key.M), cmp.Compare(a.Key.X, b.Key.X))
+		return cmp.Or(pricing.Density(uint64(a.Hits), uint64(a.Cost), uint64(b.Hits), uint64(b.Cost)), cmp.Compare(a.Key.Address, b.Key.Address), cmp.Compare(a.Key.M, b.Key.M), cmp.Compare(a.Key.X, b.Key.X))
 	})
 	hot := map[ir.HandlerKey]bool{}
 	for i, d := range decisions {

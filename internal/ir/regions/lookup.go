@@ -1,6 +1,9 @@
 package regions
 
-import "github.com/DerrickGold/snesrecomp-go/internal/ir"
+import (
+	"github.com/DerrickGold/snesrecomp-go/internal/ir"
+	"github.com/DerrickGold/snesrecomp-go/internal/ir/value"
+)
 
 // Trace data dependencies, not instruction adjacency. Arithmetic may
 // contribute to an index, but cannot forward an unchanged pointer or payload.
@@ -49,7 +52,7 @@ func (t *lookupTrace) read(r ir.Read) (lookupValue, bool) {
 		}
 		return v, t.direct(s, r.Width)
 	case ir.AbsoluteBank:
-		if s.Index == nil || r.Width != 2 || t.haveTable {
+		if _, ok := ir.IndexedBankRead(r); !ok || r.Width != 2 || t.haveTable {
 			return lookupValue{}, false
 		}
 		term := t.regs[*s.Index].term
@@ -111,7 +114,7 @@ func (t *lookupTrace) write(w ir.Write, v lookupValue) bool {
 			}
 		}
 		if l != nil && !ir.DisjointBytes(s.Offset, w.Width, l.CounterDP, l.Width) {
-			if t.outer || !v.literal || s.Offset != l.CounterDP || w.Width < l.Width || v.value == 0 || v.value >= 1<<(l.Width*8) {
+			if t.outer || !v.literal || v.width < l.Width || s.Offset != l.CounterDP || w.Width < l.Width || v.value == 0 || v.value >= 1<<(l.Width*8) {
 				return false
 			}
 			l.Seed = v.value
@@ -132,17 +135,29 @@ func (t *lookupTrace) write(w ir.Write, v lookupValue) bool {
 	return true
 }
 
-func (t *lookupTrace) byteReg(reg ir.Reg) bool {
-	if reg == ir.A {
-		return t.narrow&0x20 != 0
+func (t *lookupTrace) modes() (m, x uint8) { return t.narrow >> 5 & 1, t.narrow >> 4 & 1 }
+
+// assign keeps an identity only while the write delivers all of its bytes.
+// Index terms describe whole words. A literal can be truncated, but half of
+// a table entry or of a payload is neither.
+func (t *lookupTrace) assign(w ir.RegisterWrite, v lookupValue) {
+	if w.Width == 1 {
+		v.term = nil
+		if v.width == 2 {
+			if !v.literal {
+				v = lookupValue{}
+			}
+			v.width, v.value = 1, v.value&0xff
+		}
 	}
-	return t.narrow&0x10 != 0
+	t.regs[w.Reg] = v
 }
 
 func (t *lookupTrace) instruction(ops []ir.Op) bool {
 	values := make(map[ir.Value]lookupValue)
 	l := t.p.Loop
 	for _, raw := range ops {
+		m, x := t.modes()
 		switch op := raw.(type) {
 		case ir.ConstI:
 			v := lookupValue{literal: true, value: op.Value, width: op.Width}
@@ -169,20 +184,21 @@ func (t *lookupTrace) instruction(ops []ir.Op) bool {
 			if !ir.IsGeneralRegister(op.Reg) || t.inner && op.Reg == l.Index {
 				return false
 			}
-			v := values[op.Src]
-			if op.Width == 1 || t.byteReg(op.Reg) && op.Width == 0 {
-				v.term = nil
+			w, ok := ir.WriteFacts(op.Reg, op.Width, m, x)
+			if !ok {
+				return false
 			}
-			t.regs[op.Reg] = v
+			t.assign(w, values[op.Src])
 		case ir.Transfer:
-			if !ir.IsGeneralRegister(op.Source) || !ir.IsGeneralRegister(op.Destination) || t.inner && op.Destination == l.Index {
+			tr, ok := ir.TransferFacts(op, m, x)
+			if !ok || !ir.IsGeneralRegister(op.Source) || !ir.IsGeneralRegister(op.Destination) || t.inner && op.Destination == l.Index {
 				return false
 			}
 			v := t.regs[op.Source]
-			if t.byteReg(op.Destination) {
-				v.term = nil
+			if op.Source == ir.A && tr.Width > v.width {
+				v = lookupValue{} // B comes along, and nothing is known about it
 			}
-			t.regs[op.Destination] = v
+			t.assign(tr.RegisterWrite, v)
 		case ir.ExchangeAccumulatorBytes:
 			a := t.regs[ir.A]
 			v := lookupValue{width: 2}
@@ -192,10 +208,11 @@ func (t *lookupTrace) instruction(ops []ir.Op) bool {
 			t.regs[ir.A] = v
 		case ir.ShiftRun:
 			v := t.shift(t.regs[ir.A], op.Kind, op.Width, op.Count)
-			if op.WriteWidth == 1 || op.WriteWidth == 0 && t.byteReg(ir.A) {
-				v.term = nil
+			w, ok := ir.WriteFacts(ir.A, op.WriteWidth, m, x)
+			if !ok {
+				return false
 			}
-			t.regs[ir.A] = v
+			t.assign(w, v)
 		case ir.Shift:
 			values[op.Out] = t.shift(values[op.Src], op.Kind, op.Width, 1)
 		case ir.Alu:
@@ -208,9 +225,10 @@ func (t *lookupTrace) instruction(ops []ir.Op) bool {
 				l.Step += op.Delta
 			}
 			v := t.regs[op.Reg]
-			if v.literal {
+			w, ok := ir.WriteFacts(op.Reg, 0, m, x)
+			if ok && v.literal && w.Width == v.width {
 				v.term = nil
-				v.value = (v.value + uint32(op.Delta)) & ((1 << (v.width * 8)) - 1)
+				v.value = (v.value + uint32(op.Delta)) & value.Mask(w.Width)
 			} else {
 				v = lookupValue{}
 			}
@@ -221,27 +239,21 @@ func (t *lookupTrace) instruction(ops []ir.Op) bool {
 			}
 			delete(t.dp, l.CounterDP)
 			t.counted = true
-		case ir.RepFlags:
-			t.narrow &^= op.Mask
-			if op.Mask&1 != 0 {
-				t.carryClear = true
+		case ir.RepFlags, ir.SepFlags:
+			change, _ := ir.StatusFacts(op)
+			t.narrow = change.Apply(t.narrow)
+			if change.Mask&1 != 0 {
+				t.carryClear = !change.Set
+			}
+			if change.NarrowsIndex() {
+				delete(t.regs, ir.X)
+				delete(t.regs, ir.Y)
 			}
 		case ir.SetFlag:
 			if op.Flag != ir.C {
 				return false
 			}
 			t.carryClear = op.Value == 0
-		case ir.SepFlags:
-			t.narrow |= op.Mask
-			if op.Mask&1 != 0 {
-				t.carryClear = false
-			}
-			// Changing X width truncates both index registers. Do not
-			// carry a register constant or pointer through that change.
-			if op.Mask&0x10 != 0 {
-				delete(t.regs, ir.X)
-				delete(t.regs, ir.Y)
-			}
 		case ir.SetNZ, ir.Goto, ir.CondBranch, ir.Nop:
 		default:
 			return false

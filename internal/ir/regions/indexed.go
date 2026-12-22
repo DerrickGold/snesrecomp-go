@@ -35,19 +35,10 @@ func (g *Graph) indexedLoop(i int) *IndexedLoop {
 	if n.Owner != owner {
 		return nil
 	}
-	if len(ins) != 2 && len(ins) != 3 {
+	load, ok := ir.LoadFacts(ins)
+	seed, set := load.Literal, load.Destination
+	if !ok || !load.Immediate || (set.Reg != ir.X && set.Reg != ir.Y) || seed.Width != ir.IndexWidth(g.Nodes[head].Start.X) {
 		return nil
-	}
-	seed, literal := ins[0].(ir.ConstI)
-	set, write := ins[1].(ir.WriteReg)
-	if !literal || !write || seed.Out != set.Src || (set.Reg != ir.X && set.Reg != ir.Y) || seed.Width != 2-int(g.Nodes[head].Start.X) {
-		return nil
-	}
-	if len(ins) == 3 {
-		z, ok := ins[2].(ir.SetNZ)
-		if !ok || z.Src != seed.Out {
-			return nil
-		}
 	}
 	b, ok := n.localBranch()
 	if !ok || n.Next[1] != head || n.Next[0] != l.Exits[0].To || len(n.Body) < 2 ||
@@ -160,22 +151,20 @@ func latchStep(body [][]ir.Op, r ir.Reg, compared bool) (step, prefix int) {
 	return step, prefix
 }
 
+// writesIndex looks for a new value. SEP and PLP can also clear the high
+// byte, but a width change is an edge condition that every caller checks by
+// itself.
 func writesIndex(body [][]ir.Op, index ir.Reg) bool {
 	for _, ops := range body {
 		if slices.ContainsFunc(ops, func(raw ir.Op) bool {
-			switch op := raw.(type) {
-			case ir.IncReg:
-				return op.Reg == index
-			case ir.WriteReg:
-				return op.Reg == index
-			case ir.Transfer:
-				return op.Destination == index
-			case ir.PullReg:
-				return op.Reg == index
-			case ir.BlockMove:
-				return true
+			if _, status := ir.StatusFacts(raw); status {
+				return false
 			}
-			return false
+			if pull, ok := raw.(ir.PullReg); ok && pull.Reg == ir.P {
+				return false
+			}
+			e, ok := ir.FieldEffects(raw, 2, 2)
+			return ok && e.Maybe&ir.RegisterFields(index, 2) != 0
 		}) {
 			return true
 		}

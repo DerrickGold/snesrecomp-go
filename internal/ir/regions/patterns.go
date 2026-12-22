@@ -48,7 +48,7 @@ func (n *Node) localBranch() (ir.CondBranch, bool) {
 		n.Exit.Edges[0].Kind != ir.FlowNext || n.Exit.Edges[1].Kind != ir.FlowTaken {
 		return ir.CondBranch{}, false
 	}
-	return single[ir.CondBranch](n.Body[len(n.Body)-1])
+	return ir.BranchFacts(n.Body[len(n.Body)-1])
 }
 
 // LookupChain follows the data dependency from an indexed indirect read
@@ -144,31 +144,13 @@ func (g *Graph) lookupLoop(p *LookupChain, end int) *LookupLoop {
 // Both an immediately compared index and a masked accumulator must
 // consume the specified literal and the actual register read.
 func immediateALU(ins []ir.Op, kind ir.AluKind) (uint32, ir.Reg, bool) {
-	if len(ins) < 3 {
-		return 0, "", false
-	}
-	c, cOK := ins[0].(ir.ConstI)
-	r, rOK := ins[1].(ir.ReadReg)
-	a, aOK := ins[2].(ir.Alu)
-	if !cOK || !rOK || !aOK || a.Kind != kind || a.LHS != r.Out || a.RHS != c.Out || a.Width != c.Width {
-		return 0, "", false
-	}
-	if kind == ir.Compare {
-		return c.Value, r.Reg, len(ins) == 3 && a.Out == nil
-	}
-	if len(ins) < 4 || a.Out == nil {
-		return 0, "", false
-	}
-	w, ok := ins[3].(ir.WriteReg)
-	if len(ins) == 5 {
-		z, valid := ins[4].(ir.SetNZ)
-		if !valid || z.Src != *a.Out {
-			return 0, "", false
-		}
-	} else if len(ins) != 4 {
-		return 0, "", false
-	}
-	return c.Value, r.Reg, ok && w.Reg == r.Reg && w.Src == *a.Out
+	f, ok := immediateOp(ins, kind)
+	return f.Literal.Value, f.Reg.Reg, ok
+}
+
+func immediateOp(ins []ir.Op, kind ir.AluKind) (ir.ImmediateFact, bool) {
+	f, ok := ir.ImmediateFacts(ins)
+	return f, ok && f.ALU.Kind == kind
 }
 
 func (g *Graph) lookupChain(id int) *LookupChain {
@@ -212,7 +194,9 @@ func (g *Graph) lookupChain(id int) *LookupChain {
 		!okLoad || load.Reg != ir.DB || !okDB || db.Reg != ir.DB || !okP || status.Reg != ir.P || !okRet {
 		return nil
 	}
-	p.Bank, p.ExitDB = byte(pea.Seg.Offset), byte(pea.Seg.Offset>>8)
+	// The last byte pushed is the first one pulled.
+	pushed := func(n int) byte { return byte(pea.Seg.Offset >> (8 * ir.PushedByte(2, n))) }
+	p.Bank, p.ExitDB = pushed(1), pushed(0)
 	t := lookupTrace{p: p, dp: map[uint32]lookupValue{}, regs: map[ir.Reg]lookupValue{}}
 	for pos, node := range p.Members {
 		t.node = node

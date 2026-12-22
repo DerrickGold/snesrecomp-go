@@ -108,10 +108,9 @@ func (s *CompactState) specialize(ops []Op, composed bool) {
 				*s = CompactState{}
 			}
 			ops[i] = op
-		case RepFlags:
-			s.setWidths(op.Mask, 2)
-		case SepFlags:
-			s.setWidths(op.Mask, 1)
+		case RepFlags, SepFlags:
+			change, _ := StatusFacts(op)
+			s.setWidths(change)
 		case Transfer:
 			switch op.Destination {
 			case D:
@@ -165,20 +164,26 @@ func (s *CompactState) remember(id Value, value knownValue) {
 	s.values[id] = value
 }
 
-func (s *CompactState) setWidths(mask byte, width int) {
-	if mask&0x20 != 0 {
-		s.m = width
+// A status update establishes only the widths in its mask.
+func (s *CompactState) setWidths(change StatusFact) {
+	m, x := change.Widths(0, 0)
+	if change.Mask&0x20 != 0 {
+		s.m = AccumulatorWidth(m)
 	}
-	if mask&0x10 != 0 {
-		s.x = width
+	if change.Mask&0x10 != 0 {
+		s.x = IndexWidth(x)
 	}
 }
 
+// A write of unknown width proves nothing, and a byte keeps the old B.
 func accumulatorWrite(previous, value knownValue, width int) knownValue {
-	if width == 2 {
+	w, ok := WriteFacts(A, width, unknownMode, unknownMode)
+	switch {
+	case !ok:
+		return knownValue{}
+	case !w.KeepsHigh:
 		return value
-	}
-	if width == 1 && previous.known && value.known {
+	case previous.known && value.known:
 		return constantValue(previous.value&0xff00 | value.value&0xff)
 	}
 	return knownValue{}
@@ -190,7 +195,7 @@ func (s CompactState) workRAM(op Read) (SegRef, bool) {
 		seg.Offset > 0xffff || (op.Width != 1 && op.Width != 2) {
 		return SegRef{}, false
 	}
-	base, limit := seg.Offset, uint32(0x2000)
+	base := seg.Offset
 	var bank uint16
 	switch seg.Kind {
 	case Direct:
@@ -212,14 +217,11 @@ func (s CompactState) workRAM(op Read) (SegRef, bool) {
 		return SegRef{}, false
 	}
 
-	switch {
-	case bank == 0x7e || bank == 0x7f:
-		base += uint32(bank-0x7e) << 16
-		limit = 0x20000
-	case bank&0x40 != 0:
+	window, ok := WorkRAMBank(byte(bank))
+	if !ok {
 		return SegRef{}, false
 	}
-
+	base += window.Base
 	last := base + uint32(op.Width) - 1
 	if seg.Index != nil {
 		if *seg.Index != X && *seg.Index != Y {
@@ -231,7 +233,7 @@ func (s CompactState) workRAM(op Read) (SegRef, bool) {
 			last += 0xffff
 		}
 	}
-	if last >= limit {
+	if last >= window.Limit {
 		return SegRef{}, false
 	}
 	return SegRef{Kind: WorkRAM, Offset: base, Index: seg.Index}, true

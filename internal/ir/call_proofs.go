@@ -1,5 +1,7 @@
 package ir
 
+import "github.com/DerrickGold/snesrecomp-go/internal/ir/value"
+
 // The staged status implementation reconstructs P from the mirrors. D
 // and I come from the real state and must be unchanged by the whole graph.
 // Even a change to M alone can clear high index bytes in 8-bit index mode.
@@ -12,13 +14,8 @@ func isWidthChange(ins []Op) bool {
 	if len(ins) != 1 {
 		return false
 	}
-	switch v := ins[0].(type) {
-	case RepFlags:
-		return v.Mask & ^byte(0x30) == 0
-	case SepFlags:
-		return v.Mask & ^byte(0x30) == 0
-	}
-	return false
+	change, ok := StatusFacts(ins[0])
+	return ok && change.Mask&^0x30 == 0
 }
 
 func (f RoutineFlow) needsStaging() bool {
@@ -36,20 +33,8 @@ func advanceWidths(ins []Op, m, x uint8) (uint8, uint8) {
 	if !isWidthChange(ins) {
 		return m, x
 	}
-	var mask, bit byte
-	switch op := ins[0].(type) {
-	case RepFlags:
-		mask = op.Mask
-	case SepFlags:
-		mask, bit = op.Mask, 1
-	}
-	if mask&0x20 != 0 {
-		m = bit
-	}
-	if mask&0x10 != 0 {
-		x = bit
-	}
-	return m, x
+	change, _ := StatusFacts(ins[0])
+	return change.Widths(m, x)
 }
 
 func exitWidths(b FlowBlock) (uint8, uint8) {
@@ -96,11 +81,7 @@ func (f RoutineFlow) CallProofFlow() RoutineFlow {
 				switch op := raw.(type) {
 				case PushReg, PullReg:
 					p, ok := CallStackOp(ins)
-					width := 2 - int(x)
-					if p.Reg == A {
-						width = 2 - int(m)
-					}
-					if !ok || p.Width != width {
+					if !ok || p.Width != RegisterWidth(p.Reg, m, x) {
 						return f
 					}
 				case RepFlags, SepFlags, ExchangeCarryEmulation:
@@ -114,10 +95,7 @@ func (f RoutineFlow) CallProofFlow() RoutineFlow {
 							b.Instructions[j] = append([]Op(nil), ins...)
 							cloned = true
 						}
-						op.Width = 2 - int(x)
-						if op.Reg == A {
-							op.Width = 2 - int(m)
-						}
+						op.Width = RegisterWidth(op.Reg, m, x)
 						b.Instructions[j][k] = op
 					}
 				}
@@ -181,18 +159,10 @@ func (c *wramCursor) forgetIndices() {
 }
 
 func indexLiteral(ins []Op) (Reg, uint32, bool) {
-	if len(ins) < 2 || len(ins) > 3 {
+	f, ok := LoadFacts(ins)
+	a, b := f.Literal, f.Destination
+	if !ok || !f.Immediate || b.Reg != X && b.Reg != Y || b.Width == 0 || a.Value >= 1<<uint(8*min(b.Width, a.Width)) {
 		return "", 0, false
-	}
-	a, ok := ins[0].(ConstI)
-	b, ok2 := ins[1].(WriteReg)
-	if !ok || !ok2 || a.Out != b.Src || b.Reg != X && b.Reg != Y || b.Width < 1 || b.Width > 2 || a.Width < 1 || a.Width > 2 || a.Value >= 1<<uint(8*min(b.Width, a.Width)) {
-		return "", 0, false
-	}
-	if len(ins) == 3 {
-		if _, ok := ins[2].(SetNZ); !ok {
-			return "", 0, false
-		}
 	}
 	return b.Reg, a.Value, true
 }
@@ -202,18 +172,11 @@ func (c *wramCursor) proveAccess(b *WRAMBlock, ins []Op, reads int) bool {
 	// effective address in the executing body or truncate bank carries.
 	checked := ins
 	for i, raw := range ins {
-		var seg SegRef
-		var width int
+		seg, width, _, _ := MemoryOperand(raw)
 		switch op := raw.(type) {
-		case Read:
-			seg, width = op.Seg, op.Width
-		case Write:
-			seg, width = op.Seg, op.Width
-		case IncMem:
-			seg, width = op.Seg, op.Width
 		case IncReg:
 			if v, ok := c.known[op.Reg]; ok {
-				c.known[op.Reg] = uint32(int(v)+op.Delta) & (0xffff >> uint(c.indexMode*8))
+				c.known[op.Reg] = value.Exactly(v).Add(op.Delta, IndexWidth(c.indexMode)).Min
 			}
 		case Transfer, WriteReg:
 			eff, _ := scalarEffects(raw)

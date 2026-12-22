@@ -35,10 +35,7 @@ func (c *CompactCatalog) clockCounterHelper(p *ir.CountedLoop, heads []uint32) s
 	if p.X == 1 {
 		b.WriteString("    if ((cpu->X | cpu->Y) > 255u) return 0;\n")
 	}
-	width := 2 - int(p.X)
-	if p.Counter == ir.A {
-		width = 2 - int(p.M)
-	}
+	width := ir.RegisterWidth(p.Counter, p.M, p.X)
 	value := regName(p.Counter)
 	mask := opMask(width)
 	count := value

@@ -88,32 +88,17 @@ func (f RoutineFlow) threadedPrefixNode(id int) (CallbackNode, bool) {
 		n.Memory, n.Preflight = m, true
 		return n, true
 	}
-	var reads int
-	var store, binary bool
-	for _, ops := range n.Body {
-		r, ok := f.scalarInstruction(ops, true)
-		if !ok {
-			return CallbackNode{}, false
-		}
-		reads += r
-		for _, raw := range ops {
-			switch op := raw.(type) {
-			case Write:
-				store = true
-			case IncMem:
-				return CallbackNode{}, false
-			case Alu:
-				binary = binary || op.Kind == Add || op.Kind == Sub
-			}
-		}
+	proof, ok := f.speculativeBody(n.Body)
+	if !ok {
+		return CallbackNode{}, false
 	}
 	// A transfer can still express an index in terms of an entry register.
 	// A data-dependent index requires per-read checks and a local rollback,
 	// which is safe only if this node has no writes.
 	n.Memory, n.Preflight = callbackBounds(n.Body, b.M, b.X)
-	if store && !n.Preflight {
+	if proof.Stores != 0 && !n.Preflight {
 		return CallbackNode{}, false
 	}
-	n.Memory.Body, n.Memory.Reads, n.Memory.Binary = count, reads, binary
+	n.Memory.Body, n.Memory.Reads, n.Memory.Binary = count, proof.Reads, proof.Binary
 	return n, true
 }

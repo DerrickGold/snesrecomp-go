@@ -255,7 +255,7 @@ func (g *Graph) callLoop(l *Loop, check *LoopCheck, recoverCuts, traversal bool,
 	if recoverCuts {
 		g.recover(p)
 	}
-	if !p.solveState() {
+	if !p.solveStateRounds(g.Policy.Rounds) {
 		return nil, "no-state-saving"
 	}
 	if traversal && !g.planTraversal(p, b.cycle, index) && (b.cycle || p.hasTable()) {
@@ -446,10 +446,7 @@ payload:
 		if resume == nil {
 			return b.stop(id, "continuation")
 		}
-		q.CallBytes = 2
-		if n.Site.Kind == "jsl" {
-			q.CallBytes++
-		}
+		q.CallBytes = ir.CallFrameAt(n.Last.Address, n.Site.Kind == "jsl").Bytes
 		if stack+q.CallBytes > maxStateStack {
 			return b.stop(id, "stack")
 		}
@@ -470,7 +467,7 @@ payload:
 	case q.Branch != nil:
 		if b.nonzero && x == 1 && q.Branch.Flag == ir.ZF && len(q.Body) > 0 {
 			test := q.Body[len(q.Body)-1]
-			if c, r, ok := immediateALU(test, ir.Compare); ok && c == 0 && r == ir.X && test[2].(ir.Alu).Width == 1 && test[2].(ir.Alu).Omit == 0 && !external {
+			if testOp, ok := immediateOp(test, ir.Compare); ok && testOp.Literal.Value == 0 && testOp.Reg.Reg == ir.X && testOp.ALU.Width == 1 && testOp.ALU.Omit == 0 && !external {
 				// Tentative until the forward token proof below has verified
 				// that every predecessor still holds the guarded entry X.
 				q.assumeX = true
@@ -628,7 +625,9 @@ func writeDelta(a, b []ir.Op, m, x uint8, memory bool) int {
 // Solve over the expanded graph, including call and return edges. The prior
 // header snapshot is observable on a failed iteration. Retry edges discard
 // all speculative definitions. Normal exits expose the full CPU state.
-func (p *StatePlan) solveState() bool {
+func (p *StatePlan) solveState() bool { return p.solveStateRounds(false) }
+
+func (p *StatePlan) solveStateRounds(rounds bool) bool {
 	t := make([]ir.StateVertex, len(p.Blocks))
 	branch := make([]ir.ContinuationState, len(p.Blocks))
 	x := p.Root.X
@@ -670,7 +669,11 @@ func (p *StatePlan) solveState() bool {
 			}
 		}
 	}
-	ir.SolveState(t)
+	solver := ir.NewStateSolver(t)
+	var dead [][]bool
+	if rounds {
+		dead = p.deadProducers(t, solver)
+	}
 	for i := range p.Blocks {
 		p.Blocks[i].Inputs, p.Blocks[i].Outputs = t[i].In, t[i].Out
 	}
@@ -689,11 +692,15 @@ func (p *StatePlan) solveState() bool {
 			m := e.M
 			step := ir.RegionStep(ins, live)
 			alone := ir.RegionStep(ins, local)
+			if dead != nil && dead[i][j] {
+				step.Ops = nil
+			} else {
+				live = e.Uses | (live &^ e.Defs)
+			}
 			result[j] = step.Ops
 			b.RemovedWrites += writeDelta(ins, step.Ops, m, x, p.Memory != nil)
 			b.CrossBlockWrites += writeDelta(alone.Ops, step.Ops, m, x, p.Memory != nil)
 			b.LocalWrites += e.Writes
-			live = e.Uses | (live &^ e.Defs)
 			local = e.Uses | (local &^ e.Defs)
 		}
 		b.Body = result
@@ -703,4 +710,52 @@ func (p *StatePlan) solveState() bool {
 		p.LocalWrites += b.LocalWrites
 	}
 	return p.LocalWrites > bits.OnesCount16(uint16(p.Outputs))
+}
+
+// deadProducers iterates whole-instruction erasure on private region copies.
+// Keep guest slots, address proofs, branch uses and all exit masks intact.
+// Partial rewrites are applied only after convergence, using the original
+// effects as a conservative bound. Each wave removes at least one slot.
+func (p *StatePlan) deadProducers(t []ir.StateVertex, solver *ir.StateSolver) [][]bool {
+	dead := make([][]bool, len(t))
+	for i, b := range p.Blocks {
+		dead[i] = make([]bool, len(b.Body))
+	}
+	var dirty []int
+	for {
+		dirty = dirty[:0]
+		for i, b := range p.Blocks {
+			live := t[i].Out
+			changed := false
+			for j := len(b.Body) - 1; j >= 0; j-- {
+				if dead[i][j] {
+					continue
+				}
+				e := b.effects[j]
+				if e.Defs != 0 && live&e.Defs == 0 && e.Stores == 0 && e.Stack.Width == 0 {
+					step := ir.RegionStep(b.Body[j], live)
+					if step.Changed && len(step.Ops) == 0 {
+						dead[i][j], changed = true, true
+						continue
+					}
+				}
+				live = e.Uses | (live &^ e.Defs)
+			}
+			if !changed {
+				continue
+			}
+			dirty = append(dirty, i)
+			t[i].Use, t[i].Def = 0, 0
+			for j, e := range b.effects {
+				if !dead[i][j] {
+					t[i].Use |= e.Uses &^ t[i].Def
+					t[i].Def |= e.Defs
+				}
+			}
+		}
+		if len(dirty) == 0 {
+			return dead
+		}
+		solver.Invalidate(dirty, 0)
+	}
 }

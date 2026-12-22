@@ -35,82 +35,35 @@ func programPort(w Write) bool {
 		a >= 0x4300 && end <= 0x437a && a>>4 == end>>4 && end&15 <= 10
 }
 
-func programRegister(r Reg) bool { return r == A || r == X || r == Y }
-
-// Check the actual def-use chain. The caller must guard live mode,
-// address ranges, the data bank and observers before any state changes.
+// Check hardware policy after resolving the SSA and register dependencies.
+// The caller must still guard the mapping and live widths before committing.
 func programStore(code [][]Op) (RegisterStore, int) {
-	var s RegisterStore
-	ops := code[0]
-	if len(ops) < 2 {
-		return s, 0
+	f, ok := StoredValueFacts(code)
+	if !ok || !programPort(f.Write) {
+		return RegisterStore{}, 0
 	}
-	var src Value
-	switch v := ops[0].(type) {
-	case ReadReg:
-		if !programRegister(v.Reg) || len(ops) != 2 {
-			return s, 0
+	s := RegisterStore{Reg: f.Reg, Width: f.Write.Width, Address: f.Write.Seg.Offset}
+	if f.Immediate {
+		if f.Literal.Value >= 1<<(8*s.Width) {
+			return RegisterStore{}, 0
 		}
-		s.Reg, src = v.Reg, v.Out
-	case ConstI:
-		if v.Width != 1 && v.Width != 2 || v.Value >= 1<<(8*v.Width) {
-			return s, 0
-		}
-		s.Constant, s.Width, src = v.Value, v.Width, v.Out
-	case Read:
-		a := v.Seg
-		if v.SitePC != 0 || v.SiteParameter != nil || a.Bank != nil || a.AddressParameter != nil ||
-			!(a.Kind == Direct && a.Offset < 0x100 || (a.Kind == WorkRAM || a.Kind == AbsoluteBank) && a.Offset < 0x2000) ||
-			a.Index != nil && *a.Index != X && *a.Index != Y || v.Width != 1 && v.Width != 2 {
-			return s, 0
-		}
-		s.Load = &RegisterLoad{Source: a}
-		s.Width, src = v.Width, v.Out
-	default:
-		return s, 0
+		s.Constant = f.Literal.Value
 	}
-	n := 1
-	ops = ops[1:]
-	if wr, ok := ops[0].(WriteReg); ok {
-		if s.Reg != "" || !programRegister(wr.Reg) || wr.Src != src || wr.Width != 0 && wr.Width != s.Width {
-			return s, 0
+	if f.Loaded {
+		r := f.Load.Read
+		if !f.Immediate && !registerSource(r) {
+			return RegisterStore{}, 0
 		}
-		if s.Load == nil {
-			s.Load = &RegisterLoad{}
-		}
-		s.Reg = wr.Reg
-		ops = ops[1:]
-		if len(ops) > 0 {
-			if nz, ok := ops[0].(SetNZ); ok {
-				if nz.Width != s.Width || nz.Src != src {
-					return s, 0
-				}
-				s.Load.NZ = true
-				ops = ops[1:]
-			}
-		}
-		if len(ops) == 0 {
-			if len(code) < 2 || len(code[1]) != 2 {
-				return s, 0
-			}
-			read, ok := code[1][0].(ReadReg)
-			if !ok || read.Reg != s.Reg {
-				return s, 0
-			}
-			n, src, ops = 2, read.Out, code[1][1:]
-		}
-	} else if s.Load != nil {
-		return s, 0
+		s.Load = &RegisterLoad{Source: r.Seg, NZ: f.Load.NZ}
 	}
-	if len(ops) != 1 {
-		return s, 0
-	}
-	w, ok := ops[0].(Write)
-	if !ok || w.Src != src || !programPort(w) || s.Width != 0 && s.Width != w.Width {
-		return s, 0
-	}
-	s.Width, s.Address = w.Width, w.Seg.Offset
-	return s, n
+	return s, f.Count
+}
+
+func registerSource(r Read) bool {
+	a := r.Seg
+	return r.SitePC == 0 && r.SiteParameter == nil && a.Bank == nil && a.AddressParameter == nil &&
+		(a.Kind == Direct && a.Offset < 0x100 || (a.Kind == WorkRAM || a.Kind == AbsoluteBank) && a.Offset < 0x2000) &&
+		(a.Index == nil || *a.Index == X || *a.Index == Y)
 }
 
 // PlanRegisterProgram never crosses a control edge or includes a transfer

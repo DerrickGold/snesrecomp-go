@@ -1,6 +1,9 @@
 package regions
 
-import "github.com/DerrickGold/snesrecomp-go/internal/ir"
+import (
+	"github.com/DerrickGold/snesrecomp-go/internal/ir"
+	"github.com/DerrickGold/snesrecomp-go/internal/ir/value"
+)
 
 // Displacements are relative to the start of this iteration. A non-affine
 // definition on any incoming path invalidates a subsequent use at the join.
@@ -114,10 +117,7 @@ func (p *StatePlan) planAffine(a *AddressPlan, events [][]addressEvent) bool {
 	if len(queue) != len(events) || checks != a.Checks {
 		return false
 	}
-	limit := 65535
-	if p.Root.X != 0 {
-		limit = 255
-	}
+	limit := int(value.Mask(ir.RegisterWidth(ir.X, p.Root.M, p.Root.X)))
 	var rom [bases]bool
 	var entry, iteration []AddressWindow
 	affine := false
@@ -182,28 +182,11 @@ func (p *StatePlan) indexStep(b StateNode, j int, op ir.Op) int {
 	if !ok || carry.Flag != ir.C {
 		return 0
 	}
-	math := b.Body[j-1]
-	if len(math) != 4 {
+	math, ok := ir.ImmediateFacts(b.Body[j-1])
+	width := ir.RegisterWidth(ir.X, p.Root.M, p.Root.X)
+	if !ok || math.NZ || math.Reg.Reg != ir.A || math.ALU.Width != width || math.Destination.Width != 0 && math.Destination.Width != width {
 		return 0
 	}
-	imm, ok1 := math[0].(ir.ConstI)
-	load, ok2 := math[1].(ir.ReadReg)
-	alu, ok3 := math[2].(ir.Alu)
-	dest, ok4 := math[3].(ir.WriteReg)
-	width := 2 - int(p.Root.X)
-	if !ok1 || !ok2 || !ok3 || !ok4 || load.Reg != ir.A || dest.Reg != ir.A || (dest.Width != 0 && dest.Width != width) ||
-		alu.Width != width || imm.Width != width || alu.Out == nil || dest.Src != *alu.Out || alu.LHS != load.Out || alu.RHS != imm.Out || imm.Out == load.Out {
-		return 0
-	}
-	delta := int(int16(imm.Value))
-	if width == 1 {
-		delta = int(int8(imm.Value))
-	}
-	if alu.Kind == ir.Add && carry.Value == 0 {
-		return delta
-	}
-	if alu.Kind == ir.Sub && carry.Value == 1 {
-		return -delta
-	}
-	return 0
+	delta, _ := math.Displacement(carry.Value)
+	return delta
 }

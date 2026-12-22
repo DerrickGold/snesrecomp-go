@@ -52,7 +52,7 @@ func (f RoutineFlow) fixedTripCount(i int) int {
 	if p.X > 1 {
 		return 0
 	}
-	mask := value.Mask(2 - int(p.X))
+	mask := value.Mask(IndexWidth(p.X))
 	if !known || v > mask {
 		return 0
 	}
@@ -109,29 +109,20 @@ func (f RoutineFlow) terminatedCopy() *LeafSummary {
 	if len(h[0]) != 3 || len(h[1]) != 3 || len(t[0]) != 2 || len(t[1]) != 1 || len(t[2]) != 1 {
 		return nil
 	}
-	load, a := h[0][0].(Read)
-	dst, d := h[0][1].(WriteReg)
-	nz, z := h[0][2].(SetNZ)
-	w := 2 - int(head.M)
-	if !a || !d || !z || load.Out.ID < 0 || load.Width != w || load.SitePC != 0 || load.SiteParameter != nil ||
-		dst.Reg != A || dst.Src != load.Out || dst.Width != w || nz.Src != load.Out || nz.Width != w {
+	l, a := LoadFacts(h[0])
+	load, dst := l.Read, l.Destination
+	w := AccumulatorWidth(head.M)
+	if !a || l.Immediate || !l.NZ || load.Out.ID < 0 || load.Width != w || load.SitePC != 0 || load.SiteParameter != nil || dst.Reg != A || dst.Width != w {
 		return nil
 	}
-	constant, c := h[1][0].(ConstI)
-	acc, r := h[1][1].(ReadReg)
-	if !c && !r {
-		constant, c = h[1][1].(ConstI)
-		acc, r = h[1][0].(ReadReg)
-	}
-	cmp, q := h[1][2].(Alu)
-	if !c || !r || !q || acc.Reg != A || acc.Out.ID < 0 || constant.Out.ID < 0 || acc.Out == constant.Out ||
-		constant.Width != w || constant.Value >= 1<<uint(w*8) ||
-		cmp.Width != w || cmp.Kind != Compare || cmp.Out != nil || cmp.LHS != acc.Out || cmp.RHS != constant.Out || cmp.Omit != 0 {
+	compare, q := CompareFacts(h[1])
+	constant, acc := compare.Literal, compare.Reg
+	if !q || !compare.Immediate || acc.Reg != A || acc.Out.ID < 0 || constant.Out.ID < 0 || constant.Width != w || constant.Value >= 1<<uint(w*8) || compare.ALU.Omit != 0 {
 		return nil
 	}
-	from, u := t[0][0].(ReadReg)
-	store, v := t[0][1].(Write)
-	if !u || !v || from.Reg != A || from.Out.ID < 0 || store.Src != from.Out || store.Width != w {
+	st, ok := StoreFacts(t[0])
+	store := st.Write
+	if !ok || st.Immediate || st.Source.Reg != A || st.Source.Out.ID < 0 || store.Width != w {
 		return nil
 	}
 	for _, s := range []SegRef{load.Seg, store.Seg} {
@@ -149,8 +140,8 @@ func (f RoutineFlow) terminatedCopy() *LeafSummary {
 		i.Reg != X && i.Reg != Y || j.Reg != X && j.Reg != Y {
 		return nil
 	}
-	cp := &TerminatedCopy{load.Seg, store.Seg, w, 2 - int(head.X), constant.Value}
-	final := [][]Op{{ConstI{Width: w, Value: constant.Value, Out: load.Out}, dst, nz}, h[1]}
+	cp := &TerminatedCopy{load.Seg, store.Seg, w, IndexWidth(head.X), constant.Value}
+	final := [][]Op{{ConstI{Width: w, Value: constant.Value, Out: load.Out}, dst, h[0][2]}, h[1]}
 	node := LeafNode{Copy: cp, PC: tail.PC, Body: final, Next: LeafReturn}
 	s := &LeafSummary{Graph: &LeafGraph{Nodes: []LeafNode{node}}, M: head.M, X: head.X, Long: ret.Long}
 	s.Memory.Body = 5

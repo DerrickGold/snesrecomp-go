@@ -46,28 +46,18 @@ func ClassifyCopyLoop(flow RoutineFlow, index int) (CopyLoop, bool) {
 		}
 		switch op := ins[0].(type) {
 		case Read:
-			if loaded != "" || len(ins) < 2 || len(ins) > 3 || (op.Width != 1 && op.Width != 2) {
+			load, valid := LoadFacts(ins)
+			reg := load.Destination
+			if !valid || loaded != "" || !IsGeneralRegister(reg.Reg) || reg.Width != 0 && reg.Width != op.Width {
 				return CopyLoop{}, false
-			}
-			reg, ok := ins[1].(WriteReg)
-			if !ok || reg.Src != op.Out || !IsGeneralRegister(reg.Reg) || (reg.Width != 0 && reg.Width != op.Width) {
-				return CopyLoop{}, false
-			}
-			if len(ins) == 3 {
-				nz, ok := ins[2].(SetNZ)
-				if !ok || nz.Src != op.Out || nz.Width != op.Width {
-					return CopyLoop{}, false
-				}
 			}
 			result.Source = op.Seg
 			result.Width = op.Width
 			loaded = reg.Reg
 		case ReadReg:
-			if stored || loaded == "" || op.Reg != loaded || len(ins) != 2 {
-				return CopyLoop{}, false
-			}
-			write, ok := ins[1].(Write)
-			if !ok || write.Src != op.Out || write.Width != result.Width {
+			s, ok := StoreFacts(ins)
+			write := s.Write
+			if !ok || stored || loaded == "" || op.Reg != loaded || write.Width != result.Width {
 				return CopyLoop{}, false
 			}
 			result.Destination = write.Seg
@@ -89,13 +79,8 @@ func ClassifyCopyLoop(flow RoutineFlow, index int) (CopyLoop, bool) {
 				return CopyLoop{}, false
 			}
 		case ConstI:
-			// The lowering of CPX/CPY with an immediate bound.
-			if len(ins) != 3 {
-				return CopyLoop{}, false
-			}
-			r, readOK := ins[1].(ReadReg)
-			cmp, cmpOK := ins[2].(Alu)
-			if !readOK || !cmpOK || (r.Reg != X && r.Reg != Y) || cmp.Kind != Compare || cmp.LHS != r.Out || cmp.RHS != op.Out || cmp.Out != nil {
+			f, valid := CompareFacts(ins)
+			if !valid || !f.Immediate || f.Reg.Reg != X && f.Reg.Reg != Y {
 				return CopyLoop{}, false
 			}
 		case Nop:

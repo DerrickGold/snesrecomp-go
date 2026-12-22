@@ -121,205 +121,44 @@ type Unit struct {
 	Vector, Reset, Host bool
 }
 
-// state is a set of the guest fields that can live in locals.
-type state uint16
+// state is a set of the guest fields that can live in locals. It is the
+// shared byte-level field set, with one bit for each accumulator half.
+type state = ir.FieldSet
 
 const (
-	sA state = 1 << iota // low byte of the accumulator
-	sB                   // high byte
-	sX
-	sY
-	sN
-	sZ
-	sC
-	sV
+	sA     = ir.FieldA // low byte of the accumulator
+	sB     = ir.FieldB // high byte
+	sX     = ir.FieldX
+	sY     = ir.FieldY
+	sN     = ir.FieldN
+	sZ     = ir.FieldZ
+	sC     = ir.FieldC
+	sV     = ir.FieldV
 	sRegs  = sA | sB | sX | sY
-	sNZ    = sN | sZ
-	sFlags = sNZ | sC | sV
+	sNZ    = ir.FieldNZ
+	sFlags = ir.FieldFlags
 	sAll   = sRegs | sFlags
 )
 
-func accumulator(m uint8) state {
-	if m != 0 {
-		return sA
-	}
-	return sA | sB
-}
-
-func register(r ir.Reg, m uint8) state {
-	switch r {
-	case ir.A:
-		return accumulator(m)
-	case ir.B:
-		return sB
-	case ir.X:
-		return sX
-	case ir.Y:
-		return sY
-	case ir.N:
-		return sN
-	case ir.ZF:
-		return sZ
-	case ir.C:
-		return sC
-	case ir.V:
-		return sV
-	}
-	return 0
-}
-
-func indexState(s ir.SegRef) state {
-	switch s.Kind {
-	case ir.DPIndirectX, ir.AbsoluteIndirectX:
-		return sX
-	case ir.StackRelativeIndirectY:
-		return sY
-	}
-	if s.Index != nil {
-		return register(*s.Index, 0)
-	}
-	return 0
-}
+func register(r ir.Reg, m uint8) state { return ir.RegisterFields(r, m) }
 
 // effects returns the cached state an operation reads and replaces at static
 // widths m and x. ok is false for anything a promoted body cannot contain.
+// Promotion starts from the original lowering, so composed operations and
+// bound parameters are errors here, although their data flow is known.
 func effects(raw ir.Op, m, x uint8) (use, def state, ok bool) {
 	switch op := raw.(type) {
-	case ir.Nop, ir.ConstI, ir.Goto, ir.Break:
-	case ir.Read:
-		use = indexState(op.Seg)
-	case ir.Write:
-		use = indexState(op.Seg)
-	case ir.ReadReg:
-		use = register(op.Reg, 0)
-		if op.Reg == ir.A {
-			use = accumulator(m)
-		}
+	case ir.ShiftRun, ir.ReadParameter:
+		return 0, 0, false
 	case ir.WriteReg:
-		def = register(op.Reg, m)
-	case ir.Alu:
-		switch op.Kind {
-		case ir.Add, ir.Sub:
-			use, def = sC, sFlags
-		case ir.Compare:
-			def = sNZ | sC
-		default:
-			def = sNZ
-		}
-	case ir.Shift:
-		def = sNZ | sC
-		if op.Kind == ir.ROL || op.Kind == ir.ROR {
-			use = sC
-		}
-	case ir.IncReg:
-		use = register(op.Reg, m)
-		def = use | sNZ
-	case ir.IncMem:
-		use, def = indexState(op.Seg), sNZ
-	case ir.BitTest:
-		use, def = accumulator(m), sZ
-		if !op.ZOnly {
-			def = sNZ | sV
-		}
-	case ir.BitSetMem:
-		use, def = indexState(op.Seg)|accumulator(m), sZ
-	case ir.BitClearMem:
-		use, def = indexState(op.Seg)|accumulator(m), sZ
-	case ir.SetFlag:
-		if op.Flag == ir.M || op.Flag == ir.XF {
-			return 0, 0, false
-		}
-		def = register(op.Flag, 0)
-	case ir.SetNZ:
-		def = sNZ
-	case ir.RepFlags:
-		def = packedFlags(op.Mask)
-	case ir.SepFlags:
-		def = packedFlags(op.Mask)
-		if op.Mask&0x10 != 0 && x == 0 {
-			use, def = use|sX|sY, def|sX|sY
-		}
-	case ir.ExchangeAccumulatorBytes:
-		use, def = sA|sB, sA|sB|sNZ
-	case ir.PushReg:
-		switch op.Reg {
-		case ir.P:
-			use = sFlags
-		case ir.A, ir.X, ir.Y:
-			use = register(op.Reg, m)
-		case ir.DB, ir.PB, ir.D:
-		default:
-			return 0, 0, false
-		}
-	case ir.PullReg:
-		switch op.Reg {
-		case ir.P:
-			def = sFlags
-		case ir.A, ir.X, ir.Y:
-			def = register(op.Reg, m) | sNZ
-		case ir.DB, ir.D:
-			def = sNZ
-		default:
-			return 0, 0, false
-		}
-	case ir.PushEffectiveAddress:
-	case ir.Transfer:
-		switch op.Source {
-		case ir.A:
-			use = sA
-			if op.Destination == ir.D || x == 0 {
-				use = sA | sB
-			}
-		case ir.X, ir.Y:
-			use = register(op.Source, 0)
-		case ir.S, ir.D:
-		default:
-			return 0, 0, false
-		}
-		switch op.Destination {
-		case ir.A:
-			def = accumulator(m) | sNZ
-			if op.Source == ir.D || op.Source == ir.S {
-				def = sA | sB | sNZ
-			}
-		case ir.X, ir.Y:
-			def = register(op.Destination, 0) | sNZ
-		case ir.D:
-			def = sNZ
-		case ir.S:
-			if op.Source == ir.A {
-				use = sA | sB
-			}
-		default:
-			return 0, 0, false
+		if op.Width != 0 {
+			return 0, 0, false // the writer assigns at the live width only
 		}
 	case ir.BlockMove:
 		if x != 0 {
-			return 0, 0, false
-		}
-		use, def = sA|sB|sX|sY, sA|sB|sX|sY
-	case ir.CondBranch:
-		use = register(op.Flag, 0)
-	case ir.IndirectGoto:
-		if op.Seg.Kind == ir.AbsoluteIndirectX {
-			use = sX
-		}
-	case ir.Call:
-	case ir.Return:
-	default:
-		return 0, 0, false
-	}
-	return use, def, true
-}
-
-func packedFlags(mask byte) (s state) {
-	for _, f := range []struct {
-		bit byte
-		s   state
-	}{{0x80, sN}, {0x40, sV}, {0x02, sZ}, {0x01, sC}} {
-		if mask&f.bit != 0 {
-			s |= f.s
+			return 0, 0, false // the move helper takes word indexes only
 		}
 	}
-	return s
+	e, ok := ir.FieldEffects(raw, m, x)
+	return e.Use, e.Def, ok
 }

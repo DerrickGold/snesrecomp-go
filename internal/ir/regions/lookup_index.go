@@ -15,7 +15,8 @@ func (v LookupIndex) maxIndex() uint32 { return v.Mask*v.Scale + v.OffsetMax }
 func (t *lookupTrace) arithmetic(op ir.Alu, a, b lookupValue) lookupValue {
 	out := lookupValue{width: op.Width}
 	clear := t.carryClear
-	if op.Kind == ir.Add || op.Kind == ir.Sub || op.Kind == ir.Compare {
+	fx, ok := ir.ALUFacts(op.Kind)
+	if !ok || fx.Flags.Has(ir.C) {
 		t.carryClear = false
 	}
 	if op.Width != 2 {

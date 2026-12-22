@@ -873,8 +873,9 @@ func EmitFunction(image rom.Image, bank byte, start uint16, entryM, entryX uint8
 				if instructionIndex == wordShuttle.pull {
 					lines = append(lines, "{ /* witnessed native return-word shuttle */", "uint16 _return_word_s = cpu->S;")
 				}
-				if instructionIndex > wordShuttle.push && returnWordGuardedStore(instruction) {
-					lines = append(lines, returnWordStoreGuard(instruction, pair.decoded.Key.M))
+				// Stores were proven in reverse order from the return.
+				if j := instructionIndex - wordShuttle.push; j > 0 && j <= len(wordShuttle.stores) {
+					lines = append(lines, returnWordStoreGuard(wordShuttle.stores[len(wordShuttle.stores)-j], pair.decoded.Key.M))
 				}
 			}
 			if wordShuttle == nil && len(instruction.DispatchEntries) == 0 {

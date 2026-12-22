@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"github.com/DerrickGold/snesrecomp-go/internal/ir"
+	"github.com/DerrickGold/snesrecomp-go/internal/ir/value"
 )
 
 // StreamReader summarizes only the terminal JSR of Call and its callee.
@@ -47,28 +48,25 @@ func (g *Graph) StreamReader(call int) *StreamReader {
 	if (len(head.Body) != 3 && len(head.Body) != 4) || len(head.Body[0]) == 0 {
 		return nil
 	}
-	ld, read := head.Body[0][0].(ir.Read)
+	ld, read := indexedStreamLoad(head.Body[0], head.Start.Address, p.Width)
 	inc, step := single[ir.IncReg](head.Body[1])
-	if !read || ld.Seg.Kind != ir.DPIndirectLong || ld.Seg.Offset > 255 || ld.Seg.Bank != nil ||
-		ld.Seg.Index == nil || *ld.Seg.Index != ir.Y || ld.Seg.AddressParameter != nil ||
-		ld.SiteParameter != nil || ld.SitePC != 0 && ld.SitePC != head.Start.Address ||
-		ld.Width != p.Width || !readerLoad(head.Body[0], ir.A, ld.Out, p.Width) ||
-		!step || inc != (ir.IncReg{Reg: ir.Y, Delta: p.Step}) {
+	if !read || !step || inc != (ir.IncReg{Reg: ir.Y, Delta: p.Step}) {
 		return nil
 	}
-	p.PointerDP = ld.Seg.Offset
-	p.LoadNZ = len(head.Body[0]) == 3
+	p.PointerDP = ld.Read.Seg.Offset
+	p.LoadNZ = ld.NZ
 	if p.Entry == p.Return && len(f.Members) == 1 && len(head.Body) == 3 {
 		return p
 	}
 
 	// Preserve the flag producer. A compare with zero still sets carry.
 	if len(head.Body) == 4 {
-		limit, reg, ok := immediateALU(head.Body[2], ir.Compare)
-		if !ok || reg != ir.Y || limit >= 1<<(8*p.IndexWidth) {
+		testFact, ok := immediateOp(head.Body[2], ir.Compare)
+		limit, reg := testFact.Literal.Value, testFact.Reg.Reg
+		if !ok || reg != ir.Y || limit > value.Mask(p.IndexWidth) {
 			return nil
 		}
-		cmp := head.Body[2][2].(ir.Alu)
+		cmp := testFact.ALU
 		if cmp.Width != p.IndexWidth || cmp.Omit != 0 || cmp.LHS == cmp.RHS {
 			return nil
 		}
@@ -92,15 +90,16 @@ func (g *Graph) StreamReader(call int) *StreamReader {
 		reload, advance = advance, reload
 		p.BankFirst = true
 	}
-	k, immediate := reload[0].(ir.ConstI)
+	reset, valid := ir.LoadFacts(reload)
+	k := reset.Literal
 	bank, update := single[ir.IncMem](advance)
-	if !immediate || k.Width != p.IndexWidth || k.Value >= 1<<(8*p.IndexWidth) ||
-		!readerLoad(reload, ir.Y, k.Out, p.IndexWidth) ||
+	if !valid || !reset.Immediate || k.Width != p.IndexWidth || k.Value > value.Mask(p.IndexWidth) ||
+		reset.Destination.Reg != ir.Y || reset.Destination.Width != 0 && reset.Destination.Width != p.IndexWidth ||
 		!update || bank != (ir.IncMem{Seg: ir.SegRef{Kind: ir.Direct, Offset: p.PointerDP + 2}, Width: 1, Delta: 1}) {
 		return nil
 	}
 	p.Wrap, p.WrapValue = true, uint16(k.Value)
-	p.WrapNZ = len(reload) == 3
+	p.WrapNZ = reset.NZ
 	return p
 }
 
@@ -132,7 +131,8 @@ func (g *Graph) readerFragment(call int) *StreamReader {
 		return nil
 	}
 	resume := &g.Nodes[r.To]
-	after := pc&0xff0000 | ((pc + 3) & 0xffff)
+	frame := ir.CallFrameAt(pc, false)
+	after := frame.Target()
 	if n.Exit.Edges[0].PC != after || n.Exit.Edges[0].M != m || n.Exit.Edges[0].X != x ||
 		resume.Owner != n.Owner || !sameStatus(n, resume, true) ||
 		resume.Start != (ir.HandlerKey{Address: after, M: m, X: x}) {
@@ -162,7 +162,7 @@ func (g *Graph) readerFragment(call int) *StreamReader {
 		return nil
 	}
 	return &StreamReader{Call: call, Entry: s.Entry, Resume: r.To, Fragment: r.Fragment, Return: f.Returns[0],
-		Width: 2 - int(m), IndexWidth: 2 - int(x), Step: 1, ReturnWord: uint16(pc + 2), M: m, X: x}
+		Width: ir.AccumulatorWidth(m), IndexWidth: ir.IndexWidth(x), Step: 1, ReturnWord: frame.Word, M: m, X: x}
 }
 
 func (g *Graph) readerNode(id int) bool {
@@ -175,17 +175,10 @@ func (g *Graph) readerNode(id int) bool {
 }
 
 // An earlier dead-flag pass may erase the now-overwritten load flags.
-func readerLoad(ins []ir.Op, reg ir.Reg, value ir.Value, width int) bool {
-	if len(ins) != 2 && len(ins) != 3 {
-		return false
-	}
-	w, ok := ins[1].(ir.WriteReg)
-	if !ok || w.Reg != reg || w.Src != value || w.Width != 0 && w.Width != width {
-		return false
-	}
-	if len(ins) == 2 {
-		return true
-	}
-	nz, ok := ins[2].(ir.SetNZ)
-	return ok && nz.Src == value && nz.Width == width
+func indexedStreamLoad(ins []ir.Op, pc uint32, width int) (ir.LoadFact, bool) {
+	f, ok := ir.LoadFacts(ins)
+	r, w := f.Read, f.Destination
+	return f, ok && !f.Immediate && w.Reg == ir.A && (w.Width == 0 || w.Width == width) &&
+		r.Seg.Kind == ir.DPIndirectLong && r.Seg.Offset <= 255 && r.Seg.Bank == nil && r.Seg.Index != nil && *r.Seg.Index == ir.Y &&
+		r.Seg.AddressParameter == nil && r.SiteParameter == nil && (r.SitePC == 0 || r.SitePC == pc) && r.Width == width
 }

@@ -97,31 +97,25 @@ func highBitTest(body [][]Op, counter SegRef) bool {
 }
 
 func beamCompare(ops []Op, reg, flag Reg, target *BeamWait) bool {
-	if len(ops) != 3 {
+	f, ok := CompareFacts(ops)
+	if !ok || f.RegisterFirst || f.Reg.Reg != reg || f.ALU.Width != 1 || f.ALU.Omit.Has(flag) {
 		return false
 	}
-	r, a := ops[1].(ReadReg)
-	cmp, b := ops[2].(Alu)
-	if !a || !b || r.Reg != reg || cmp.Kind != Compare || cmp.Width != 1 ||
-		cmp.Out != nil || cmp.Omit.Has(flag) || r.Out != cmp.LHS || cmp.LHS == cmp.RHS {
+	if f.Immediate {
+		if f.Literal.Value > 255 {
+			return false
+		}
+		v := uint8(f.Literal.Value)
+		target.Equal = &v
+		return true
+	}
+	s := f.Read.Seg
+	if f.Read.SitePC != 0 || f.Read.SiteParameter != nil || s.Index != nil || s.AddressParameter != nil || s.Bank != nil {
 		return false
 	}
-	switch rhs := ops[0].(type) {
-	case ConstI:
-		if rhs.Width == 1 && rhs.Out == cmp.RHS && rhs.Value <= 255 {
-			v := uint8(rhs.Value)
-			target.Equal = &v
-			return true
-		}
-	case Read:
-		s := rhs.Seg
-		if rhs.Width == 1 && rhs.Out == cmp.RHS && rhs.SitePC == 0 && rhs.SiteParameter == nil &&
-			s.Index == nil && s.AddressParameter == nil && s.Bank == nil &&
-			(s.Kind == AbsoluteBank && s.Offset < 0x2000 || s.Kind == Direct && s.Offset < 0x100 ||
-				s.Kind == WorkRAM && s.Offset < 0x20000) {
-			target.EqualRead = &s
-			return true
-		}
+	if s.Kind == AbsoluteBank && s.Offset < 0x2000 || s.Kind == Direct && s.Offset < 0x100 || s.Kind == WorkRAM && s.Offset < 0x20000 {
+		target.EqualRead = &s
+		return true
 	}
 	return false
 }

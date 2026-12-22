@@ -16,7 +16,10 @@ type RegionEffect struct {
 // are unconditional WRAM for a long read. Keep site-sensitive reads out.
 func regionAddress(r Read) bool {
 	if r.Seg.Kind == Long {
-		if r.Seg.Bank == nil || (*r.Seg.Bank != 0x7e && *r.Seg.Bank != 0x7f) || r.Seg.Offset >= 0x10000 {
+		if r.Seg.Bank == nil || r.Seg.Offset >= 0x10000 {
+			return false
+		}
+		if _, ok := FullWorkRAMBank(*r.Seg.Bank); !ok {
 			return false
 		}
 		r.Seg.Kind = WorkRAM
@@ -39,14 +42,14 @@ func regionEffects(op Op) (ContinuationState, ContinuationState) {
 	case Read, Write, IncMem:
 		e, _ := scalarEffects(op)
 		return e.index, e.write
-	case ExchangeAccumulatorBytes:
-		return ChangedA, ChangedA | ChangedN | ChangedZ
+	case ExchangeAccumulatorBytes, Nop:
+		e, _ := FieldEffects(op, unknownMode, unknownMode)
+		read, _, write := e.whole()
+		return read, write
 	case RepFlags, SepFlags:
 		// REP/SEP first rebuild P from the live mirrors. Region lowering
 		// accepts only M changes, and requires the original M at each exit.
 		return ChangedN | ChangedZ | ChangedC | ChangedV, statePN | statePZ | statePC | statePV
-	case Nop:
-		return 0, 0
 	case PushReg, PullReg:
 		p, _ := CallStackOp([]Op{v})
 		read, write := p.effects()
@@ -142,11 +145,7 @@ func regionInstruction(ins []Op, m, x uint8, policy regionAccessPolicy) (RegionE
 		return e, false
 	}
 	if p, ok := CallStackOp(ins); ok {
-		width := 2 - int(x)
-		if p.Reg == A {
-			width = 2 - int(m)
-		}
-		if p.Width != width {
+		if p.Width != RegisterWidth(p.Reg, m, x) {
 			return e, false
 		}
 		e.Stack = p
@@ -154,20 +153,19 @@ func regionInstruction(ins []Op, m, x uint8, policy regionAccessPolicy) (RegionE
 		if len(ins) != 1 {
 			return e, false
 		}
-		switch v := ins[0].(type) {
-		case RepFlags:
-			if v.Mask != 0x20 || x != 0 && !traversal {
+		if change, ok := StatusFacts(ins[0]); ok {
+			// Only M may change. SEP can also name an X that is set already.
+			redundantX := traversal && x == 1 && change.Set && change.Mask == 0x30
+			if change.Mask != 0x20 && !redundantX || x != 0 && !traversal {
 				return e, false
 			}
-			e.NextM = 0
-		case SepFlags:
-			if v.Mask != 0x20 && !(traversal && x == 1 && v.Mask == 0x30) || x != 0 && !traversal {
+			e.NextM, _ = change.Widths(m, x)
+		} else {
+			switch ins[0].(type) {
+			case ExchangeAccumulatorBytes, Nop:
+			default:
 				return e, false
 			}
-			e.NextM = 1
-		case ExchangeAccumulatorBytes, Nop:
-		default:
-			return e, false
 		}
 	}
 	for _, op := range ins {
@@ -180,22 +178,17 @@ func regionInstruction(ins []Op, m, x uint8, policy regionAccessPolicy) (RegionE
 		e.Uses |= use &^ e.Defs
 		e.Defs |= def
 		e.Writes += fieldCount(CPUFields(def))
-		var seg SegRef
-		switch v := op.(type) {
-		case Read:
-			seg = v.Seg
-		case Write:
+		seg, width, _, write := MemoryOperand(op)
+		if write {
 			// The small rollback log encodes only low WRAM stores.
-			if policy != memoryAccess && (v.Seg.Kind == Long || v.Seg.Offset > 0x2000-uint32(v.Width)) {
+			if policy != memoryAccess && (seg.Kind == Long || seg.Offset > 0x2000-uint32(width)) {
 				return e, false
 			}
-			seg = v.Seg
 			e.Stores++
-		case IncMem:
-			seg = v.Seg
-			e.Stores++
-		case Alu:
-			e.Decimal = e.Decimal || v.Kind == Add || v.Kind == Sub
+		}
+		if v, ok := op.(Alu); ok {
+			f, _ := ALUFacts(v.Kind)
+			e.Decimal = e.Decimal || f.Decimal
 		}
 		if seg.Kind == AbsoluteBank || seg.Kind == DPIndirect {
 			e.CheckDB = true

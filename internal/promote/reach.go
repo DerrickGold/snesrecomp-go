@@ -339,9 +339,30 @@ func (t *tracer) usually(r *routine, i int, back, mx uint8) uint8 {
 // ignores says the code from a block on sets the given widths before anything
 // depends on them. It gives up after some blocks.
 func (t *tracer) ignores(r *routine, i int, widths uint8, limit int) bool {
+	return t.ignoresBehind(r, i, widths, limit, nil)
+}
+
+// ignoreStep is one question ignores asks. Its answer depends on nothing else.
+type ignoreStep struct {
+	r      *routine
+	block  int
+	widths uint8
+	limit  int
+}
+
+// ignoresBehind carries the questions that are still open. A call looks at
+// the first block of its target with a budget of its own, so routines whose
+// first blocks call each other would ask the same question for ever. Meeting
+// an open one again means no path through it sets the widths: unknown.
+func (t *tracer) ignoresBehind(r *routine, i int, widths uint8, limit int, open []ignoreStep) bool {
 	if widths == 0 {
 		return true
 	}
+	step := ignoreStep{r, i, widths, limit}
+	if slices.Contains(open, step) {
+		return false
+	}
+	open = append(open, step)
 	b := &r.Blocks[i]
 	if limit == 0 || b.Barrier != "" || b.Table != nil {
 		return false
@@ -359,10 +380,10 @@ func (t *tracer) ignores(r *routine, i int, widths uint8, limit int) bool {
 	}
 	if op, ok := b.call(); ok {
 		to := t.lookup(op)
-		return to != nil && len(to.Blocks) > 0 && t.ignores(to, to.Entry, widths, 1)
+		return to != nil && len(to.Blocks) > 0 && t.ignoresBehind(to, to.Entry, widths, 1, open)
 	}
 	for _, to := range b.Next {
-		if to.Target < 0 || !t.ignores(r, to.Target, widths, limit-1) {
+		if to.Target < 0 || !t.ignoresBehind(r, to.Target, widths, limit-1, open) {
 			return false
 		}
 	}
@@ -543,11 +564,8 @@ func (t *tracer) visit(r *routine) {
 			next := facts{seen: true, depth: f.depth, free: f.free, home: f.home, db: f.db, d: f.d, pushed: slices.Clone(f.pushed), carry: -1, traced: true}
 			next.widen(to.M, to.X)
 			if old.seen {
-				next.db, next.d = old.db.joinBank(f.db), old.d.joinPage(f.d)
+				next.joinBases(&old)
 				next.depth, next.free, next.home = old.depth, old.free, old.home
-				if !slices.Equal(old.pushed, f.pushed) {
-					next.pushed = nil
-				}
 			}
 			if !old.seen || next.db != old.db || next.d != old.d || len(next.pushed) != len(old.pushed) {
 				in[to.Target] = next

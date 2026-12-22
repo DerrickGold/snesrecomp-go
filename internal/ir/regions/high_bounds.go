@@ -1,6 +1,9 @@
 package regions
 
-import "github.com/DerrickGold/snesrecomp-go/internal/ir"
+import (
+	"github.com/DerrickGold/snesrecomp-go/internal/ir"
+	"github.com/DerrickGold/snesrecomp-go/internal/ir/value"
+)
 
 // IndexBounds returns inclusive X maxima keyed by (node, instruction) for
 // accesses with 16-bit indices. The consumer must guarantee a single entry,
@@ -29,13 +32,7 @@ func (p *Program) IndexBounds(members []int, entry int) map[[2]int]uint32 {
 		}
 		if old, ok := states[id]; ok {
 			for i, v := range old {
-				if in[i].lo < v.lo {
-					v.lo = 0
-				}
-				if in[i].hi > v.hi {
-					v.hi = 0xffff
-				}
-				in[i] = v
+				in[i] = v.Widen(in[i], 2)
 			}
 			if old == in {
 				return
@@ -81,15 +78,16 @@ func (p *Program) IndexBounds(members []int, entry int) map[[2]int]uint32 {
 	return result
 }
 
-type wordRange struct{ lo, hi uint32 }
-type indexState [3]wordRange
+// indexState holds A, X and Y as whole words. It tracks intervals only, and
+// drops congruence and gaps at every step, although Widen would settle them.
+type indexState [3]value.Bounds
 
 func unknownIndices() indexState {
-	all := wordRange{0, 0xffff}
+	all := value.Below(2)
 	return indexState{all, all, all}
 }
 
-func (s *indexState) field(r ir.Reg) *wordRange {
+func (s *indexState) field(r ir.Reg) *value.Bounds {
 	switch r {
 	case ir.A:
 		return &s[0]
@@ -108,21 +106,17 @@ func (n *Node) refineCompare(edge int, out indexState) indexState {
 	if !ok || n.StateBarrier || n.Site != nil || n.Boundary != "" || n.Exit.Opaque || len(n.Body) < 2 || b.Flag != ir.C || b.TakeIf < 0 || b.TakeIf > 1 {
 		return out
 	}
-	ins := n.Body[len(n.Body)-2]
-	c, r, ok := immediateALU(ins, ir.Compare)
-	if !ok || c == 0 || c > 0xffff || out.field(r) == nil {
+	f, ok := ir.CompareFacts(n.Body[len(n.Body)-2])
+	if !ok || f.RegisterFirst {
 		return out
 	}
-	a := ins[2].(ir.Alu)
-	if a.Width != 2 || a.Omit != 0 || a.LHS == a.RHS {
+	src, ok := f.FlagSource()
+	r := out.field(src.Reg)
+	if !ok || r == nil || src.Width != 2 || src.Bound == 0 {
 		return out
 	}
-	// Next is [fall through, taken]. C is clear exactly on the < path.
-	if edge != b.TakeIf {
-		*out.field(r) = wordRange{0, c - 1}
-	} else {
-		*out.field(r) = wordRange{c, 0xffff}
-	}
+	// Next is [fall through, taken]. The comparison alone supplies the bound.
+	*r = src.Refine(value.Below(2), b.Flag, b.FlagOn(edge == 1)).Interval()
 	return out
 }
 
@@ -130,7 +124,7 @@ func (b *ExpressionBlock) bounds(s indexState, x uint8, result map[[2]int]uint32
 	if b == nil {
 		return unknownIndices()
 	}
-	values := make([]wordRange, len(b.Values))
+	values := make([]value.Bounds, len(b.Values))
 	for i, e := range b.Values {
 		if e.Op == "opaque" {
 			return unknownIndices()
@@ -146,40 +140,36 @@ func (b *ExpressionBlock) bounds(s indexState, x uint8, result map[[2]int]uint32
 		// Several accesses in a fused instruction share one window. Never let
 		// a smaller bound mask an unknown maximum from another access.
 		k := [2]int{b.Node, e.Instruction}
-		high := values[e.Args[len(e.Args)-1]].hi
+		high := values[e.Args[len(e.Args)-1]].Max
 		result[k] = max(result[k], high)
 	}
 	return s
 }
 
-func (e Expression) interval(values []wordRange, s indexState) wordRange {
-	all := wordRange{0, 0xffff}
+func (e Expression) interval(values []value.Bounds, s indexState) value.Bounds {
+	all := value.Below(2)
 	if e.Op == "input" {
 		if r := s.field(e.Reg); r != nil {
 			return *r
 		}
 		if e.Reg == ir.DF {
-			return wordRange{}
+			return value.Bounds{}
 		}
 		if e.Reg == ir.C {
-			return wordRange{0, 1}
+			return value.Bounds{Max: 1}
 		}
 	}
 	if e.Op == "const" && e.Immediate >= 0 && e.Immediate <= 0xffff {
-		v := uint32(e.Immediate)
-		if e.Width == 1 {
-			v &= 255
-		}
-		return wordRange{v, v}
+		return value.Exactly(uint32(e.Immediate) & value.Mask(e.Width)).Interval()
 	}
 	if e.Op == "flag" && e.Reg == ir.C {
-		return wordRange{0, 1}
+		return value.Bounds{Max: 1}
 	}
 	if e.Width == 1 {
 		if e.Op == "assign" && e.Reg == ir.A { // B is preserved
 			return all
 		}
-		return wordRange{0, 255}
+		return value.Below(1)
 	}
 	if e.Width != 2 || len(e.Args) == 0 {
 		return all
@@ -189,41 +179,27 @@ func (e Expression) interval(values []wordRange, s indexState) wordRange {
 	case "assign", "transfer":
 		return a
 	case "increment":
-		return wrapped(int(a.lo)+e.Immediate, int(a.hi)+e.Immediate)
-	case "lsr":
-		return wordRange{a.lo >> e.Immediate, a.hi >> e.Immediate}
-	case "asl":
-		return wrapped(int(a.lo)<<e.Immediate, int(a.hi)<<e.Immediate)
+		return value.Sum(a, value.Exactly(uint32(e.Immediate)&0xffff), 0, 2).Interval()
+	case "lsr", "asl":
+		return ir.ShiftBounds(ir.ShiftKind(e.Op), 2, e.Immediate, a).Interval()
 	}
 	if len(e.Args) < 2 {
 		return all
 	}
-	b := values[e.Args[1]]
-	switch e.Op {
-	case "and":
-		return wordRange{0, min(a.hi, b.hi)}
-	case "xor":
-		if b.lo == 0xffff {
-			return wordRange{0xffff - a.hi, 0xffff - a.lo}
-		}
-	case "add", "sub":
-		if values[e.Args[3]].hi != 0 {
+	carry := int8(-1)
+	decimal := false
+	if fx, ok := ir.ALUFacts(ir.AluKind(e.Op)); ok && fx.CarryIn {
+		if len(e.Args) != 4 {
 			return all
 		}
-		carry := values[e.Args[2]]
-		if e.Op == "sub" {
-			b = wordRange{0xffff - b.hi, 0xffff - b.lo}
+		decimal = values[e.Args[3]].Max != 0
+		c := values[e.Args[2]]
+		if c.Max > 1 {
+			return all
 		}
-		return wrapped(int(a.lo+b.lo+carry.lo), int(a.hi+b.hi+carry.hi))
+		if c.Known() {
+			carry = int8(c.Min)
+		}
 	}
-	return all
-}
-
-// Keep a modular interval only when both endpoints wrap the same number
-// of times. For example [ff00,ffff]+0100 yields [0000,00ff].
-func wrapped(lo, hi int) wordRange {
-	if lo>>16 != hi>>16 {
-		return wordRange{0, 0xffff}
-	}
-	return wordRange{uint32(lo) & 0xffff, uint32(hi) & 0xffff}
+	return ir.ArithmeticBounds(ir.AluKind(e.Op), 2, a, values[e.Args[1]], carry, decimal).Interval()
 }

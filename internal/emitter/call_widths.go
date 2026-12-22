@@ -38,14 +38,10 @@ func (w *blockCallWidths) stepTuned(ops []ir.Op) {
 func (w *blockCallWidths) step(ops []ir.Op) {
 	for _, operation := range ops {
 		switch op := operation.(type) {
-		case ir.RepFlags:
-			mask := op.Mask & callWidthMask
-			w.known |= mask
-			w.set &^= mask
-		case ir.SepFlags:
-			mask := op.Mask & callWidthMask
-			w.known |= mask
-			w.set |= mask
+		case ir.RepFlags, ir.SepFlags:
+			change, _ := ir.StatusFacts(op)
+			w.known |= change.Mask & callWidthMask
+			w.set = change.Apply(w.set) & callWidthMask
 		case ir.ConstI, ir.ReadReg, ir.Alu, ir.Shift, ir.BitTest, ir.SetNZ,
 			ir.ExchangeAccumulatorBytes, ir.Nop:
 			// These operations leave the M and X mirrors alone.

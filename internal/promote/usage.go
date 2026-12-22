@@ -113,17 +113,18 @@ func (r *routine) countRAM(within []float64, runs float64, lines, hardware map[u
 				return
 			}
 			to, unit := lines, uint32(RAMLine)
-			switch bank := first >> 16; {
-			case bank == 0x7e || bank == 0x7f:
-				first, last = first-0x7e0000, last-0x7e0000
-			case bank&0x7f < 0x40 && first&0xffff < 0x2000:
-				first, last = first&0xffff, first&0xffff+(last-first)
-			case bank&0x7f < 0x40 && first&0xffff < 0x8000:
-				first, last = first&0xffff, first&0xffff+(last-first)
+			bank := byte(first >> 16)
+			window, _ := ir.WorkRAMBank(bank)
+			start, ram := window.Address(first & 0xffff)
+			switch {
+			case ram:
+			case ir.SystemBank(bank) && first&0xffff < 0x8000:
+				start = first & 0xffff
 				to, unit = hardware, HardwarePage
 			default:
 				return
 			}
+			first, last = start, start+(last-first)
 			line := to[first/unit]
 			if line == nil {
 				line = &RAMUse{First: first / unit * unit}

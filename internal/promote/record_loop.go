@@ -52,17 +52,9 @@ func (r *routine) recordLoop(site int, rec *recordSpan, users map[*Instr]bool) b
 				valid = false
 				return
 			}
-			switch v := op.(type) {
-			case ir.BlockMove, ir.Break:
+			if change := ir.AddressChanges(op); change.Barrier || change.DataBank {
 				valid = false
-			case ir.PullReg:
-				if v.Reg == ir.DB {
-					valid = false
-				}
-			case ir.WriteReg:
-				if v.Reg == ir.DB {
-					valid = false
-				}
+				return
 			}
 			if def&register(rec.index, 0) != 0 {
 				step, ok := ir.IndexDelta(op, rec.index)
@@ -73,7 +65,7 @@ func (r *routine) recordLoop(site int, rec *recordSpan, users map[*Instr]bool) b
 				delta++
 			}
 			if seg, width, ok := operand(op); ok {
-				if _, read := op.(ir.Read); read && users[ins] && delta == 0 {
+				if _, read := ir.IndexedBankRead(op); read && users[ins] && delta == 0 {
 					return
 				}
 				p, known := at.classify(seg, width)

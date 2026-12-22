@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/DerrickGold/snesrecomp-go/internal/ir"
+	"github.com/DerrickGold/snesrecomp-go/internal/ir/value"
 )
 
 // MemoryPlan describes a complete local cycle. Its windows bound all
@@ -156,7 +157,7 @@ func (g *Graph) memoryLoop(l *Loop, claimed []bool) (*StatePlan, string) {
 	facts := p.indexInputs()
 	bounds := p.memoryBounds(facts, l.Check, g.Policy.Countdown && g.Policy.allow(p.Root))
 	p.exitState(g)
-	if !p.solveState() {
+	if !p.solveStateRounds(g.Policy.Rounds) {
 		return nil, "no-net-writes"
 	}
 	if miss := p.memoryWindows(bounds, facts, l.Check); miss != "" {
@@ -212,7 +213,7 @@ func (p *StatePlan) memoryBounds(facts []indexFacts, check *LoopCheck, dynamic b
 		return bounds
 	}
 	end := len(b.Body) - 1
-	limit := uint32(0xffff) >> (8 * p.Root.X)
+	limit := value.Mask(ir.IndexWidth(p.Root.X))
 	if count, ok := single[ir.IncMem](b.Body[end]); ok && b.Branch.Flag == ir.ZF && count.Seg.Kind == ir.Direct && count.Seg.Index == nil && len(p.Blocks) == 1 && p.Root.X == 0 {
 		if c := p.directCounter(count); c != nil && p.StackBytes == 0 {
 			p.Memory.Counter = c
@@ -221,10 +222,11 @@ func (p *StatePlan) memoryBounds(facts []indexFacts, check *LoopCheck, dynamic b
 		}
 		return bounds
 	}
-	cmp, r, compare := immediateALU(b.Body[end], ir.Compare)
+	testFact, compare := immediateOp(b.Body[end], ir.Compare)
+	cmp, r := testFact.Literal.Value, testFact.Reg.Reg
 	if compare {
-		op := b.Body[end][2].(ir.Alu)
-		if cmp == 0 || cmp > limit || op.Width != 2-int(p.Root.X) || op.Omit != 0 {
+		op := testFact.ALU
+		if cmp == 0 || cmp > limit || op.Width != ir.IndexWidth(p.Root.X) || op.Omit != 0 {
 			return bounds
 		}
 		end--
@@ -417,14 +419,11 @@ func (p *StatePlan) memoryWindows(bounds map[ir.Reg]memoryBound, facts []indexFa
 				w := TraversalWindow{Kind: s.Kind, Index: v.entry, First: s.Offset, End: s.Offset + uint32(width) + v.extra, Write: write}
 				switch s.Kind {
 				case ir.Long:
-					switch *s.Bank {
-					case 0x7e, 0x7f:
+					if ram, ok := ir.FullWorkRAMBank(*s.Bank); ok {
 						w.Kind = ir.WorkRAM
-						if *s.Bank == 0x7f {
-							w.First += 0x10000
-							w.End += 0x10000
-						}
-					default:
+						w.First += ram.Base
+						w.End += ram.Base
+					} else {
 						if write || !highTable(s) {
 							return reject("long-address")
 						}
@@ -535,19 +534,14 @@ func (p *StatePlan) directCounter(count ir.IncMem) *MemoryCounter {
 	stores := 0
 	for _, ops := range b.Body[:len(b.Body)-1] {
 		for _, op := range ops {
-			var s ir.SegRef
-			switch v := op.(type) {
-			case ir.Write:
-				if v.Seg.Kind != ir.AbsoluteBank || v.Seg.Index == nil {
+			s, _, read, write := plannedAccess(op)
+			switch {
+			case write:
+				if read || s.Kind != ir.AbsoluteBank || s.Index == nil {
 					return nil
 				}
 				stores++
-				s = v.Seg
-			case ir.IncMem:
-				return nil
-			case ir.Read:
-				s = v.Seg
-			default:
+			case !read:
 				changes := ir.RegionIndexWrites(op)
 				if changes == 0 {
 					continue

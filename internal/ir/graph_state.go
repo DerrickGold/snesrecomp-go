@@ -13,7 +13,16 @@ type StateVertex struct {
 // call contexts. Ordinary blocks start fully live. Private copies start with
 // only the fields their exit contracts expose. Each input edge sees the union of all
 // possible continuations, including public entries and exceptional exits.
-func SolveState(v []StateVertex) {
+func SolveState(v []StateVertex) { NewStateSolver(v) }
+
+// StateSolver retains reverse edges across transfer edits. The caller owns
+// the vertices. Build a new solver if the topology changes.
+type StateSolver struct {
+	vertices []StateVertex
+	incoming [][]int
+}
+
+func NewStateSolver(v []StateVertex) *StateSolver {
 	incoming := make([][]int, len(v))
 	work := make([]int, len(v))
 	queued := make([]bool, len(v))
@@ -23,6 +32,37 @@ func SolveState(v []StateVertex) {
 			incoming[dst] = append(incoming[dst], i)
 		}
 	}
+	s := &StateSolver{vertices: v, incoming: incoming}
+	s.solve(work, queued)
+	return s
+}
+
+// Invalidate recomputes the reverse closure, leaving unrelated solutions
+// intact. Reset even unchanged predecessors to the initial lattice bound.
+// A cycle can otherwise support a stale fact after its last use disappears.
+func (s *StateSolver) Invalidate(dirty []int, initial ContinuationState) {
+	queued := make([]bool, len(s.vertices))
+	work := make([]int, 0, len(dirty))
+	enqueue := func(i int) {
+		if !queued[i] {
+			work = append(work, i)
+			queued[i] = true
+			s.vertices[i].In = initial
+		}
+	}
+	for _, i := range dirty {
+		enqueue(i)
+	}
+	for j := 0; j < len(work); j++ {
+		for _, i := range s.incoming[work[j]] {
+			enqueue(i)
+		}
+	}
+	s.solve(work, queued)
+}
+
+func (s *StateSolver) solve(work []int, queued []bool) {
+	v, incoming := s.vertices, s.incoming
 	for len(work) > 0 {
 		i := work[len(work)-1]
 		work = work[:len(work)-1]
@@ -104,9 +144,11 @@ func (f RoutineFlow) rewriteState(blocked []bool, price bool, accept func(int, i
 		facts = make([]StateFacts, len(f.Blocks))
 	}
 	edits := make([][]StateRewrite, len(f.Blocks))
+	v := f.stateVertices(blocked)
+	solver := NewStateSolver(v)
+	var dirty []int
 	for pass := 0; ; pass++ {
-		v := f.scalarGraph(blocked, edits)
-		changed := false
+		dirty = dirty[:0]
 		for i, b := range f.Blocks {
 			if iterate {
 				facts[i].In, facts[i].Out = v[i].In, v[i].Out
@@ -180,11 +222,18 @@ func (f RoutineFlow) rewriteState(blocked []bool, price bool, accept func(int, i
 				if len(step.Ops) == 0 {
 					info.Erased++
 				}
-				changed = true
+				if len(dirty) == 0 || dirty[len(dirty)-1] != i {
+					dirty = append(dirty, i)
+				}
 			}
 		}
-		if !iterate || !changed {
+		if len(dirty) == 0 {
 			return edits, facts
 		}
+		for _, i := range dirty {
+			t, _ := f.stateTransfer(i, edits[i])
+			v[i].Use, v[i].Def = t.use, t.kill
+		}
+		solver.Invalidate(dirty, stateAll)
 	}
 }

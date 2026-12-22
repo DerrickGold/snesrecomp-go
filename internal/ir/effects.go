@@ -48,6 +48,18 @@ type RegisterEffect struct {
 	FullNZ              bool // replaces both the N/Z mirrors and the corresponding bits of P
 }
 
+// ReplacesPackedNZ reports a scalar operation that writes N and Z into the
+// packed P byte together with the live mirrors. Arithmetic, compares, shifts
+// and increments update the mirrors alone and leave the old packed bits
+// visible. Pulls and status operations are stack and status effects.
+func ReplacesPackedNZ(raw Op) bool {
+	switch raw.(type) {
+	case SetNZ, Transfer:
+		return true
+	}
+	return false
+}
+
 // IsGeneralRegister identifies the accumulator and the two index registers.
 func IsGeneralRegister(reg Reg) bool { return reg == A || reg == X || reg == Y }
 
@@ -64,12 +76,10 @@ func LocalRegisterEffect(operation Op) (RegisterEffect, bool) {
 		return RegisterEffect{}, (op.Width == 1 || op.Width == 2) &&
 			(op.Kind == ASL || op.Kind == LSR || op.Kind == ROL || op.Kind == ROR)
 	case Alu:
-		switch op.Kind {
-		case Add, Sub, Compare, And, Or, Xor:
-			return RegisterEffect{}, op.Width == 1 || op.Width == 2
-		}
+		_, ok := ALUFacts(op.Kind)
+		return RegisterEffect{}, ok && (op.Width == 1 || op.Width == 2)
 	case Transfer:
-		return RegisterEffect{Source: op.Source, Destination: op.Destination, FullNZ: true}, IsGeneralRegister(op.Source) && IsGeneralRegister(op.Destination)
+		return RegisterEffect{Source: op.Source, Destination: op.Destination, FullNZ: ReplacesPackedNZ(op)}, IsGeneralRegister(op.Source) && IsGeneralRegister(op.Destination)
 	}
 	return RegisterEffect{}, false
 }

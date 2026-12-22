@@ -19,38 +19,45 @@ func CollapseComposedRegionState(ops []Op) ([]Op, RegionSavings) {
 	return collapseRegionState(ops, true)
 }
 
+// overwrites decides at both widths, since the live M and X are not known
+// here. Nothing between the two writes changes them, so two live-width
+// writes keep or replace B alike.
+func overwrites(later, earlier WriteReg) bool {
+	for mode := range uint8(2) {
+		a, valid := WriteFacts(later.Reg, later.Width, mode, mode)
+		b, ok := WriteFacts(earlier.Reg, earlier.Width, mode, mode)
+		if !valid || !ok || !a.Covers(b) {
+			return false
+		}
+	}
+	return true
+}
+
 func collapseRegionState(ops []Op, composed bool) ([]Op, RegionSavings) {
 	var saved RegionSavings
 	// A read yields the whole word. Only forward a potentially truncated
 	// write into uses that consume the low byte exclusively.
 	full := make(map[Value]bool)
-	require := func(v Value, width int) {
-		if width != 1 {
-			full[v] = true
-		}
-	}
 	for _, raw := range ops {
 		switch op := raw.(type) {
-		case Alu:
-			require(op.LHS, op.Width)
-			require(op.RHS, op.Width)
-		case Shift:
-			require(op.Src, op.Width)
-		case BitTest:
-			require(op.Operand, op.Width)
-		case SetNZ:
-			require(op.Src, op.Width)
 		case WriteReg:
-			if IsGeneralRegister(op.Reg) {
-				require(op.Src, op.Width)
-			} else {
+			// Never forward a truncated value into a base register.
+			if !IsGeneralRegister(op.Reg) {
 				full[op.Src] = true
 			}
-		case Write:
-			require(op.Src, op.Width)
-		case Nop, ReadParameter, ConstI, ReadReg, Read, IncReg, ShiftRun, SetFlag, Transfer:
+		case Alu, Shift, BitTest, SetNZ, Write,
+			Nop, ReadParameter, ConstI, ReadReg, Read, IncReg, ShiftRun, SetFlag, Transfer:
 		default:
 			return ops, RegionSavings{}
+		}
+		uses, ok := ValueUses(raw)
+		if !ok {
+			return ops, RegionSavings{}
+		}
+		for _, u := range uses {
+			if u.Width != 1 {
+				full[u.Value] = true
+			}
 		}
 	}
 	// Keep only an unobserved write as a candidate. A register-only
@@ -77,10 +84,7 @@ func collapseRegionState(ops []Op, composed bool) ([]Op, RegionSavings) {
 				break
 			}
 			if i, ok := pending[op.Reg]; ok {
-				prior := result[i].(WriteReg)
-				// A narrow write preserves B. A second live-width write
-				// preserves B exactly when the first one did (M unchanged).
-				if op.Reg != A || op.Width == 2 || prior.Width == 1 || (op.Width == 0 && prior.Width == 0) {
+				if overwrites(op, result[i].(WriteReg)) {
 					result[i] = nil
 					saved.Writes++
 				}

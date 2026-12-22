@@ -1,6 +1,9 @@
 package regions
 
-import "github.com/DerrickGold/snesrecomp-go/internal/ir"
+import (
+	"github.com/DerrickGold/snesrecomp-go/internal/ir"
+	"github.com/DerrickGold/snesrecomp-go/internal/ir/value"
+)
 
 // ReturnTable associates the low byte of a pushed PC with a function
 // entry. Slot is the direct-page operand of PEI, not a physical address.
@@ -35,13 +38,16 @@ func (p *Program) PushedTable(id int) *ReturnTable {
 		return nil
 	}
 	push, ok := single[ir.PushEffectiveAddress](n.Body[k+1])
-	if !ok || !plainDPOperand(push.Seg, ir.DPIndirect) || len(n.Body[k]) != 2 {
+	// PEI pushes the word it reads from the direct page. The store before
+	// it has to supply the low byte of that word.
+	word, bytes, reads := ir.ImplicitRead(push)
+	if !ok || !reads || bytes != 2 || !plainDPOperand(push.Seg, ir.DPIndirect) || len(n.Body[k]) != 2 {
 		return nil
 	}
-	a, read := n.Body[k][0].(ir.ReadReg)
-	w, write := n.Body[k][1].(ir.Write)
-	if !read || !write || a.Reg != ir.A || a.Out != w.Src || w.Width != 1 ||
-		!plainDPOperand(w.Seg, ir.Direct) || push.Seg.Offset != w.Seg.Offset {
+	store, ok := ir.StoreFacts(n.Body[k])
+	w := store.Write
+	if !ok || store.Immediate || store.Source.Reg != ir.A || w.Width != 1 ||
+		!plainDPOperand(w.Seg, ir.Direct) || word.Offset != w.Seg.Offset {
 		return nil
 	}
 	lows := returnLowBytes(n.Body[:k])
@@ -63,7 +69,7 @@ func (p *Program) PushedTable(id int) *ReturnTable {
 			target.Boundary != "" || target.StateBarrier || target.Exit.Opaque {
 			continue
 		}
-		pc := uint16(key.Address) - 1
+		pc := ir.ReturnWord(key.Address)
 		hi, lo := byte(pc>>8), byte(pc)
 		if !lows[lo] {
 			continue
@@ -94,17 +100,8 @@ func plainDPOperand(s ir.SegRef, kind ir.SegKind) bool {
 }
 
 func returnImmediate(ins []ir.Op, kind ir.AluKind) (byte, bool) {
-	if len(ins) != 4 {
-		return 0, false
-	}
-	k, ok := ins[0].(ir.ConstI)
-	a, read := ins[1].(ir.ReadReg)
-	op, alu := ins[2].(ir.Alu)
-	out, write := ins[3].(ir.WriteReg)
-	return byte(k.Value), ok && read && alu && write && k.Width == 1 && k.Value <= 255 &&
-		a.Reg == ir.A && a.Out != k.Out && op.Kind == kind && op.Width == 1 &&
-		op.LHS == a.Out && op.RHS == k.Out && op.Out != nil &&
-		out.Reg == ir.A && (out.Width == 0 || out.Width == 1) && out.Src == *op.Out
+	f, ok := ir.ImmediateFacts(ins)
+	return byte(f.Literal.Value), ok && !f.NZ && f.Literal.Width == 1 && f.Literal.Value <= 255 && f.Reg.Reg == ir.A && f.ALU.Kind == kind && f.Destination.Width != 2
 }
 
 func returnShift(ins []ir.Op) (ir.ShiftKind, int) {
@@ -112,15 +109,8 @@ func returnShift(ins []ir.Op) (ir.ShiftKind, int) {
 		(run.Kind == ir.ASL || run.Kind == ir.LSR) && run.Count > 0 && run.Count <= 8 {
 		return run.Kind, run.Count
 	}
-	if len(ins) != 3 {
-		return "", 0
-	}
-	a, read := ins[0].(ir.ReadReg)
-	op, shift := ins[1].(ir.Shift)
-	out, write := ins[2].(ir.WriteReg)
-	if !read || !shift || !write || a.Reg != ir.A || op.Src != a.Out || op.Width != 1 ||
-		(op.Kind != ir.ASL && op.Kind != ir.LSR) || out.Reg != ir.A ||
-		(out.Width != 0 && out.Width != 1) || out.Src != op.Out {
+	op, out, ok := ir.ShiftFacts(ins)
+	if !ok || op.Width != 1 || (op.Kind != ir.ASL && op.Kind != ir.LSR) || out.Reg != ir.A || out.Width == 2 {
 		return "", 0
 	}
 	return op.Kind, 1
@@ -156,27 +146,29 @@ func returnLowBytes(body [][]ir.Op) map[byte]bool {
 	if !ok {
 		return nil
 	}
+	// Every input is one exact byte, so the shared evaluators return one
+	// exact result. The caller requires binary mode.
 	lows := map[byte]bool{}
-	for input := 0; input < 256; input++ {
-		v := byte(input) & mask
-		var carry byte
+	for input := uint32(0); input < 256; input++ {
+		v := ir.ArithmeticBounds(ir.And, 1, value.Exactly(input), value.Exactly(uint32(mask)), -1, false)
+		carry := uint32(0)
 		for j := i + 1; j <= end; j++ {
 			kind, n := returnShift(body[j])
 			for ; n > 0; n-- {
-				if kind == ir.ASL {
-					v, carry = v<<1, v>>7
-				} else {
-					v, carry = v>>1, v&1
-				}
+				carry = ir.ShiftCarry(kind, 1, v.Min)
+				v = ir.ShiftBounds(kind, 1, 1, v)
 			}
 		}
 		if adc {
 			if carryIn >= 0 {
-				carry = byte(carryIn)
+				carry = uint32(carryIn)
 			}
-			v += add + carry
+			v = ir.ArithmeticBounds(ir.Add, 1, v, value.Exactly(uint32(add)), int8(carry), false)
 		}
-		lows[v] = true
+		if !v.Known() {
+			return nil
+		}
+		lows[byte(v.Min)] = true
 	}
 	return lows
 }

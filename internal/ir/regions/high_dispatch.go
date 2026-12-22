@@ -149,20 +149,14 @@ func (z *dispatchBuilder) close() bool {
 }
 
 func (z *dispatchBuilder) access(op ir.Op) bool {
-	var s ir.SegRef
-	var w int
-	write := false
-	switch v := op.(type) {
-	case ir.Read:
-		s, w = v.Seg, v.Width
-	case ir.Write:
-		s, w, write = v.Seg, v.Width, true
-	case ir.IncMem:
-		s, w, write = v.Seg, v.Width, true
-	case ir.BitSetMem, ir.BitClearMem:
-		return false
-	default:
+	s, w, read, write := ir.MemoryOperand(op)
+	if !read && !write {
 		return true
+	}
+	if read && write {
+		if _, ok := op.(ir.IncMem); !ok {
+			return false
+		}
 	}
 	if w < 1 || w > 2 || s.AddressParameter != nil || s.Bank != nil {
 		return false

@@ -58,17 +58,13 @@ func selectLoad(ops []Op, kind SegKind, index, dst Reg) (uint32, bool) {
 	if !ok {
 		return 0, false
 	}
-	w, wok := ops[1].(WriteReg)
-	nz, nok := ops[2].(SetNZ)
-	return r.Seg.Offset, wok && w.Reg == dst && w.Src == r.Out && (w.Width == 0 || w.Width == 2) &&
-		nok && nz.Src == r.Out && nz.Width == 2
+	f, ok := LoadFacts(ops)
+	return r.Seg.Offset, ok && f.NZ && f.Destination.Reg == dst && f.Destination.Width != 1
 }
 
 func selectCompare(ops []Op, reg Reg, rhs Value) bool {
-	rd, ok := ops[1].(ReadReg)
-	cmp, cok := ops[2].(Alu)
-	return ok && rd.Reg == reg && rd.Out != rhs && cok && cmp.Kind == Compare && cmp.Width == 2 &&
-		cmp.LHS == rd.Out && cmp.RHS == rhs && cmp.Out == nil
+	f, ok := CompareFacts(ops)
+	return ok && !f.RegisterFirst && f.Reg.Reg == reg && f.ALU.Width == 2 && f.ALU.RHS == rhs
 }
 
 func selectHead(ins [][]Op) (SelectHead, bool) {

@@ -1,6 +1,7 @@
 package codegen
 
 import (
+	pricing "github.com/DerrickGold/snesrecomp-go/internal/ir/cost"
 	"maps"
 	"sort"
 	"strings"
@@ -72,7 +73,7 @@ func (c *CompactCatalog) SelectPatterns() map[string]bool {
 	for k, p := range c.patterns {
 		// A specialized handler and its generic fallback both occupy
 		// space. Retain only templates with enough distinct guest sites.
-		if c.Semantic.Profit && len(p.sites) < 2*p.cost {
+		if c.Semantic.Profit && pricing.Shared(len(p.sites), 1, 0, 2*p.cost) < 0 {
 			continue
 		}
 		if len(p.sites) >= 12 {
@@ -81,13 +82,13 @@ func (c *CompactCatalog) SelectPatterns() map[string]bool {
 	}
 	sort.Slice(keys, func(i, j int) bool {
 		a, b := c.patterns[keys[i]], c.patterns[keys[j]]
-		if d := len(a.sites)*b.cost - len(b.sites)*a.cost; d != 0 {
-			return d > 0
+		if d := pricing.Density(uint64(len(a.sites)), uint64(a.cost), uint64(len(b.sites)), uint64(b.cost)); d != 0 {
+			return d < 0
 		}
 		return keys[i] < keys[j]
 	})
 	selected := make(map[string]bool)
-	budget := 88
+	budget := pricing.Budget(88)
 	counts := make(map[string]int)
 	for _, k := range keys {
 		prefix, _, _ := strings.Cut(k, "/")
@@ -97,8 +98,7 @@ func (c *CompactCatalog) SelectPatterns() map[string]bool {
 		if len(selected) == patternLimit {
 			break
 		}
-		if cost := c.patterns[k].cost; cost <= budget {
-			budget -= cost
+		if budget.Reserve(c.patterns[k].cost, false) {
 			selected[k] = true
 			counts[prefix]++
 		}

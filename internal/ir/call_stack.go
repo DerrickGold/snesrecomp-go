@@ -1,48 +1,37 @@
 package ir
 
-// RegisterStack is restricted to A/X/Y in native mode, with the width
-// established at this instruction. Saving a register really writes guest
-// memory. A later pull reads that memory, even when a store has aliased it.
+// RegisterStack tracks the direction and width of a single stack access.
+// A push writes guest memory and a pull can observe an aliasing store.
 type RegisterStack struct {
 	Reg   Reg
 	Width int
 	Pull  bool
 }
 
+// CallStackOp restricts general stack facts to private scalar call frames.
 func CallStackOp(ins []Op) (RegisterStack, bool) {
+	p, ok := StackFacts(ins)
+	return p, ok && IsGeneralRegister(p.Reg)
+}
+
+// StackFacts also covers fixed-width interrupt saves and restores.
+// A dynamic A/X/Y needs an established mode at this instruction.
+func StackFacts(ins []Op) (RegisterStack, bool) {
 	if len(ins) != 1 {
 		return RegisterStack{}, false
 	}
-	var p RegisterStack
-	var m, x *uint8
-	switch op := ins[0].(type) {
-	case PushReg:
-		p.Reg, m, x = op.Reg, op.StaticM, op.StaticX
-	case PullReg:
-		p.Reg, m, x, p.Pull = op.Reg, op.StaticM, op.StaticX, true
-	default:
-		return p, false
-	}
-	w := x
-	if p.Reg == A {
-		w = m
-	}
-	if !decisionReg(p.Reg) || w == nil || *w > 1 {
-		return p, false
-	}
-	p.Width = 2 - int(*w)
-	return p, true
+	p, ok := StackEffect(ins[0], unknownMode, unknownMode)
+	return p, ok && p.Reg != "" && p.Width != 0
 }
 
 func (p RegisterStack) effects() (read, write ContinuationState) {
 	if !p.Pull {
 		return changedField(p.Reg), 0
 	}
-	read = ChangedP
-	if p.Reg == A && p.Width == 1 {
-		read |= ChangedA
-	}
-	return read, changedField(p.Reg) | ChangedP | ChangedZ | ChangedN
+	// A byte pulled into A keeps B, like any other narrow write.
+	e, _ := FieldEffects(WriteReg{Reg: p.Reg, Width: p.Width}, unknownMode, unknownMode)
+	read, _, write = e.whole()
+	return read | ChangedP, write | ChangedP | ChangedZ | ChangedN
 }
 
 // The frame offset counts return images only. Track additional register

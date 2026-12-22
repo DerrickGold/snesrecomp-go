@@ -101,7 +101,7 @@ func ProveWrites(spans []WriteSpan) (WriteProof, bool) {
 			if w.Load == nil {
 				continue
 			}
-			if !programRegister(w.Reg) || !width(w.Reg, w.Width) {
+			if !IsGeneralRegister(w.Reg) || !width(w.Reg, w.Width) {
 				return WriteProof{}, false
 			}
 			a := w.Load.Source

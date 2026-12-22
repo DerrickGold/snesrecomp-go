@@ -40,7 +40,7 @@ func wramGuards(b ir.WRAMBlock, x uint8, live bool) string {
 				if live {
 					term = fmt.Sprintf("((%s + (%d)) & (cpu->x_flag ? 0xffu : 0xffffu))", term, g.Delta)
 				} else {
-					term = fmt.Sprintf("(%s)(%s + (%d))", ctype(2-int(x)), term, g.Delta)
+					term = fmt.Sprintf("(%s)(%s + (%d))", ctype(ir.IndexWidth(x)), term, g.Delta)
 				}
 			}
 			terms = append(terms, term)
@@ -116,17 +116,15 @@ func decisionInstruction(ops []ir.Op, m, x uint8, reject string, checked, fullBa
 		case ir.ReadReg:
 			lines = append(lines, fmt.Sprintf("uint16 %s = %s;", valueName(op.Out), regName(op.Reg)))
 		case ir.WriteReg:
-			narrow := x != 0
-			if op.Reg == ir.A {
-				narrow = m != 0
+			w, ok := ir.WriteFacts(op.Reg, op.Width, m, x)
+			if !ok || !ir.IsGeneralRegister(op.Reg) {
+				return nil, fmt.Errorf("unsupported decision register write")
 			}
 			val := valueName(op.Src)
-			if op.Width == 1 || op.Width == 0 && narrow {
-				if op.Reg == ir.A {
-					val = preserveHigh("cpu->A", val)
-				} else {
-					val = zeroExtendLow(val)
-				}
+			if w.KeepsHigh {
+				val = preserveHigh("cpu->A", val)
+			} else if w.Width == 1 {
+				val = zeroExtendLow(val)
 			}
 			lines = append(lines, fmt.Sprintf("%s = (uint16)(%s);", regName(op.Reg), val))
 		case ir.ShiftRun:

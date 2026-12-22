@@ -40,14 +40,14 @@ func (p *CountedLoop) clockCounter(br CondBranch) *CountedLoop {
 		return nil
 	}
 	body := p.Body[:p.Step]
-	if len(body) == 2 && vramStore(body[0], 0x2118, 2-int(p.M)) && vramStore(body[1], 0x2119, 2-int(p.M)) {
+	if len(body) == 2 && vramStore(body[0], 0x2118, AccumulatorWidth(p.M)) && vramStore(body[1], 0x2119, AccumulatorWidth(p.M)) {
 		p.Clock.VRAM = true
 		return p
 	}
 	// Recognize both individual shifts and runs already fused by tuning.
 	for _, ins := range body {
 		op, ok := asShiftRun(ins)
-		if !ok || op.Width != 2-int(p.M) || op.WriteWidth != 0 && op.WriteWidth != op.Width {
+		if !ok || op.Width != AccumulatorWidth(p.M) || op.WriteWidth != 0 && op.WriteWidth != op.Width {
 			return nil
 		}
 		s := &p.Clock.Shift
@@ -61,11 +61,6 @@ func (p *CountedLoop) clockCounter(br CondBranch) *CountedLoop {
 }
 
 func vramStore(ops []Op, addr uint32, width int) bool {
-	if len(ops) != 2 {
-		return false
-	}
-	r, ok := ops[0].(ReadReg)
-	w, store := ops[1].(Write)
-	return ok && store && r.Reg == A && r.Out == w.Src && w.Width == width &&
-		w.Seg == (SegRef{Kind: AbsoluteBank, Offset: addr})
+	s, ok := StoreFacts(ops)
+	return ok && !s.Immediate && s.Source.Reg == A && s.Write.Width == width && s.Write.Seg == (SegRef{Kind: AbsoluteBank, Offset: addr})
 }

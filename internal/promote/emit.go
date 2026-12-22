@@ -674,7 +674,7 @@ func (w *writer) onward(i, e int, f *facts, m, x uint8) {
 				w.line("sr_promoted_poll_beam(%s);", bank)
 			}
 		}
-		if b := &w.Blocks[i]; b.Poll != "" && e == 1 && (f.db.kind != baseConst || f.db.c&0xfe == 0x7e) {
+		if b := &w.Blocks[i]; b.Poll != "" && e == 1 && (f.db.kind != baseConst || fullWorkRAM(f.db.c)) {
 			w.usesDB = true
 			w.line("if (SR_PROMOTED_UNLIKELY((db & 0xfeu) == 0x7eu)) {")
 			w.b.WriteString(store(w.end(i), m))
@@ -889,18 +889,24 @@ func (w *writer) widthsTo(m, x, toM, toX uint8) {
 	}
 }
 
-func (w *writer) returnAddress(c call, depth int) (pushed []string, bytes int) {
-	pc := *c.op.SourcePC & 0xffffff
-	bytes = 2
-	word := uint16(pc) + 2
+// fullWorkRAM decides a constant bank when compiling. A dynamic DB is tested
+// by the generated code.
+func fullWorkRAM(bank uint32) bool {
+	_, full := ir.FullWorkRAMBank(byte(bank))
+	return full
+}
+
+func (w *writer) returnAddress(c call, depth int) ([]string, int) {
+	var pushed []string
+	frame := ir.CallFrameAt(*c.op.SourcePC, c.op.Long)
+	word, bytes := frame.Word, frame.Bytes
 	at := depth
 	if c.op.Long {
-		bytes, word = 3, word+1
 		pushed = append(pushed, fmt.Sprintf("sp[%d] = 0x%02xu;", -at, w.bank()))
 		at++
 	}
 	pushed = append(pushed, fmt.Sprintf("sp[%d] = 0x%02xu;", -at, word>>8), fmt.Sprintf("sp[%d] = 0x%02xu;", -at-1, word&0xff))
-	return
+	return pushed, bytes
 }
 
 func (w *writer) direct(i int, f *facts, c call, m, x uint8) {
@@ -926,8 +932,8 @@ func (w *writer) direct(i int, f *facts, c call, m, x uint8) {
 		if w.Blocks[i].Banked {
 			// The runtime takes this frame for the caller's only while it names
 			// the caller.
-			pc := *c.op.SourcePC & 0xffffff
-			w.line("if (SR_PROMOTED_UNLIKELY(stopped || sr_promoted_moved(sp - %d, 0x%06xu))) {", f.depth+1, w.bank()<<16|(pc+2)&0xffff)
+			word := ir.CallFrameAt(*c.op.SourcePC, false).Word
+			w.line("if (SR_PROMOTED_UNLIKELY(stopped || sr_promoted_moved(sp - %d, 0x%06xu))) {", f.depth+1, w.bank()<<16|uint32(word))
 		} else {
 			w.line("if (SR_PROMOTED_UNLIKELY(stopped)) {")
 		}

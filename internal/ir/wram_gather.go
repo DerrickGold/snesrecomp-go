@@ -107,15 +107,12 @@ func (p *WRAMGather) instruction(ops []Op) bool {
 				return false
 			}
 		case Transfer:
-			if !IsGeneralRegister(v.Source) || !IsGeneralRegister(v.Destination) {
+			if _, ok := LocalRegisterEffect(v); !ok {
 				return false
 			}
-		case RepFlags:
-			if v.Mask != 0x20 {
-				return false
-			}
-		case SepFlags:
-			if v.Mask != 0x20 {
+		case RepFlags, SepFlags:
+			change, _ := StatusFacts(v)
+			if change.Mask != 0x20 {
 				return false
 			}
 		case IncReg:
@@ -127,9 +124,11 @@ func (p *WRAMGather) instruction(ops []Op) bool {
 				return false
 			}
 		case Alu:
-			if v.Kind == Add || v.Kind == Sub {
-				p.Binary = true
+			fx, ok := ALUFacts(v.Kind)
+			if !ok {
+				return false
 			}
+			p.Binary = p.Binary || fx.Decimal
 		case SetFlag:
 			if v.Flag != C || (v.Value != 0 && v.Value != 1) {
 				return false

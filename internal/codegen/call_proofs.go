@@ -71,23 +71,17 @@ func writeLeafStatus(b *strings.Builder, ins []ir.Op) bool {
 	if len(ins) != 1 {
 		return false
 	}
-	var mask, bit byte
-	switch op := ins[0].(type) {
-	case ir.RepFlags:
-		mask = op.Mask
-	case ir.SepFlags:
-		mask, bit = op.Mask, 1
-	default:
+	change, ok := ir.StatusFacts(ins[0])
+	if !ok || change.Mask&^0x30 != 0 {
 		return false
 	}
-	if mask & ^byte(0x30) != 0 {
-		return false
+	// Every bit in the mask gets the same value, whatever it was before.
+	m, x := change.Widths(0, 0)
+	if change.Mask&0x10 != 0 {
+		fmt.Fprintf(b, "        cpu->x_flag = %d;\n", x)
 	}
-	if mask&0x10 != 0 {
-		fmt.Fprintf(b, "        cpu->x_flag = %d;\n", bit)
-	}
-	if mask&0x20 != 0 {
-		fmt.Fprintf(b, "        cpu->m_flag = %d;\n", bit)
+	if change.Mask&0x20 != 0 {
+		fmt.Fprintf(b, "        cpu->m_flag = %d;\n", m)
 	}
 	b.WriteString(`        if (cpu->x_flag) { cpu->X &= 255u; cpu->Y &= 255u; }
         cpu->P = (uint8)((cpu->_flag_C ? 1 : 0) | (cpu->_flag_Z ? 2 : 0) |

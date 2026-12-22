@@ -90,11 +90,8 @@ func (f RoutineFlow) AnalyzeNested(lookup func(uint32, uint8, uint8) *LeafSummar
 		if op.EntryM != m || op.EntryX != x {
 			return rejected("call-width")
 		}
-		length := uint32(3)
-		if op.Long {
-			length++
-		}
 		pc := *op.SourcePC
+		resume := CallFrameAt(pc, op.Long).Target()
 		if pc>>16 != b.PC>>16 || (!op.Long && *op.Target>>16 != pc>>16) {
 			return rejected("call-bank")
 		}
@@ -115,7 +112,7 @@ func (f RoutineFlow) AnalyzeNested(lookup func(uint32, uint8, uint8) *LeafSummar
 		seen := map[[2]uint8]bool{}
 		for j, a := range e.Edges {
 			width := [2]uint8{a.M, a.X}
-			if a.PC != pc&0xff0000|uint32(uint16(pc+length)) || a.M > 1 || a.X > 1 || seen[width] ||
+			if a.PC != resume || a.M > 1 || a.X > 1 || seen[width] ||
 				j == 0 && a.Kind != FlowResume || j != 0 && a.Kind != FlowDispatch {
 				return rejected("resume-ambiguous")
 			}
@@ -149,8 +146,7 @@ func (f RoutineFlow) AnalyzeNested(lookup func(uint32, uint8, uint8) *LeafSummar
 		if first+len(child) > maxLeafBlocks {
 			return rejected("combined-block-budget")
 		}
-		push := ReturnImage{Long: c.op.Long}
-		push.Word = uint16(*c.op.SourcePC + uint32(push.End()))
+		push := ReturnImage{Long: c.op.Long, Word: CallFrameAt(*c.op.SourcePC, c.op.Long).Word}
 		g.Nodes[c.pos].Next = first
 		g.Nodes[c.pos].Push = &push
 		g.Depth = max(g.Depth, depth)

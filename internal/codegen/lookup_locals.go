@@ -31,20 +31,18 @@ func beginLookupLocals(b *strings.Builder, p *regions.LookupPlan) *lookupLocals 
 	for _, block := range p.Blocks {
 		for _, ins := range block.Body {
 			for _, raw := range ins {
-				switch v := raw.(type) {
-				case ir.Read:
-					if v.Seg.Kind == ir.Direct {
-						l.width[v.Seg.Offset] = max(l.width[v.Seg.Offset], v.Width)
-					} else if v.Seg.Kind == ir.DPIndirect {
-						l.width[v.Seg.Offset] = 2
-					}
-				case ir.Write:
-					if v.Seg.Kind == ir.Direct {
-						stores = append(stores, store{v.Seg.Offset, v.Width})
-					}
-				case ir.IncMem:
-					l.width[v.Seg.Offset] = max(l.width[v.Seg.Offset], v.Width)
-					stores = append(stores, store{v.Seg.Offset, v.Width})
+				s, width, read, write := ir.MemoryOperand(raw)
+				if s.Kind == ir.DPIndirect && read {
+					l.width[s.Offset] = 2 // the pointer, whatever is read through it
+				}
+				if s.Kind != ir.Direct {
+					continue
+				}
+				if read {
+					l.width[s.Offset] = max(l.width[s.Offset], width)
+				}
+				if write {
+					stores = append(stores, store{s.Offset, width})
 				}
 			}
 		}
@@ -55,8 +53,7 @@ func beginLookupLocals(b *strings.Builder, p *regions.LookupPlan) *lookupLocals 
 		}
 		off := uint32(i)
 		for _, s := range stores {
-			if s.off < off+uint32(w) && off < s.off+uint32(s.width) &&
-				(s.off != off || s.width < w) {
+			if !ir.DisjointBytes(s.off, s.width, off, w) && (s.off != off || s.width < w) {
 				l.width[i] = 0
 				break
 			}

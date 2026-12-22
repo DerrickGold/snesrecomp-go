@@ -5,96 +5,56 @@ package ir
 // ordinary bus helpers read the real CPU after the locals have been flushed.
 // A preflighted WRAM path consumes the index directly instead.
 type scalarEffect struct {
-	read, write, index         ContinuationState
-	bus, decimal, modifyMemory bool
+	read, write, index                ContinuationState
+	bus, decimal, modifyMemory, store bool
 }
 
-func (e *scalarEffect) address(s SegRef) {
-	e.bus = s.Kind != WorkRAM
-	if s.Index != nil {
-		e.index = changedField(*s.Index)
-	}
-}
-
-// Keep packed P distinct from the live NZCV mirrors. A narrow write to A
-// also depends on the old high byte. Unknown effects are hard boundaries.
+// Admit only what scalar code can represent. The data flow comes from the
+// shared field effects at an unknown mode, so a write that may be narrow
+// also depends on the old high byte. Packed P is kept distinct from the live
+// NZCV mirrors, and unknown effects are hard boundaries.
 func scalarEffects(raw Op) (scalarEffect, bool) {
-	const nz = ChangedN | ChangedZ
 	var e scalarEffect
+	fields, ok := FieldEffects(raw, unknownMode, unknownMode)
+	if !ok {
+		return e, false
+	}
+	e.read, e.index, e.write = fields.whole()
+	s, _, _, _ := MemoryOperand(raw)
 	switch op := raw.(type) {
-	case ConstI, ReadParameter:
+	case ConstI, ReadParameter, BitTest, ShiftRun, Shift:
 		// Operand binding turns a validated immediate into a parameter.
 		// Neither reads guest CPU state, including in packed native spans.
 	case Read:
-		e.address(op.Seg)
+		e.bus = s.Kind != WorkRAM
 	case Write:
-		e.address(op.Seg)
-	case ReadReg:
-		e.read = changedField(op.Reg)
-	case WriteReg:
-		if !decisionReg(op.Reg) {
-			return e, false
-		}
-		e.write = changedField(op.Reg)
-		if op.Reg == A && op.Width != 2 {
-			e.read = ChangedA
-		}
-	case IncReg:
-		if !decisionReg(op.Reg) {
-			return e, false
-		}
-		e.read = changedField(op.Reg)
-		e.write = e.read | nz
-	case Transfer:
-		if !decisionReg(op.Destination) {
-			return e, false
-		}
-		e.read = changedField(op.Source) | ChangedP
-		if op.Destination == A {
-			e.read |= ChangedA
-		}
-		e.write = changedField(op.Destination) | ChangedP | nz
-	case SetFlag:
-		if !decisionFlag(op.Flag) {
-			return e, false
-		}
-		e.read, e.write = ChangedP, changedField(op.Flag)|ChangedP
-	case SetNZ:
-		e.read, e.write = ChangedP, nz|ChangedP
-	case BitTest:
-		e.read, e.write = ChangedA, ChangedZ
-		if !op.ZOnly {
-			e.write |= ChangedN | ChangedV
-		}
-	case ShiftRun:
-		e.read, e.write = ChangedA, ChangedA|nz|ChangedC
-	case Shift:
-		if op.Kind == ROL || op.Kind == ROR {
-			e.read = ChangedC
-		}
-		e.write = nz | ChangedC
+		e.bus, e.store = s.Kind != WorkRAM, true
 	case IncMem:
-		e.address(op.Seg)
-		e.modifyMemory = true
-		e.write = nz
+		e.bus, e.modifyMemory = s.Kind != WorkRAM, true
+	case ReadReg:
+		if op.Reg == P {
+			e.read = ChangedP
+		}
+	case WriteReg:
+		ok = decisionReg(op.Reg)
+	case IncReg:
+		ok = decisionReg(op.Reg)
+	case Transfer:
+		ok = decisionReg(op.Destination)
+		e.read, e.write = e.read|ChangedP, e.write|ChangedP
+	case SetFlag:
+		ok = decisionFlag(op.Flag)
+		e.read, e.write = ChangedP, e.write|ChangedP
+	case SetNZ:
+		e.read, e.write = ChangedP, e.write|ChangedP
 	case Alu:
-		e.write = nz
-		switch op.Kind {
-		case Add, Sub:
-			e.read, e.decimal = ChangedC, true
-			e.write |= ChangedC | ChangedV
-		case Compare:
-			e.write |= ChangedC
-		case And, Or, Xor:
-		default:
-			return scalarEffect{}, false
-		}
-		if !op.ValidOmissions() {
-			return e, false
-		}
-		e.write &^= op.Omit
+		f, _ := ALUFacts(op.Kind)
+		e.decimal = f.Decimal
 	default:
-		return e, false
+		ok = false
+	}
+	if !ok {
+		return scalarEffect{}, false
 	}
 	return e, true
 }

@@ -60,7 +60,7 @@ func (c *CompactCatalog) FillHelper(p *regions.StatePlan) (string, error) {
     const unsigned value = %s;
     unsigned i = real->%s;
 `, base, f.Offset, value, f.Index)
-	width := 2 - int(p.Root.X)
+	width := ir.IndexWidth(p.Root.X)
 	n := p.Blocks[0]
 	// An even step preserves the parity of the first byte address in both
 	// directions. Check the actual pointer (including DP, bank and cursor).

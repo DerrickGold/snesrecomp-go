@@ -45,18 +45,18 @@ func rasterShape(poll, body *Block) (r rasterLoop, ok bool) {
 		if len(read) != 3 || len(write) != 2 || !single(body.Code[8+k], ir.IncReg{Reg: ir.X, Delta: 1}) {
 			return
 		}
-		src, valid := read[0].(ir.Read)
-		if !valid || src.Width != 2 || !absoluteWord(src.Seg, false) ||
-			read[1] != (ir.WriteReg{Reg: ir.A, Src: src.Out}) || read[2] != (ir.SetNZ{Src: src.Out, Width: 2}) {
+		load, valid := ir.LoadFacts(read)
+		src := load.Read
+		if !valid || load.Immediate || !load.NZ || src.Width != 2 || !absoluteWord(src.Seg, false) || load.Destination.Reg != ir.A || load.Destination.Width != 0 {
 			return
 		}
 		if k != 0 && src.Seg.Offset != r.data {
 			return
 		}
 		r.data = src.Seg.Offset
-		store, valid := write[1].(ir.Write)
-		if !valid || store.Width != 2 || !absoluteWord(store.Seg, true) ||
-			write[0] != (ir.ReadReg{Reg: ir.A, Out: store.Src}) {
+		out, valid := ir.StoreFacts(write)
+		store := out.Write
+		if !valid || out.Immediate || out.Source.Reg != ir.A || store.Width != 2 || !absoluteWord(store.Seg, true) {
 			return
 		}
 		dst[k] = store.Seg.Offset

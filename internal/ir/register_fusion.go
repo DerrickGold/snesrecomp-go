@@ -32,16 +32,8 @@ func FuseRegisterRun(instructions [][]Op) (Op, bool) {
 }
 
 func accumulatorShift(ops []Op) (ShiftRun, bool) {
-	if len(ops) != 3 {
-		return ShiftRun{}, false
-	}
-	read, readOK := ops[0].(ReadReg)
-	step, stepOK := ops[1].(Shift)
-	write, writeOK := ops[2].(WriteReg)
-	if !readOK || !stepOK || !writeOK || read.Reg != A || write.Reg != A ||
-		step.Src != read.Out || write.Src != step.Out ||
-		(step.Kind != ASL && step.Kind != LSR) ||
-		(step.Width != 1 && step.Width != 2) || write.Width < 0 || write.Width > 2 {
+	step, write, ok := ShiftFacts(ops)
+	if !ok || write.Reg != A || step.Kind != ASL && step.Kind != LSR {
 		return ShiftRun{}, false
 	}
 	return ShiftRun{Kind: step.Kind, Width: step.Width, WriteWidth: write.Width}, true

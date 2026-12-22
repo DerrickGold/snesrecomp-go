@@ -1,6 +1,9 @@
 package ir
 
-import "math/bits"
+import (
+	pricing "github.com/DerrickGold/snesrecomp-go/internal/ir/cost"
+	"math/bits"
+)
 
 // An alternate handler consumes dictionary space even for a short body.
 // Require two eliminated flag calculations to justify a separate template.
@@ -11,12 +14,10 @@ func WorthStateChange(dead ContinuationState) bool {
 // StateCost is a relative static score, not a cycle prediction. Count
 // proposed removals and new checks separately from the amount of code
 // duplicated alongside a fallback. No target constants or samples.
-type StateCost struct {
-	Saved, Setup, Extra, Retry int
-}
+type StateCost pricing.Estimate
 
 func (p StateCost) Worthwhile() bool {
-	return p.Saved > p.Setup+p.Retry+(p.Extra+3)/4
+	return pricing.Estimate(p).Net(1) > 0
 }
 
 func stateFields(s ContinuationState) int { return bits.OnesCount16(uint16(s)) }

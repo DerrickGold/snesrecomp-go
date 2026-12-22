@@ -29,11 +29,12 @@ func liveEffects(raw Op) (use, def ContinuationState) {
 		return stateAll, 0
 	}
 	use, def = (e.read|e.index)&^ChangedP, e.write&^ChangedP
+	if ReplacesPackedNZ(raw) {
+		def |= statePN | statePZ
+	}
 	switch v := raw.(type) {
 	case SetFlag:
 		def |= changedField(v.Flag) << 4
-	case Transfer, SetNZ:
-		def |= statePN | statePZ
 	case Write:
 		// Even a physical write can be observed in instrumented runtimes.
 		return stateAll, 0
@@ -90,7 +91,7 @@ func (f RoutineFlow) stateTransfer(i int, edits []StateRewrite) (stateTransfer, 
 // Solve backwards to a fixed point, including loops. Start with every
 // field observable. A value is dead only if every successor overwrites it
 // before an observation. The fallback at a blocked entry can see everything.
-func (f RoutineFlow) scalarGraph(blocked []bool, edits [][]StateRewrite) []StateVertex {
+func (f RoutineFlow) stateVertices(blocked []bool) []StateVertex {
 	v := make([]StateVertex, len(f.Blocks))
 	for i, b := range f.Blocks {
 		v[i].In = stateAll
@@ -98,11 +99,7 @@ func (f RoutineFlow) scalarGraph(blocked []bool, edits [][]StateRewrite) []State
 			v[i].Observe = stateAll
 			continue
 		}
-		var steps []StateRewrite
-		if edits != nil {
-			steps = edits[i]
-		}
-		t, local := f.stateTransfer(i, steps)
+		t, local := f.stateTransfer(i, nil)
 		v[i].Use, v[i].Def = t.use, t.kill
 		if local {
 			for _, e := range b.Exit.Edges {
@@ -112,7 +109,6 @@ func (f RoutineFlow) scalarGraph(blocked []bool, edits [][]StateRewrite) []State
 			v[i].Observe = stateAll
 		}
 	}
-	SolveState(v)
 	return v
 }
 
@@ -158,21 +154,19 @@ func pruneWithEffects(ins []Op, live ContinuationState, price bool, effects func
 			op.ZOnly = true
 			replace = op
 		case Alu:
-			if op.Kind == Add || op.Kind == Sub {
+			op.Omit |= dead
+			if !op.ValidOmissions() {
 				continue
 			}
-			// Avoid manufacturing one handler per mask of dead flags.
+			// Avoid manufacturing one handler per mask of dead flags. A
+			// logic operation has a single reduced form without N and Z.
 			if op.Kind != Compare && dead != (ChangedN|ChangedZ) {
-				continue
-			}
-			if op.Kind == Compare && dead == def {
 				continue
 			}
 			if price && !WorthStateChange(dead) {
 				result.Rejected = true
 				continue
 			}
-			op.Omit |= dead
 			replace = op
 		default:
 			continue

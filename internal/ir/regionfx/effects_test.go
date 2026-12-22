@@ -150,3 +150,26 @@ func TestStraightEdges(t *testing.T) {
 		}
 	}
 }
+
+func TestStackTrafficAndPointer(t *testing.T) {
+	for _, c := range []struct {
+		op          ir.Op
+		read, write bool
+		unknown     string
+	}{
+		{ir.PushReg{Reg: ir.A}, false, true, ""},
+		{ir.PullReg{Reg: ir.X}, true, false, ""},
+		{ir.PushEffectiveAddress{Seg: ir.SegRef{Kind: ir.AbsoluteBank}}, false, true, ""},
+		{ir.Return{}, true, false, ""},
+		{ir.Transfer{Source: ir.X, Destination: ir.S}, false, false, "stack-pointer"},
+		{ir.Transfer{Source: ir.A, Destination: ir.S}, false, false, "stack-pointer"},
+		{ir.Transfer{Source: ir.S, Destination: ir.X}, false, false, ""},
+		{ir.PullReg{Reg: ir.PB}, false, false, "unmodeled-op"},
+	} {
+		var e Effects
+		e.observe(c.op)
+		if e.StackRead != c.read || e.StackWrite != c.write || slices.Contains(e.Unknown, c.unknown) != (c.unknown != "") {
+			t.Errorf("%T%+v: %+v", c.op, c.op, e)
+		}
+	}
+}

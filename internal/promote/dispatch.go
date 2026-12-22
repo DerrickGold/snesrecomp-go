@@ -96,12 +96,11 @@ func (r *routine) dispatchStores() map[*Instr]int {
 			if _, used := result[ins]; used || len(ins.Ops) != 2 {
 				break
 			}
-			zero, k := ins.Ops[0].(ir.ConstI)
-			store, a := ins.Ops[1].(ir.Write)
-			s := store.Seg
-			if !k || !a || zero.Value != 0 || store.Src != zero.Out || (store.Width != 1 && store.Width != 2) {
+			fact, ok := ir.StoreFacts(ins.Ops)
+			if !ok || !fact.Immediate || fact.Literal.Value != 0 {
 				break
 			}
+			store, s := fact.Write, fact.Write.Seg
 			if s.Kind != ir.Direct || s.Index == nil || s.AddressParameter != nil || s.Bank != nil || s.Offset > 255 {
 				break
 			}

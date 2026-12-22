@@ -82,14 +82,21 @@ func (n Bounds) Join(o Bounds) Bounds {
 	return r.Settled()
 }
 
-// add is modular at the given width. Low bits survive a wrap, bounds do not.
+// wrappedInterval keeps the endpoints when the entire interval wraps
+// together. A partial wrap produces two disjoint intervals, so widen it.
+func wrappedInterval(lo, hi int64, mask uint32) (uint32, uint32, bool) {
+	if lo&^int64(mask) != hi&^int64(mask) {
+		return 0, mask, false
+	}
+	return uint32(lo) & mask, uint32(hi) & mask, true
+}
+
+// Add is modular at the given width. Low bits survive even a split wrap.
 func (n Bounds) Add(delta int, width int) Bounds {
 	m := Mask(width)
 	r := Bounds{Rem: (n.Rem + uint32(delta)) & (1<<n.Bits - 1), Bits: n.Bits, Max: m}
 	lo, hi := int64(n.Min)+int64(delta), int64(n.Max)+int64(delta)
-	if lo >= 0 && hi <= int64(m) {
-		r.Min, r.Max = uint32(lo), uint32(hi)
-	}
+	r.Min, r.Max, _ = wrappedInterval(lo, hi, m)
 	if lo, hi := int64(n.Gap.Lo)+int64(delta), int64(n.Gap.Hi)+int64(delta); n.Gap.On() && lo >= 0 && hi > 0 && hi <= int64(m) {
 		r.Gap = Gap{uint32(lo), uint32(hi)}
 	}
@@ -112,8 +119,8 @@ func (n Bounds) Shl(width int) Bounds {
 	m := Mask(width)
 	r := Bounds{Max: m &^ 1, Bits: min(n.Bits+1, Congruence)}
 	r.Rem = n.Rem << 1 & (1<<r.Bits - 1)
-	if n.Max<<1 <= m {
-		r.Min, r.Max = n.Min<<1, n.Max<<1
+	if lo, hi, ok := wrappedInterval(int64(n.Min)<<1, int64(n.Max)<<1, m); ok {
+		r.Min, r.Max = lo, hi
 	}
 	return r
 }
@@ -129,6 +136,31 @@ func (n Bounds) Low() Bounds {
 		return Exactly(n.Min & 0xff)
 	}
 	return r
+}
+
+// High is the upper byte of a word, for an accumulator that splits into B:A.
+// Low bits of the word say nothing about it.
+func (n Bounds) High() Bounds {
+	if n.Max > 0xffff {
+		return Below(1)
+	}
+	lo, hi := n.Min>>8, n.Max>>8
+	if lo == hi {
+		return Exactly(lo)
+	}
+	return Bounds{Min: lo, Max: hi}
+}
+
+// Word joins two independent bytes. The low byte alone decides congruence.
+// A gap in either byte is not contiguous in the word, so it is dropped.
+func Word(hi, lo Bounds) Bounds {
+	if hi.Max > 0xff || lo.Max > 0xff {
+		return Below(2)
+	}
+	if hi.Known() && lo.Known() {
+		return Exactly(hi.Min<<8 | lo.Min)
+	}
+	return Bounds{Min: hi.Min<<8 | lo.Min, Max: hi.Max<<8 | lo.Max, Rem: lo.Rem, Bits: lo.Bits}
 }
 
 // clamp intersects with [lo, hi]. An empty result marks a dead edge, for
@@ -158,4 +190,25 @@ func (n Bounds) Contains(v uint32) bool {
 // treating an overflowing sum as a small address.
 func (n Bounds) Fits(base uint32, width int, limit uint32) bool {
 	return width > 0 && uint64(base)+uint64(n.Max)+uint64(width) <= uint64(limit)
+}
+
+// Sum adds two unsigned intervals with a known carry or -1 for either
+// carry. Only keep endpoints if both wrap the same number of times.
+// An unknown carry destroys congruence even when the endpoints are tight.
+func Sum(a, b Bounds, carry int8, width int) Bounds {
+	m := Mask(width)
+	if a.Max > m || b.Max > m || carry < -1 || carry > 1 {
+		return Below(width)
+	}
+	lo, hi := uint32(0), uint32(1)
+	r := Below(width)
+	if carry >= 0 {
+		lo, hi = uint32(carry), uint32(carry)
+		r.Bits = min(a.Bits, b.Bits)
+		r.Rem = (a.Rem + b.Rem + lo) & (1<<r.Bits - 1)
+	}
+	lo += a.Min + b.Min
+	hi += a.Max + b.Max
+	r.Min, r.Max, _ = wrappedInterval(int64(lo), int64(hi), m)
+	return r
 }

@@ -84,7 +84,7 @@ func (w *writer) write(seg ir.SegRef, width int, at *facts, value string) {
 // place loads the pointer of an indirect operand into a fresh temporary, so
 // one operation with a read and a write computes its address once.
 func (w *writer) place(seg ir.SegRef, width int, at *facts) place {
-	inner, indirect := pointer(seg)
+	inner, indirect := ir.IndirectPointer(seg)
 	if !indirect {
 		p, ok := at.classify(seg, width)
 		if !ok {
@@ -160,12 +160,7 @@ func (w *writer) pulled(width, depth int) string {
 }
 
 func (w *writer) operation(raw ir.Op, at *facts, m, x uint8, pb uint32) {
-	width := func(r ir.Reg) int {
-		if r == ir.A {
-			return 2 - int(m)
-		}
-		return 2 - int(x)
-	}
+	width := func(r ir.Reg) int { return ir.RegisterWidth(r, m, x) }
 	full := "a"
 	if m != 0 {
 		full = "(ah << 8 | al)"
@@ -511,16 +506,18 @@ func (r *routine) slide(i int) (under, over int) {
 	touch := func(from, to int) { under, over = max(under, -from), max(over, to) }
 	r.run(i, &f, func(_ *Instr, raw ir.Op, at *facts, m, x uint8) {
 		before := at.depth
-		after := *at
-		after.step(raw, newValues(), m, x, 0)
 		switch raw.(type) {
-		case ir.PushReg, ir.PushEffectiveAddress:
-			touch(1-after.depth, -before)
-		case ir.PullReg:
-			touch(1-before, -after.depth)
+		case ir.Call, ir.Return, ir.Break:
+			// A frame of the CPU is not part of what the block itself uses.
+		default:
+			if s, ok := ir.StackEffect(raw, m, x); ok && s.Pull {
+				touch(1-before, s.Width-before)
+			} else if ok {
+				touch(1-before-s.Width, -before)
+			}
 		}
 		if seg, width, ok := operand(raw); ok {
-			if inner, ok := pointer(seg); ok {
+			if inner, ok := ir.IndirectPointer(seg); ok {
 				seg, width = inner, 2
 			}
 			if seg.Kind == ir.Stack {

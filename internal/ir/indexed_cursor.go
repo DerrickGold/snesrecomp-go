@@ -16,25 +16,17 @@ func (b FlowBlock) IndexedCursor() bool {
 			return false
 		}
 		load, move := b.Instructions[1], b.Instructions[2]
-		if len(load) < 2 || len(load) > 3 || len(move) != 1 {
-			return false
-		}
-		r, read := load[0].(Read)
-		w, write := load[1].(WriteReg)
-		if !read || r.Width != stack.Width || stack.Width != 2-int(b.X) || r.Seg.Kind != AbsoluteBank || r.Seg.Index == nil || *r.Seg.Index != X || r.Seg.AddressParameter != nil || r.SiteParameter != nil ||
-			!write || w.Reg != Y || w.Src != r.Out || move[0] != (Transfer{Source: Y, Destination: X}) {
-			return false
-		}
-		if len(load) > 2 {
-			nz, ok := load[2].(SetNZ)
-			return ok && nz.Src == r.Out && nz.Width == r.Width
-		}
-		return true
+		f, ok := LoadFacts(load)
+		r := f.Read
+		return ok && !f.Immediate && f.Destination.Reg == Y &&
+			r.Width == stack.Width && stack.Width == IndexWidth(b.X) &&
+			r.Seg.Kind == AbsoluteBank && r.Seg.Index != nil && *r.Seg.Index == X && r.Seg.AddressParameter == nil && r.SiteParameter == nil &&
+			len(move) == 1 && move[0] == (Transfer{Source: Y, Destination: X})
 	}
 	if b.Exit.Indexed == nil || len(first) != 1 {
 		return false
 	}
-	if !(ok && stack.Pull && stack.Reg == X && stack.Width == 2-int(b.X)) && first[0] != (Transfer{Source: Y, Destination: X}) {
+	if !(ok && stack.Pull && stack.Reg == X && stack.Width == IndexWidth(b.X)) && first[0] != (Transfer{Source: Y, Destination: X}) {
 		return false
 	}
 	for _, ins := range b.Instructions[1 : n-1] {

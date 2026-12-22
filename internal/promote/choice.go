@@ -2,6 +2,7 @@ package promote
 
 import (
 	"cmp"
+	pricing "github.com/DerrickGold/snesrecomp-go/internal/ir/cost"
 	"slices"
 
 	"github.com/DerrickGold/snesrecomp-go/internal/ir"
@@ -63,12 +64,11 @@ func selectBodies(units []*Unit, canonical func(byte) byte, choice Choice) *Prog
 	// known once it is planned. Aim lower until it fits.
 	for room := choice.Budget; ; {
 		if choice.Limited {
-			used := 0
+			budget := pricing.Budget(room)
 			for _, r := range ranked {
 				n := r.covered()
-				if used += n; used > room && !choice.always(r.Key) {
+				if !budget.Reserve(n, choice.always(r.Key)) {
 					out[r.Key] = leftByBudget
-					used -= n
 				}
 			}
 		}
@@ -85,14 +85,13 @@ func selectBodies(units []*Unit, canonical func(byte) byte, choice Choice) *Prog
 			// independent estimates. Try one bounded refill using the exact
 			// remaining space. Reject the whole refill if the new cuts exceed it.
 			if choice.Dispatch && choice.Limited && over < 0 {
-				spare := -over
+				spare := pricing.Budget(-over)
 				candidates := p.sharedDispatch(q)
 				before := spare
 				for _, t := range ranked {
-					if !candidates[t] || out[t.Key] != leftByBudget || t.covered() > spare {
+					if !candidates[t] || out[t.Key] != leftByBudget || !spare.Reserve(t.covered(), false) {
 						continue
 					}
-					spare -= t.covered()
 					delete(out, t.Key)
 				}
 				if spare != before {

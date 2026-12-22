@@ -53,29 +53,28 @@ func (b *expressions) input(r ir.Reg) int {
 	return id
 }
 
-func (b *expressions) width(r ir.Reg) int {
-	if r == ir.A {
-		return 2 - int(b.m)
-	}
-	return 2 - int(b.x)
-}
+func (b *expressions) width(r ir.Reg) int { return ir.RegisterWidth(r, b.m, b.x) }
 
 func (b *expressions) assign(r ir.Reg, w, id int) {
-	if w == 0 {
-		w = b.width(r)
+	f, ok := ir.WriteFacts(r, w, b.m, b.x)
+	if !ok {
+		b.add(Expression{Op: "opaque"})
+		clear(b.reg)
+		return
 	}
 	// A byte index write zero-extends. A byte accumulator write instead
 	// takes the previous high byte as its second operand.
 	args := []int{id}
-	if r == ir.A && w == 1 {
-		args = append(args, b.input(ir.A))
+	if f.KeepsHigh {
+		args = append(args, b.input(r))
 	}
-	b.reg[r] = b.add(Expression{Op: "assign", Width: w, Reg: r, Args: args})
+	b.reg[r] = b.add(Expression{Op: "assign", Width: f.Width, Reg: r, Args: args})
 }
 
-func (b *expressions) flags(id int, flags ir.ContinuationState) {
+// flags adds a projection for each arithmetic flag the operation defines.
+func (b *expressions) flags(id int, defined ir.FieldSet) {
 	for _, r := range []ir.Reg{ir.N, ir.ZF, ir.C, ir.V} {
-		if flags.Has(r) {
+		if defined&ir.RegisterFields(r, b.m) != 0 {
 			b.reg[r] = b.add(Expression{Op: "flag", Reg: r, Width: 1, Args: []int{id}})
 		}
 	}
@@ -130,10 +129,11 @@ func (p *Program) block(id int, decimalFlags bool) *ExpressionBlock {
 }
 
 func (b *expressions) instruction(ops []ir.Op) {
-	const nz = ir.ChangedN | ir.ChangedZ
 	val := make(map[ir.Value]int)
 	for i, raw := range ops {
 		b.op = i
+		// Which flags it reads and defines is the same for every consumer.
+		fx, known := ir.FieldEffects(raw, b.m, b.x)
 		switch v := raw.(type) {
 		case ir.ConstI:
 			val[v.Out] = b.add(Expression{Op: "const", Width: v.Width, Immediate: int(v.Value)})
@@ -149,57 +149,63 @@ func (b *expressions) instruction(ops []ir.Op) {
 			old := b.memory("load", v.Seg, v.Width)
 			result := b.add(Expression{Op: "increment", Width: v.Width, Immediate: v.Delta, Args: []int{old}})
 			b.memory("store", v.Seg, v.Width, result)
-			b.flags(result, nz)
+			b.flags(result, fx.Def)
 		case ir.IncReg:
 			result := b.add(Expression{Op: "increment", Width: b.width(v.Reg), Immediate: v.Delta, Args: []int{b.input(v.Reg)}})
 			b.assign(v.Reg, 0, result)
-			b.flags(result, nz)
+			b.flags(result, fx.Def)
 		case ir.Transfer:
-			result := b.add(Expression{Op: "transfer", Width: b.width(v.Destination), Args: []int{b.input(v.Source)}})
-			b.assign(v.Destination, 0, result)
-			b.flags(result, nz)
+			t, ok := ir.TransferFacts(v, b.m, b.x)
+			if !ok {
+				b.add(Expression{Op: "opaque"})
+				clear(b.reg)
+				return
+			}
+			result := b.add(Expression{Op: "transfer", Width: t.Width, Args: []int{b.input(v.Source)}})
+			b.assign(v.Destination, t.Width, result)
+			b.flags(result, fx.Def)
 		case ir.Alu:
 			args := []int{val[v.LHS], val[v.RHS]}
-			flags := nz
-			switch v.Kind {
-			case ir.Compare:
-				flags |= ir.ChangedC
-			case ir.Add, ir.Sub:
-				flags |= ir.ChangedC | ir.ChangedV
-				args = append(args, b.input(ir.C), b.input(ir.DF))
+			alu, ok := ir.ALUFacts(v.Kind)
+			if !ok || !known {
+				b.add(Expression{Op: "opaque"})
+				clear(b.reg)
+				return
+			}
+			if alu.CarryIn {
+				args = append(args, b.input(ir.C))
+			}
+			if alu.Decimal {
+				args = append(args, b.input(ir.DF))
 			}
 			result := b.add(Expression{Op: string(v.Kind), Width: v.Width, Args: args})
 			if v.Out != nil {
 				val[*v.Out] = result
 			}
-			b.flags(result, flags&^v.Omit)
+			b.flags(result, fx.Def)
 		case ir.Shift:
 			args := []int{val[v.Src]}
-			if v.Kind == ir.ROL || v.Kind == ir.ROR {
+			if fx.Use&ir.FieldC != 0 {
 				args = append(args, b.input(ir.C))
 			}
 			val[v.Out] = b.add(Expression{Op: string(v.Kind), Width: v.Width, Immediate: 1, Args: args})
-			b.flags(val[v.Out], nz|ir.ChangedC)
+			b.flags(val[v.Out], fx.Def)
 		case ir.ShiftRun:
 			result := b.add(Expression{Op: string(v.Kind), Width: v.Width, Immediate: v.Count, Args: []int{b.input(ir.A)}})
 			b.assign(ir.A, v.WriteWidth, result)
-			b.flags(result, nz|ir.ChangedC)
+			b.flags(result, fx.Def)
 		case ir.SetFlag:
 			b.reg[v.Flag] = b.add(Expression{Op: "const", Width: 1, Reg: v.Flag, Immediate: v.Value})
 		case ir.SetNZ:
 			result := b.add(Expression{Op: "nz", Width: v.Width, Args: []int{val[v.Src]}})
-			b.flags(result, nz)
+			b.flags(result, fx.Def)
 		case ir.BitTest:
-			mask := ir.ChangedZ
-			if !v.ZOnly {
-				mask |= ir.ChangedN | ir.ChangedV
-			}
 			result := b.add(Expression{Op: "bit", Width: v.Width, Args: []int{b.input(ir.A), val[v.Operand]}})
-			b.flags(result, mask)
+			b.flags(result, fx.Def)
 		case ir.ExchangeAccumulatorBytes:
 			result := b.add(Expression{Op: "swap", Width: 2, Args: []int{b.input(ir.A)}})
 			b.assign(ir.A, 2, result)
-			b.flags(b.add(Expression{Op: "nz", Width: 1, Args: []int{result}}), nz)
+			b.flags(b.add(Expression{Op: "nz", Width: 1, Args: []int{result}}), fx.Def)
 		case ir.Nop:
 		default:
 			b.add(Expression{Op: "opaque"})

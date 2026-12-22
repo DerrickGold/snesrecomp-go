@@ -646,7 +646,7 @@ func (r *routine) demand(i int, in facts) (c check) {
 		if !ok {
 			return
 		}
-		if inner, ok := pointer(seg); ok {
+		if inner, ok := ir.IndirectPointer(seg); ok {
 			if p, _ := at.classify(inner, 2); p.usesD {
 				c |= checkD
 			}
@@ -681,10 +681,7 @@ func operand(raw ir.Op) (ir.SegRef, int, bool) {
 	if s, width, rd, wr := ir.MemoryOperand(raw); rd || wr {
 		return s, width, true
 	}
-	if op, ok := raw.(ir.PushEffectiveAddress); ok && op.Seg.Kind == ir.DPIndirect {
-		return ir.SegRef{Kind: ir.Direct, Offset: op.Seg.Offset}, 2, true
-	}
-	return ir.SegRef{}, 0, false
+	return ir.ImplicitRead(raw)
 }
 
 type visitor func(ins *Instr, op ir.Op, before *facts, m, x uint8)
@@ -717,7 +714,7 @@ func (b *Block) movesStack() bool {
 		return false
 	}
 	for _, raw := range b.last().Ops {
-		if op, ok := raw.(ir.Transfer); ok && op.Destination == ir.S {
+		if ir.AddressChanges(raw).StackPointer {
 			return true
 		}
 	}
@@ -884,11 +881,7 @@ func (r *routine) walk(i int, visit visitor, out func(edge int, f facts)) {
 		g := f
 		g.pushed = slices.Clone(f.pushed)
 		if br, ok := b.branch(); ok {
-			value := br.TakeIf
-			if e == 0 {
-				value = 1 - value
-			}
-			g.refine(br.Flag, value, m, x)
+			g.refine(br.Flag, br.FlagOn(e == 1), m, x)
 		}
 		// PLP ends its block. Its widths are checked before this edge.
 		g.setM(m, to.M)
@@ -926,10 +919,10 @@ func (r *routine) forgetWrites(f *facts, writes state, m uint8, to Edge) {
 		f.setM(m, to.M)
 	}
 	if writes&sX != 0 {
-		f.x = below(2 - int(to.X))
+		f.x = below(ir.IndexWidth(to.X))
 	}
 	if writes&sY != 0 {
-		f.y = below(2 - int(to.X))
+		f.y = below(ir.IndexWidth(to.X))
 	}
 	if to.X != 0 {
 		f.narrowIndexes()
@@ -948,7 +941,7 @@ func (r *routine) farStack(i int) (far bool) {
 		if !ok {
 			return
 		}
-		if inner, ok := pointer(seg); ok {
+		if inner, ok := ir.IndirectPointer(seg); ok {
 			seg, width = inner, 2
 		}
 		far = far || seg.Kind == ir.Stack && !at.free && int(seg.Offset)-at.depth+width > callerBytes
@@ -962,7 +955,7 @@ func (r *routine) oddPointer(i int) (odd bool) {
 	f := r.checked(i)
 	r.run(i, &f, func(_ *Instr, raw ir.Op, at *facts, _, _ uint8) {
 		if seg, _, ok := operand(raw); ok {
-			if inner, ok := pointer(seg); ok {
+			if inner, ok := ir.IndirectPointer(seg); ok {
 				p, _ := at.classify(inner, 2)
 				odd = odd || p.kind == placeBus
 			}

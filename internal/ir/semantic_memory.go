@@ -117,43 +117,39 @@ func forwardWRAM(code [][]Op, guarded, proofs bool) ([]Op, int) {
 	return nil, 0
 }
 
+// replaceRead substitutes one temporary in the rest of an instruction. A wide
+// source has unrelated high bytes and may only reach consumers of a byte.
+// Policy: a tail that computes with ALU, shift or bit test operations keeps
+// its own read of a wide source, even where those would consume one byte.
 func replaceRead(tail []Op, from, to Value, wide bool) ([]Op, bool) {
 	out := make([]Op, len(tail))
 	used := false
 	use := func(v Value) Value {
 		if v == from {
-			used = true
 			return to
 		}
 		return v
 	}
 	for i, raw := range tail {
+		uses, ok := ValueUses(raw)
+		if !ok {
+			return nil, false
+		}
+		for _, u := range uses {
+			if u.Value != from {
+				continue
+			}
+			if wide && u.Width != 1 {
+				return nil, false
+			}
+			used = true
+		}
 		switch op := raw.(type) {
-		case WriteReg:
-			if wide && op.Src == from && op.Width != 1 {
-				return nil, false
-			}
-			op.Src = use(op.Src)
-			out[i] = op
-		case SetNZ:
-			if wide && op.Src == from && op.Width != 1 {
-				return nil, false
-			}
-			op.Src = use(op.Src)
-			out[i] = op
-		case ReadReg, ConstI:
-			out[i] = op
 		case Alu:
 			if wide {
 				return nil, false
 			}
 			op.LHS, op.RHS = use(op.LHS), use(op.RHS)
-			out[i] = op
-		case Write:
-			if wide && op.Src == from && op.Width != 1 {
-				return nil, false
-			}
-			op.Src = use(op.Src)
 			out[i] = op
 		case Shift:
 			if wide {
@@ -166,6 +162,17 @@ func replaceRead(tail []Op, from, to Value, wide bool) ([]Op, bool) {
 				return nil, false
 			}
 			op.Operand = use(op.Operand)
+			out[i] = op
+		case WriteReg:
+			op.Src = use(op.Src)
+			out[i] = op
+		case SetNZ:
+			op.Src = use(op.Src)
+			out[i] = op
+		case Write:
+			op.Src = use(op.Src)
+			out[i] = op
+		case ReadReg, ConstI:
 			out[i] = op
 		default:
 			return nil, false

@@ -156,8 +156,8 @@ func clockBounds(body [][]Op, m, x uint8) (uint8, map[Reg]uint32, bool) {
 				// An 8-bit index is zero extended, so the full source
 				// still bounds it. A narrow accumulator preserves its
 				// old high byte, which can increase the result.
-				if op.Destination == A && m == 1 {
-					source[A] = ""
+				if t, ok := TransferFacts(op, m, x); !ok || t.KeepsHigh {
+					source[op.Destination] = ""
 				} else {
 					source[op.Destination] = source[op.Source]
 				}

@@ -252,7 +252,8 @@ func emitCall(context *Context, op ir.Call) ([]string, error) {
 // the order of the inline envelope still emitted for a synthetic source; only
 // the compiled callee selection stays at the site.
 func emitCallEnter(context *Context, op ir.Call, address uint32, expectedM, expectedX uint8) []string {
-	site := *op.SourcePC & 0xffffff
+	frame := ir.CallFrameAt(*op.SourcePC, op.Long)
+	resume := uint16(frame.Target())
 	name, probe := fmt.Sprintf("%q", context.CurrentName), context.CurrentSite&0xffffff
 	if context.StripEntryNames {
 		name, probe = "NULL", 0
@@ -261,11 +262,11 @@ func emitCallEnter(context *Context, op ir.Call, address uint32, expectedM, expe
 	if op.Long {
 		return []string{"{", "  CpuReturnScope _call_owner;", "  uint8 _saved_pb;",
 			fmt.Sprintf("  uint16 _call_s = sr_call_enter_long(cpu, &_call_owner, &_saved_pb, 0x%02x, 0x%04xu, 0x%04xu, _entry_s, %d, %d, %s, 0x%06xu);",
-				byte(address>>16), uint16(site+3), uint16(*op.SourcePC+4), expectedM, expectedX, name, probe)}
+				byte(address>>16), frame.Word, resume, expectedM, expectedX, name, probe)}
 	}
 	return []string{"{", "  CpuReturnScope _call_owner;",
 		fmt.Sprintf("  uint16 _call_s = sr_call_enter(cpu, &_call_owner, 0x%04xu, 0x%04xu, _entry_s, %d, %d, %s, 0x%06xu);",
-			uint16(site+2), uint16(*op.SourcePC+3), expectedM, expectedX, name, probe)}
+			frame.Word, resume, expectedM, expectedX, name, probe)}
 }
 
 // emitCallLeave closes a call opened by emitCallEnter. The runtime handles the
@@ -287,7 +288,7 @@ func emitIndirectCall(op ir.Call) ([]string, error) {
 	lines := []string{"{ /* native indirect JSR: live PB/X target and M/X registry */", "  uint16 _call_s = cpu->S;"}
 	lines = append(lines, emitReturnFramePush(op)...)
 	lines = append(lines, "  CpuReturnScope _call_owner;",
-		fmt.Sprintf("  cpu_return_scope_begin(&_call_owner, cpu, (((uint32)cpu->PB << 16) | 0x%04xu), _entry_s, 2u);", uint16(site+3)),
+		fmt.Sprintf("  cpu_return_scope_begin(&_call_owner, cpu, (((uint32)cpu->PB << 16) | 0x%04xu), _entry_s, 2u);", uint16(ir.CallFrameAt(site, false).Target())),
 		fmt.Sprintf("  uint16 _indirect_pointer = (uint16)(0x%04xu + cpu->X);", *op.TableBase),
 		"  uint32 _indirect_target = ((uint32)cpu->PB << 16) | cpu_read16_bank_wrap(cpu, cpu->PB, _indirect_pointer);",
 		"  if (!cpu_dispatch_has_entry(cpu, _indirect_target)) {",
@@ -358,21 +359,12 @@ func invalidLoROMTarget(context *Context, address uint32) bool {
 }
 
 func emitReturnFramePush(op ir.Call) []string {
-	var site uint32
-	known := op.SourcePC != nil
-	if known {
-		site = *op.SourcePC & 0xffffff
+	returnAddress := uint16(0xffff)
+	if op.SourcePC != nil {
+		returnAddress = ir.CallFrameAt(*op.SourcePC, op.Long).Word
 	}
 	if op.Long {
-		returnAddress := uint16(0xffff)
-		if known {
-			returnAddress = uint16(site + 3)
-		}
 		return []string{"  /* JSL return frame -> cpu->S (Option-1) */", "  cpu_write8(cpu, 0x00, cpu->S, cpu->PB); cpu->S = (uint16)(cpu->S - 1);", fmt.Sprintf("  cpu_write8(cpu, 0x00, cpu->S, 0x%02x); cpu->S = (uint16)(cpu->S - 1);", byte(returnAddress>>8)), fmt.Sprintf("  cpu_write8(cpu, 0x00, cpu->S, 0x%02x); cpu->S = (uint16)(cpu->S - 1);", byte(returnAddress)), "  cpu->host_return_valid = 1;  /* paired host caller */"}
-	}
-	returnAddress := uint16(0xffff)
-	if known {
-		returnAddress = uint16(site + 2)
 	}
 	return []string{"  /* JSR return frame -> cpu->S (Option-1) */", fmt.Sprintf("  cpu_write8(cpu, 0x00, cpu->S, 0x%02x); cpu->S = (uint16)(cpu->S - 1);", byte(returnAddress>>8)), fmt.Sprintf("  cpu_write8(cpu, 0x00, cpu->S, 0x%02x); cpu->S = (uint16)(cpu->S - 1);", byte(returnAddress)), "  cpu->host_return_valid = 1;  /* paired host caller */"}
 }

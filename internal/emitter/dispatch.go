@@ -146,7 +146,7 @@ func emitDispatchWithPlan(context *codegen.Context, instruction *cpu65816.Instru
 	if isCallReturn {
 		lines = append(lines, "  cpu->host_return_valid = 1;  /* PHA/RTS jump-table call (return frame pre-pushed by PHY) */")
 	} else if isJSR {
-		returnAddress := uint16(site + 2)
+		returnAddress := ir.CallFrameAt(site, false).Word
 		lines = append(lines, fmt.Sprintf("  cpu_write8(cpu, 0x00, cpu->S, 0x%02x); cpu->S = (uint16)(cpu->S - 1);", byte(returnAddress>>8)), fmt.Sprintf("  cpu_write8(cpu, 0x00, cpu->S, 0x%02x); cpu->S = (uint16)(cpu->S - 1);", byte(returnAddress)), "  cpu->host_return_valid = 1;  /* indirect JSR call */")
 	} else {
 		lines = append(lines, "  cpu->host_return_valid = _hrv;  /* JMP/JML indirect tail dispatch */")
@@ -266,7 +266,7 @@ func emitIndexedIndirectDispatch(context *codegen.Context, instruction *cpu65816
 	if isCallReturn {
 		lines = append(lines, "  cpu->host_return_valid = 1;  /* PHA/RTS jump-table call (return frame pre-pushed by PHY) */")
 	} else if isJSR {
-		ret := uint16(site + 2)
+		ret := ir.CallFrameAt(site, false).Word
 		lines = append(lines, fmt.Sprintf("  cpu_write8(cpu, 0x00, cpu->S, 0x%02x); cpu->S = (uint16)(cpu->S - 1);", byte(ret>>8)), fmt.Sprintf("  cpu_write8(cpu, 0x00, cpu->S, 0x%02x); cpu->S = (uint16)(cpu->S - 1);", byte(ret)), "  cpu->host_return_valid = 1;  /* indirect JSR call */")
 	} else {
 		lines = append(lines, "  cpu->host_return_valid = _hrv;  /* JMP/JML indirect tail dispatch */")

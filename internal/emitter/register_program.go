@@ -12,9 +12,9 @@ func nextRegisterProgram(code []instructionIR, start int, passes codegen.Semanti
 		if len(code[i].ops) < 2 {
 			continue
 		}
-		switch code[i].ops[0].(type) {
-		case ir.Read, ir.ReadReg, ir.ConstI:
-		default:
+		// Keep the cheap start check on the same proof as the planner.
+		// Eligibility still stops at the first boundary below.
+		if _, ok := ir.StoredValueFacts([][]ir.Op{code[i].ops, code[i+1].ops}); !ok {
 			continue
 		}
 		var ops [48][]ir.Op

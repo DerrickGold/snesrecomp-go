@@ -73,17 +73,12 @@ func (c *CompactCatalog) ClockWindowHelper(f ir.RoutineFlow, nodes []int, costs 
 		guards.indexed[i] = bounds
 		for _, ins := range body {
 			for _, op := range ins {
-				switch v := op.(type) {
-				case ir.Read:
-					ok = guards.memory(v.Seg, v.Width)
-				case ir.Write:
-					ok = guards.memory(v.Seg, v.Width)
-				case ir.IncMem:
-					ok = guards.memory(v.Seg, v.Width)
+				switch op.(type) {
 				case ir.BitSetMem, ir.BitClearMem:
 					return "", nil
 				}
-				if !ok {
+				s, width, read, write := ir.MemoryOperand(op)
+				if (read || write) && !guards.memory(s, width) {
 					return "", nil
 				}
 			}
@@ -118,11 +113,9 @@ func (c *CompactCatalog) ClockWindowHelper(f ir.RoutineFlow, nodes []int, costs 
 				return "", err
 			}
 			for _, v := range ins {
-				switch v.(type) {
-				case ir.RepFlags:
-					m = 0
-				case ir.SepFlags:
-					m = 1
+				// ClockBody admits only masks that leave X alone.
+				if change, ok := ir.StatusFacts(v); ok {
+					m, _ = change.Widths(m, node.X)
 				}
 			}
 		}

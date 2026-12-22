@@ -1,6 +1,9 @@
 package regions
 
-import "github.com/DerrickGold/snesrecomp-go/internal/ir"
+import (
+	"github.com/DerrickGold/snesrecomp-go/internal/ir"
+	"github.com/DerrickGold/snesrecomp-go/internal/ir/value"
+)
 
 // FillPlan contracts one invariant store followed by a counted index step.
 // The traversal owns the full address and induction proofs. A positive step
@@ -87,7 +90,7 @@ func (g *Program) fillLoop(n *Node, l *StructuredLoop, p *StatePlan) *FillPlan {
 			f.Source = src.Reg
 		case "const":
 			// ConstI narrows to its own type before a possibly wider store.
-			f.Value = uint32(src.Immediate) & (0xffff >> (8 * (2 - src.Width)))
+			f.Value = uint32(src.Immediate) & value.Mask(src.Width)
 		default:
 			return nil
 		}

@@ -90,3 +90,41 @@ func TestReturnWordShuttleRetainsExitMXDiagnostic(t *testing.T) {
 		t.Fatal("witnessed return bypassed the configured exit-M/X check")
 	}
 }
+
+func TestReturnWordStoreOrder(t *testing.T) {
+	// The matcher scans backwards. Check that the guards still belong
+	// to the original stores, including a mix of direct and absolute.
+	for _, extra := range []bool{false, true} {
+		image := make(rom.Image, 0x8000)
+		code := []byte{0x7a, 0x1b, 0x5a, 0x64, 0x19, 0x9c, 0xbc, 0x1a, 0x64, 0x37, 0x9c, 0x15, 0x10}
+		if extra {
+			code = append(code, 0x64, 0x59)
+		}
+		copy(image, append(code, 0x60))
+		r, err := EmitFunction(image, 0, 0x8000, 0, 0, FunctionOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var guards []string
+		for _, line := range strings.Split(r.Source, "\n") {
+			if strings.Contains(line, "cpu_return_word_store_disjoint") {
+				guards = append(guards, line)
+			}
+		}
+		if extra {
+			if len(guards) != 0 || strings.Contains(r.Source, "cpu_capture_return_word") {
+				t.Fatal("exceeded the store bound")
+			}
+			continue
+		}
+		want := []string{"cpu->D + 0x19u", "cpu->DB, 0x1abcu", "cpu->D + 0x37u", "cpu->DB, 0x1015u"}
+		if len(guards) != len(want) {
+			t.Fatal(guards)
+		}
+		for i, addr := range want {
+			if !strings.Contains(guards[i], addr) {
+				t.Fatalf("store %d expected %s in %s", i, addr, guards[i])
+			}
+		}
+	}
+}

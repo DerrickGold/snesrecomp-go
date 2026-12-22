@@ -129,7 +129,7 @@ func Nested(p *Program, image rom.Image, pc uint16) (body string, jump uint16, o
 				if next == 0 {
 					return false
 				}
-				value = fmt.Sprintf("0x%04xu", next-1)
+				value = fmt.Sprintf("0x%04xu", ir.CallFrameAt(uint32(at), false).Word)
 				s.stack[s.depth] = next
 			}
 			push := fmt.Sprintf("ns_stack[%d]=%s;", s.depth, value)
@@ -180,8 +180,7 @@ func Nested(p *Program, image rom.Image, pc uint16) (body string, jump uint16, o
 			id := 0
 			ops := lowering.Lower(i, func() ir.Value { id++; return ir.Value{ID: id} })
 			for n, op := range ops {
-				switch op.(type) {
-				case ir.SetNZ, ir.Transfer:
+				if ir.ReplacesPackedNZ(op) {
 					if n != len(ops)-1 {
 						return false
 					}
@@ -470,7 +469,7 @@ func (q *planner) ladder(pc uint16) (body string, jump uint16, ok bool) {
 				} else {
 					emit("if (%s) {", skip)
 					childGuard = len(path)
-					returnWord = target - 1
+					returnWord = ir.CallFrameAt(uint32(next), false).Word
 					emit("")
 					emit("%s}", code)
 				}

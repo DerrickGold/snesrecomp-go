@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/DerrickGold/snesrecomp-go/internal/ir"
+	"github.com/DerrickGold/snesrecomp-go/internal/ir/value"
 )
 
 // A base describes what is proved about the data bank or the direct page.
@@ -31,7 +32,10 @@ const fieldOffset = 0x100
 // directLimit keeps D + 8-bit operand + 8-bit index + a word in low RAM.
 const directLimit = 0x1e00
 
-func lowBank(b uint32) bool { return b&0x40 == 0 || b == 0x7e }
+func lowBank(b uint32) bool {
+	w, ok := ir.WorkRAMBank(byte(b))
+	return ok && w.Low()
+}
 
 func (b base) joinBank(o base) base {
 	if b == o {
@@ -97,34 +101,24 @@ type facts struct {
 	a       num // sixteen-bit accumulator, when M is clear
 	lo, hi  num // its halves, when M is set
 	x, y    num
-	pushed  []num
+	pushed  value.Stack
 	carry   int8 // 0 or 1 when proved, else -1
 	// traced says a guess will do: what the routine pushed is taken to stay,
 	// though a store might reach it.
 	traced bool
-	// The register the current N/Z (and, for a comparison, C) came from.
-	test    ir.Reg
-	bound   uint32
-	compare bool
-	dec     bool
-	decFrom num
+	// flags says which register the live N, Z and C describe.
+	flags ir.FlagSource
 }
 
 // returnTo gives the address a return from code in bank goes to, if this
 // routine pushed constants for it.
 func (f *facts) returnTo(bank uint32, long bool) (uint32, bool) {
-	n := len(f.pushed)
-	if n < 2 || !f.pushed[n-1].Known() || !f.pushed[n-2].Known() {
-		return 0, false
-	}
-	word := f.pushed[n-1].Min&0xff | f.pushed[n-2].Min&0xff<<8
 	if long {
-		if n < 3 || !f.pushed[n-3].Known() {
-			return 0, false
-		}
-		bank = f.pushed[n-3].Min
+		image, ok := f.pushed.Constant(3)
+		return ir.ReturnTarget(byte(image>>16), uint16(image)), ok
 	}
-	return bank&0xff<<16 | (word+1)&0xffff, true
+	word, ok := f.pushed.Constant(2)
+	return ir.ReturnTarget(byte(bank), uint16(word)), ok
 }
 
 func (f *facts) index(r ir.Reg) *num {
@@ -140,7 +134,7 @@ func (f facts) join(o facts) facts {
 	if !f.seen {
 		return o
 	}
-	f.db, f.d = f.db.joinBank(o.db), f.d.joinPage(o.d)
+	f.joinBases(&o)
 	f.entryDB, f.entryD = f.entryDB || o.entryDB, f.entryD || o.entryD
 	f.restored = f.restored && o.restored
 	f.a, f.lo, f.hi = f.a.Join(o.a), f.lo.Join(o.lo), f.hi.Join(o.hi)
@@ -148,17 +142,25 @@ func (f facts) join(o facts) facts {
 	if f.carry != o.carry {
 		f.carry = -1
 	}
-	if !slices.Equal(f.pushed, o.pushed) {
-		f.pushed = nil
-	}
 	f.forget()
 	return f
 }
 
-func (f *facts) forget() { f.test, f.compare, f.dec = "", false, false }
+// joinBases merges what is known about the bases and the pushed bytes. Both
+// paths must have the same depth, or the owner has to settle on one.
+func (f *facts) joinBases(o *facts) {
+	f.db, f.d = f.db.joinBank(o.db), f.d.joinPage(o.d)
+	f.pushed = f.pushed.Join(o.pushed)
+}
 
+func (f *facts) forget() { f.flags = ir.FlagSource{} }
+
+// equal decides whether a block has to be visited again. The flag source is
+// part of it: a join drops the source, and a block that keeps the one of its
+// first predecessor would refine a register by a comparison another path
+// never made.
 func (f facts) equal(o facts) bool {
-	return f.seen == o.seen && f.sameMode(&o) && f.db == o.db && f.d == o.d && f.a == o.a &&
+	return f.seen == o.seen && f.sameMode(&o) && f.flags == o.flags && f.db == o.db && f.d == o.d && f.a == o.a &&
 		f.lo == o.lo && f.hi == o.hi && f.x == o.x && f.y == o.y && f.carry == o.carry &&
 		f.entryDB == o.entryDB && f.entryD == o.entryD && f.restored == o.restored && slices.Equal(f.pushed, o.pushed)
 }
@@ -171,57 +173,70 @@ func (f *facts) sameMode(o *facts) bool {
 
 func (f *facts) widen(m, x uint8) {
 	f.a, f.lo, f.hi = below(2), below(1), below(1)
-	f.x, f.y = below(2-int(x)), below(2-int(x))
+	f.x, f.y = below(ir.RegisterWidth(ir.X, m, x)), below(ir.RegisterWidth(ir.Y, m, x))
 }
 
 // setM converts the accumulator facts when its width changes.
 func (f *facts) setM(from, to uint8) {
 	switch {
 	case from == 0 && to == 1:
-		f.lo, f.hi = f.a.Low(), below(1)
-		if f.a.Known() {
-			f.hi = exactly(f.a.Min >> 8)
-		} else {
-			f.hi = num{Min: f.a.Min >> 8, Max: f.a.Max >> 8}
-		}
+		f.lo, f.hi = f.a.Low(), f.a.High()
 	case from == 1 && to == 0:
-		f.a = num{Min: f.hi.Min << 8, Max: f.hi.Max<<8 | 0xff, Rem: f.lo.Rem, Bits: f.lo.Bits}
-		if f.hi.Known() {
-			f.a.Min, f.a.Max = f.hi.Min<<8|f.lo.Min, f.hi.Max<<8|f.lo.Max
+		f.a = value.Word(f.hi, f.lo)
+	}
+}
+
+// word is the whole register, as a sixteen-bit transfer reads it.
+func (f *facts) word(r ir.Reg, m uint8) num {
+	switch r {
+	case ir.A:
+		if m != 0 {
+			return value.Word(f.hi, f.lo)
 		}
+		return f.a
+	case ir.X, ir.Y:
+		return *f.index(r)
+	case ir.D:
+		if f.d.kind == baseConst {
+			return exactly(f.d.c)
+		}
+	}
+	return below(2)
+}
+
+// assign applies the shared write rule to A, X or Y at the widths of the
+// operation. A byte written to A leaves the other half alone.
+func (f *facts) assign(w ir.RegisterWrite, v num, m uint8) {
+	if w.Width == 1 && v.Max > 0xff {
+		v = v.Low()
+	}
+	switch {
+	case w.Reg != ir.A:
+		*f.index(w.Reg) = v
+	case m == 0 && w.KeepsHigh:
+		f.a = value.Word(f.a.High(), v)
+	case m == 0:
+		f.a = v
+	case w.KeepsHigh:
+		f.lo = v
+	default:
+		f.lo, f.hi = v.Low(), v.High()
 	}
 }
 
 func (f *facts) narrowIndexes() { f.x, f.y = f.x.Low(), f.y.Low() }
 
 func (f *facts) push(v num, width int) {
-	if width == 2 {
-		hi := below(1)
-		if v.Known() {
-			hi = exactly(v.Min >> 8)
-		}
-		f.pushed = append(f.pushed, hi)
-	}
-	f.pushed = append(f.pushed, v.Low())
+	f.pushed = f.pushed.Push(v, width)
 	f.depth += width
 }
 
-// pull returns the value if every byte is a known constant.
+// pull returns the byte, or a word if both of its bytes are constant.
 func (f *facts) pull(width int) num {
 	f.depth -= width
-	if len(f.pushed) < width {
-		f.pushed = nil
-		return below(width)
-	}
-	top := f.pushed[len(f.pushed)-width:]
-	f.pushed = f.pushed[:len(f.pushed)-width]
-	if width == 1 {
-		return top[0]
-	}
-	if top[0].Known() && top[1].Known() {
-		return exactly(top[0].Min<<8 | top[1].Min)
-	}
-	return below(2)
+	rest, v := f.pushed.Pull(width)
+	f.pushed = rest
+	return v
 }
 
 // place is a classified memory operand. A ram place is an offset expression
@@ -255,19 +270,6 @@ func indexName(r ir.Reg) string {
 		return "x"
 	}
 	return "y"
-}
-
-// bankRAM reports the work RAM offset of a constant bank and address.
-func bankRAM(bank, address uint32) (uint32, bool) {
-	switch {
-	case bank == 0x7e:
-		return address, true
-	case bank == 0x7f:
-		return 0x10000 + address, true
-	case bank&0x40 == 0 && address < 0x2000:
-		return address, true
-	}
-	return 0, false
 }
 
 // classify must agree with codegen.addressExpression on every address.
@@ -353,17 +355,15 @@ func (f *facts) classify(s ir.SegRef, width int) (place, bool) {
 			return p
 		}
 		if fixed {
-			if start, ok := bankRAM(bank, offset); ok {
-				limit := uint32(0x20000)
-				if bank&0x40 == 0 {
-					limit = 0x2000
-				}
-				if p, ok := span(place{kind: placeRAM, usesDB: relies}, start, bank, limit); ok {
+			window, _ := ir.WorkRAMBank(byte(bank))
+			start, inside := window.Address(offset)
+			if inside {
+				if p, ok := span(place{kind: placeRAM, usesDB: relies}, start, bank, window.Limit); ok {
 					return p, true
 				}
 			}
 			p := dynamic()
-			if bank&0x40 == 0 && offset < 0x2000 && idx != nil {
+			if inside && !window.Full() && idx != nil {
 				p.kind, p.offset = placeChecked, fmt.Sprintf("0x%xu + %s", offset, reg)
 				p.even = idx.Bits > 0 && (offset+idx.Rem)&1 == 0
 			}
@@ -389,18 +389,4 @@ func (f *facts) classify(s ir.SegRef, width int) (place, bool) {
 		return place{kind: placeBus}, true // the emitter loads the pointer first
 	}
 	return place{}, false
-}
-
-// pointer returns the operand that holds an indirect access's pointer.
-func pointer(s ir.SegRef) (ir.SegRef, bool) {
-	switch s.Kind {
-	case ir.DPIndirect, ir.DPIndirectLong:
-		return ir.SegRef{Kind: ir.Direct, Offset: s.Offset}, true
-	case ir.DPIndirectX:
-		x := ir.X
-		return ir.SegRef{Kind: ir.Direct, Offset: s.Offset, Index: &x}, true
-	case ir.StackRelativeIndirectY:
-		return ir.SegRef{Kind: ir.Stack, Offset: s.Offset}, true
-	}
-	return s, false
 }
